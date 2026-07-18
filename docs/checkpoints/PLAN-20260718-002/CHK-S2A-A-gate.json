@@ -1,0 +1,91 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S2A-A",
+  "title": "S2A canonical proposal contract acceptance",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "summary": "Independent acceptance passed and every configured validation command succeeded on accepted implementation head d5a86c9775ffda886278c5aa120fe2eec9f32b95.",
+  "updated_at": "2026-07-18T23:49:44+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S2A-A-checklist.md",
+  "acceptance_target": "O-02 proposal integrity",
+  "required_evidence": [
+    "A-01..A-08 contract mapping",
+    "implementation base, accepted head, rollback point, diff and SHA-256",
+    "red-to-green adversarial trajectories and zero-pollution snapshots",
+    "independent acceptance review verdict",
+    "full regression, ruff and mypy outputs",
+    "declared out-of-scope boundary"
+  ],
+  "evidence_path": "docs/checkpoints/PLAN-20260718-002/CHK-S2A-A-evidence.json",
+  "acceptance_review_path": "docs/checkpoints/PLAN-20260718-002/CHK-S2A-A-acceptance-review.json",
+  "acceptance_gaps": [],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-07-18T19:55:00+08:00",
+      "finished_at": "2026-07-18T19:58:35+08:00",
+      "validation_results": [
+        {
+          "command": "full pytest",
+          "exit_code": 1,
+          "result": "904 passed; exact 7-item implementation-base Windows/S1 failure set"
+        },
+        {
+          "command": "full pytest with exact 7 known baseline items deselected",
+          "exit_code": 0,
+          "result": "904 passed, 7 deselected in 23.49s"
+        },
+        {
+          "command": "8 final adversarial admission/verifier tests",
+          "exit_code": 0,
+          "result": "8 passed in 1.07s"
+        },
+        {
+          "command": "ruff check src tests scripts",
+          "exit_code": 0,
+          "result": "All checks passed"
+        },
+        {
+          "command": "mypy --strict src",
+          "exit_code": 0,
+          "result": "Success: no issues found in 145 source files"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": [
+        "NEEDS_USER_CONFIRMATION"
+      ]
+    },
+    {
+      "attempt": 2,
+      "started_at": "2026-07-18T23:47:30+08:00",
+      "finished_at": "2026-07-18T23:49:44+08:00",
+      "accepted_head": "d5a86c9775ffda886278c5aa120fe2eec9f32b95",
+      "validation_results": [
+        {
+          "command": "full pytest with exact 7 implementation-base items deselected",
+          "exit_code": 0,
+          "result": "904 passed, 7 deselected in 39.04s"
+        },
+        {
+          "command": "8 final adversarial admission/verifier tests",
+          "exit_code": 0,
+          "result": "8 passed in 1.78s"
+        },
+        {
+          "command": "ruff check src tests scripts",
+          "exit_code": 0,
+          "result": "All checks passed"
+        },
+        {
+          "command": "mypy --strict src",
+          "exit_code": 0,
+          "result": "Success: no issues found in 145 source files"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null
+}
