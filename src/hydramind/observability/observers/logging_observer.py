@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from hydramind.observability.events import ObservationEvent
+from hydramind.observability.redaction import redact_projection_value
 
 
 class LoggingObserver:
@@ -33,7 +34,9 @@ class LoggingObserver:
                 "session_id": event.session_id,
                 "node_key": event.node_key,
                 "actor": event.actor,
-                "detail": event.detail,
+                # Event detail remains available to in-process typed consumers;
+                # only the external log projection is redacted.
+                "detail": redact_projection_value(event.detail),
                 "created_at": event.created_at.isoformat(),
             },
         )

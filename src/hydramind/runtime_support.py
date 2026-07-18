@@ -36,6 +36,8 @@ from hydramind.queue import (
 
 MemoryStoreBuilder = Callable[[str | Path | None], MemoryStore]
 
+DEFAULT_MAX_DELIVERY_ATTEMPTS = 3
+
 _MEMORY_STORE_BUILDERS: dict[str, MemoryStoreBuilder] = {}
 
 
@@ -111,11 +113,11 @@ def create_queue_adapter(
     group_name: str = "hydramind-workers",
     consumer_name: str = "hydramind-worker",
     visibility_timeout_seconds: float | None = 60.0,
-    max_delivery_attempts: int | None = None,
+    max_delivery_attempts: int | None = DEFAULT_MAX_DELIVERY_ATTEMPTS,
 ) -> QueueAdapter:
     normalized = kind.lower().replace("-", "_")
     if normalized in {"memory", "in_memory"}:
-        return InMemoryQueueAdapter()
+        return InMemoryQueueAdapter(max_delivery_attempts=max_delivery_attempts)
     if normalized in {"redis", "redis_stream"}:
         if redis_url is None:
             raise ValueError("redis queue adapter requires --queue-redis-url")

@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import argparse
+import io
+import urllib.error
 from typing import Any
 
 import pytest
 
 import hydramind.harness.openai_compatible as openai_compatible_module
+from hydramind.cli_parser import build_parser
 from hydramind.harness import (
     Message,
     MessageRole,
+    ProviderFailureKind,
+    ProviderInvocationError,
+    ProviderRuntimeKind,
     StopReason,
     ToolCall,
     ToolResultBlock,
@@ -150,6 +157,105 @@ def test_provider_factory_rejects_mock_as_production_provider() -> None:
     # the production env factory must refuse it and point at hydramind.testing.
     with pytest.raises(ValueError, match=r"hydramind\.testing"):
         create_model_provider_from_env({"HYDRAMIND_PROVIDER": "mock"})
+
+
+def test_provider_factory_quarantines_claude_until_contract_is_complete() -> None:
+    with pytest.raises(ProviderInvocationError) as excinfo:
+        create_model_provider_from_env({"HYDRAMIND_PROVIDER": "claude"})
+    assert excinfo.value.failure.kind is ProviderFailureKind.UNSUPPORTED
+    assert "unsupported in production" in str(excinfo.value)
+
+
+def test_cli_provider_help_does_not_advertise_claude_as_production() -> None:
+    parser = build_parser()
+    subcommands = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    run_help = " ".join(subcommands.choices["run"].format_help().split())
+
+    assert "claude aliases are recognized but unsupported" in run_help
+    assert "claude (production" not in run_help
+
+
+def test_injected_transport_is_not_live_acceptance_capable() -> None:
+    async def fake_transport(*_args: Any) -> dict[str, Any]:
+        return {}
+
+    production = OpenAICompatibleProvider(router=ModelRouter.from_env(_env()))
+    synthetic = OpenAICompatibleProvider(
+        router=ModelRouter.from_env(_env()),
+        transport=fake_transport,
+    )
+
+    assert production.runtime_kind is ProviderRuntimeKind.LIVE
+    assert synthetic.runtime_kind is ProviderRuntimeKind.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_provider_transport_error_keeps_typed_secret_safe_failure() -> None:
+    secret = "sk-sensitive-value"
+    json_secret = "short-json-secret"
+
+    async def failing_transport(*_args: Any) -> dict[str, Any]:
+        raise RuntimeError(
+            f"POST https://provider.example/v1 failed token={secret} "
+            f'body={{"client_secret":"{json_secret}","access_token":"abc"}}'
+        )
+
+    provider = OpenAICompatibleProvider(
+        router=ModelRouter.from_env(_env()),
+        transport=failing_transport,
+    )
+    with pytest.raises(ProviderInvocationError) as excinfo:
+        await provider.complete(
+            [Message(role=MessageRole.USER, content="go")],
+            role="executor",
+        )
+
+    failure = excinfo.value.failure
+    assert failure.kind is ProviderFailureKind.TRANSPORT
+    assert failure.retryable is True
+    assert secret not in failure.safe_message
+    assert json_secret not in failure.safe_message
+    assert '"access_token":"abc"' not in failure.safe_message
+    assert "provider.example" not in failure.safe_message
+
+
+@pytest.mark.asyncio
+async def test_http_error_uses_resolved_vendor_identity_and_safe_detail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "short-kimi-secret"
+
+    def raise_http_error(*_args: Any, **_kwargs: Any) -> None:
+        raise urllib.error.HTTPError(
+            "https://api.moonshot.cn/v1/chat/completions",
+            429,
+            "Too Many Requests",
+            {},
+            io.BytesIO(
+                f'{{"client_secret":"{secret}","access_token":"abc"}}'.encode()
+            ),
+        )
+
+    monkeypatch.setattr(openai_compatible_module.urllib.request, "urlopen", raise_http_error)
+    provider = OpenAICompatibleProvider(router=ModelRouter.from_env(_env()))
+
+    with pytest.raises(ProviderInvocationError) as excinfo:
+        await provider.complete(
+            [Message(role=MessageRole.USER, content="go")],
+            role="planner",
+        )
+
+    failure = excinfo.value.failure
+    assert failure.provider == "kimi"
+    assert failure.kind is ProviderFailureKind.TRANSPORT
+    assert failure.status_code == 429
+    assert failure.retryable is True
+    assert secret not in failure.safe_message
+    assert '"access_token":"abc"' not in failure.safe_message
 
 
 @pytest.mark.asyncio

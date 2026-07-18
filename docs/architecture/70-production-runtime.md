@@ -128,6 +128,12 @@ pollable delivery capability:
    documented process outcome rather than a CLI-local convention.
 
 The worker never edits `RuntimeSession` directly. A failed workflow is not a failed delivery; it is an acknowledged runtime outcome.
+Runtime/CLI assembly gives every built-in pollable queue a finite delivery
+budget of three attempts by default. Operators may choose another positive
+limit with `--queue-max-delivery-attempts`; exhausting the budget moves the
+message to adapter dead-letter storage. This is operational containment for a
+poison delivery, not a repair for an invalid durable session and not closure of
+the planner/Control reconciliation findings.
 `InMemoryQueueAdapter` supports local visibility-timeout redelivery, stale-handle
 ack protection, and delivery metadata on retry/dead-letter messages. The Celery
 adapter remains enqueue-only and is rejected by `QueueExecutionHost` before the

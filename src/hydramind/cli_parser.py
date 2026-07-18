@@ -161,9 +161,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--provider",
         default="env",
-        help="provider override: env, openai_compatible, claude (production "
-        "providers); mock is the offline replay/testing provider (hydramind.testing, "
-        "non-agent), not a representative production provider",
+        help="provider override: env or openai_compatible (production); claude "
+        "aliases are recognized but unsupported until their provider contract is "
+        "complete; mock is the offline replay/testing provider "
+        "(hydramind.testing, non-agent), not a representative production provider",
     )
     run.add_argument(
         "--env-file",
@@ -731,6 +732,9 @@ def _add_queue_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--queue-max-delivery-attempts",
         type=int,
-        default=None,
-        help="max Redis delivery attempts before dead-lettering",
+        default=3,
+        help=(
+            "max queue delivery attempts before dead-lettering "
+            "(default: 3; operational containment, not session repair)"
+        ),
     )

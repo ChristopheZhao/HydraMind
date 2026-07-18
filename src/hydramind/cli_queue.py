@@ -32,7 +32,7 @@ def build_cli_queue_adapter(args: argparse.Namespace) -> QueueAdapter | None:
             "queue_visibility_timeout",
             60.0,
         ),
-        max_delivery_attempts=getattr(args, "queue_max_delivery_attempts", None),
+        max_delivery_attempts=getattr(args, "queue_max_delivery_attempts", 3),
     )
 
 

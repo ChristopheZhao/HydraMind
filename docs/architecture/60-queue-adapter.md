@@ -194,6 +194,10 @@ retry and dead-letter messages carry delivery metadata such as the retry reason,
 source handle, delivery attempt, and dead-letter reason. `RedisStreamQueueAdapter`
 provides the same adapter-native delivery evidence for Redis Streams, including
 visibility reclaim and stale-handle protection.
+The raw adapter constructors still accept an explicit policy, but supported
+runtime/CLI assembly supplies a finite default of three deliveries. This bound
+contains hot poison-message retry only; it does not validate or reconcile
+`RuntimeSession` and must not be reported as the F2/R10 root fix.
 For operator recovery, `RedisStreamQueueAdapter.replay_dead_letter()` requeues a
 selected dead-letter `QueueMessage` to the main stream and records replay
 metadata such as the dead-letter stream, source handle, original attempt, and

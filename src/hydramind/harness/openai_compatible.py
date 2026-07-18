@@ -23,13 +23,29 @@ from hydramind.harness.openai_compatible_support import (
     to_openai_messages,
     tool_to_openai,
 )
-from hydramind.harness.provider import ModelProvider
+from hydramind.harness.provider import (
+    ModelProvider,
+    ProviderFailure,
+    ProviderFailureKind,
+    ProviderInvocationError,
+    ProviderRuntimeKind,
+)
 from hydramind.harness.routing import ModelRouter, ResolvedRoute
+from hydramind.observability.redaction import redact_text
 
 ChatTransport: TypeAlias = Callable[
     [str, dict[str, str], dict[str, Any], float],
     Awaitable[dict[str, Any]],
 ]
+
+
+class _HTTPTransportError(RuntimeError):
+    """Raw HTTP transport failure before route-owned public projection."""
+
+    def __init__(self, *, status_code: int, detail: str) -> None:
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(f"OpenAI-compatible API error {status_code}")
 
 
 class OpenAICompatibleProvider(ModelProvider):
@@ -41,6 +57,7 @@ class OpenAICompatibleProvider(ModelProvider):
     """
 
     name = "openai-compatible"
+    runtime_kind = ProviderRuntimeKind.LIVE
 
     def __init__(
         self,
@@ -50,6 +67,13 @@ class OpenAICompatibleProvider(ModelProvider):
     ) -> None:
         self._router = router or ModelRouter.from_env()
         self._transport = transport or _default_transport
+        # An injected transport is a deterministic test/plumbing seam.  It may
+        # exercise the provider contract but cannot contribute live evidence.
+        self.runtime_kind = (
+            ProviderRuntimeKind.LIVE
+            if transport is None
+            else ProviderRuntimeKind.UNKNOWN
+        )
 
     @property
     def router(self) -> ModelRouter:
@@ -88,9 +112,15 @@ class OpenAICompatibleProvider(ModelProvider):
         del model_hint  # route-authoritative; see provider.py precedence rule
         route = self._router.resolve(role)
         if not route.api_key:
-            raise RuntimeError(
-                f"missing API key for provider {route.provider.name!r}; "
-                f"set {route.provider.api_key_env}"
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=route.provider.name,
+                    kind=ProviderFailureKind.CONFIGURATION,
+                    safe_message=(
+                        f"missing API key for provider {route.provider.name!r}; "
+                        f"set {route.provider.api_key_env}"
+                    ),
+                )
             )
         tool_name_map = provider_tool_name_map(tools or [])
         payload = self._build_payload(
@@ -106,14 +136,52 @@ class OpenAICompatibleProvider(ModelProvider):
             "Authorization": f"Bearer {route.api_key}",
             "Content-Type": "application/json",
         }
-        raw = await self._transport(
-            endpoint, headers, payload, route.provider.timeout_seconds
-        )
-        return parse_completion(
-            raw,
-            provider=route.provider.name,
-            tool_name_map=reverse_tool_name_map(tool_name_map),
-        )
+        try:
+            raw = await self._transport(
+                endpoint, headers, payload, route.provider.timeout_seconds
+            )
+        except _HTTPTransportError as exc:
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=route.provider.name,
+                    kind=ProviderFailureKind.TRANSPORT,
+                    safe_message=redact_text(
+                        f"OpenAI-compatible API error {exc.status_code}: {exc.detail}"
+                    ),
+                    retryable=exc.status_code >= 500 or exc.status_code == 429,
+                    status_code=exc.status_code,
+                )
+            ) from exc
+        except ProviderInvocationError:
+            raise
+        except Exception as exc:
+            kind = (
+                ProviderFailureKind.TIMEOUT
+                if isinstance(exc, TimeoutError)
+                else ProviderFailureKind.TRANSPORT
+            )
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=route.provider.name,
+                    kind=kind,
+                    safe_message=redact_text(str(exc) or type(exc).__name__),
+                    retryable=True,
+                )
+            ) from exc
+        try:
+            return parse_completion(
+                raw,
+                provider=route.provider.name,
+                tool_name_map=reverse_tool_name_map(tool_name_map),
+            )
+        except Exception as exc:
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=route.provider.name,
+                    kind=ProviderFailureKind.RESPONSE,
+                    safe_message=redact_text(str(exc) or type(exc).__name__),
+                )
+            ) from exc
 
     @staticmethod
     def _build_payload(
@@ -180,7 +248,7 @@ def _post_json_sync(
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenAI-compatible API error {exc.code}: {detail}") from exc
+        raise _HTTPTransportError(status_code=exc.code, detail=detail) from exc
     parsed = json.loads(raw)
     if not isinstance(parsed, dict):
         raise RuntimeError("OpenAI-compatible API returned a non-object JSON response")

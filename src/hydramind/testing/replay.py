@@ -41,7 +41,7 @@ from hydramind.harness.base import (
     ToolSpec,
     Usage,
 )
-from hydramind.harness.provider import ModelProvider
+from hydramind.harness.provider import ModelProvider, ProviderRuntimeKind
 
 
 def invocation_fingerprint(
@@ -122,6 +122,7 @@ class MockProvider(ModelProvider):
     """
 
     name = "mock"
+    runtime_kind = ProviderRuntimeKind.REPLAY
 
     def __init__(
         self,

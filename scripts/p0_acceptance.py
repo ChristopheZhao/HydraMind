@@ -10,8 +10,9 @@ Evidence classes (see docs/architecture/95-execution-harness-correction.md §9):
 - ``--mode full`` additionally runs a LIVE PROVIDER/TOOL smoke (provider
   reachability + live tool calls) and records credential-gated live-agent
   (Class 4) plus live-MAS (Class 5) acceptance attempts. A live attempt reports
-  ``not-proven`` when credentials or network are unavailable; mock/replay is
-  never reported as live evidence.
+  ``not-proven`` when credentials/network are unavailable or when the runtime
+  lacks a trusted provider-to-episode/evaluator provenance binding. Mock/replay
+  is never reported as live evidence.
 """
 
 from __future__ import annotations
@@ -304,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "\nevidence class: contract/plumbing/replay + attempted live provider/tool smoke — "
             "Class 4/5 live acceptance status is reported per live step above "
-            "(pass = proven; not-proven = credentials/network unavailable)"
+            "(pass = proven; not-proven = credentials/network/provenance gap)"
         )
     return 0 if all(result.ok for result in results) else 1
 
@@ -325,7 +326,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help=(
             "local = contract/plumbing/replay checks (mock/dry-run, no live model); "
             "full = local + live provider/tool reachability smoke and S7 gate "
-            "+ Class 4/5 live attempts (not-proven when unavailable)"
+            "+ Class 4/5 live attempts (not-proven without trusted provenance)"
         ),
     )
     parser.add_argument("--env-file", default=".env", help="dotenv file to load")
@@ -408,11 +409,11 @@ def _run_live_acceptance_step(
 ) -> StepResult:
     """Class 4/5 live acceptance via the credential-gated runner.
 
-    Invokes ``hydramind.governance.run_live_acceptance`` for a fixed task. With
-    live credentials present it emits the typed report. WITHOUT credentials it
-    reports not-run / not-proven in the summary (a missing-credential live step
-    is the user's acceptance gap, not a local wiring failure). Replay/mock is
-    never reported as live.
+    Invokes ``hydramind.governance.run_live_acceptance`` for a fixed task. S1
+    intentionally has no trusted provider-to-episode/evaluator binding, so
+    credentials are necessary but not sufficient and the observer remains
+    ``NOT_PROVEN``. A missing credential or provenance binding is an acceptance
+    gap, not a local wiring failure. Replay/mock is never reported as live.
     """
 
     import asyncio
@@ -430,13 +431,11 @@ def _run_live_acceptance_step(
         label = "live-agent"
         task_id = "p0-live-agent-ok"
         task_description = "reply with OK under the default harness"
-        tools_environment = "live providers (no tools)"
     elif acceptance_class is AcceptanceClass.LIVE_MAS:
         class_no = "Class 5"
         label = "live-MAS"
         task_id = "p0-live-mas-ok"
         task_description = "reply with OK through a native team under the default harness"
-        tools_environment = "live providers + native team collaboration"
     else:
         raise ValueError(f"expected live acceptance class, got {acceptance_class.value!r}")
 
@@ -448,9 +447,9 @@ def _run_live_acceptance_step(
             returncode=0,
             stdout=(
                 "not run / not proven (no credentials) — set DEEPSEEK_API_KEY / "
-                f"KIMI_API_KEY / GLM_API_KEY to run {label} acceptance with "
-                "harness=HydraMindExecutionHarness/default. Replay is never "
-                "reported as live."
+                f"KIMI_API_KEY / GLM_API_KEY before {label} evidence can be "
+                "observed; credentials alone do not close the runtime provenance "
+                "gap. Replay is never reported as live."
             ),
             stderr="",
             status_label="not-proven",
@@ -459,16 +458,11 @@ def _run_live_acceptance_step(
         task_id=task_id,
         task_description=task_description,
         prompt="Reply with OK.",
-        tools_environment=tools_environment,
-        evaluator_profile="nonempty-response",
         acceptance_class=acceptance_class,
     )
     outcome = asyncio.run(
         run_live_acceptance(
             task,
-            provider="deepseek",
-            harness_name="HydraMindExecutionHarness",
-            harness_id="default",
             env=env,
         )
     )

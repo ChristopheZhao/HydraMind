@@ -5,9 +5,13 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from hydramind.harness.claude_sdk import ClaudeAgentSDKProvider
 from hydramind.harness.openai_compatible import OpenAICompatibleProvider
-from hydramind.harness.provider import ModelProvider
+from hydramind.harness.provider import (
+    ModelProvider,
+    ProviderFailure,
+    ProviderFailureKind,
+    ProviderInvocationError,
+)
 from hydramind.harness.routing import ModelRouter
 
 
@@ -18,7 +22,8 @@ def create_model_provider_from_env(
 
     ``HYDRAMIND_PROVIDER`` supports real model providers only:
     - ``openai_compatible`` / ``openai-compatible`` (default)
-    - ``claude`` / ``claude_agent_sdk``
+    Claude aliases are recognized but fail closed until that adapter passes the
+    production provider contract (tools, content, usage/model, and errors).
     """
 
     source = os.environ if env is None else env
@@ -27,7 +32,16 @@ def create_model_provider_from_env(
     if normalized in {"openai_compatible", "openai"}:
         return OpenAICompatibleProvider(router=ModelRouter.from_env(source))
     if normalized in {"claude", "claude_agent_sdk", "claude_sdk"}:
-        return ClaudeAgentSDKProvider()
+        raise ProviderInvocationError(
+            ProviderFailure(
+                provider="claude-agent-sdk",
+                kind=ProviderFailureKind.UNSUPPORTED,
+                safe_message=(
+                    "Claude Agent SDK provider is unsupported in production: "
+                    "its ModelProvider contract is not yet complete"
+                ),
+            )
+        )
     if normalized == "mock":
         raise ValueError(
             "HYDRAMIND_PROVIDER='mock' is not a production provider. "

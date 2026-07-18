@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hydramind.observability.events import ObservationEvent
+from hydramind.observability.redaction import redact_projection_value
 
 
 class JsonlObserver:
@@ -20,7 +21,12 @@ class JsonlObserver:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     async def on_event(self, event: ObservationEvent) -> None:
-        line = event.model_dump_json()
+        # Keep the in-process event untouched; redact only the durable trace
+        # projection so typed failure semantics remain available to runtime code.
+        projected = event.model_copy(
+            update={"detail": redact_projection_value(event.detail)}
+        )
+        line = projected.model_dump_json()
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(line)
             fh.write("\n")

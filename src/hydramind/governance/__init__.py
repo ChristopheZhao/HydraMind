@@ -24,6 +24,7 @@ from hydramind.governance.contracts import (
 )
 from hydramind.governance.live_acceptance import (
     LiveAcceptanceOutcome,
+    LiveAcceptanceProofStatus,
     LiveAcceptanceTask,
     has_provider_credentials,
     run_live_acceptance,
@@ -41,6 +42,7 @@ __all__ = [
     "EvaluationResult",
     "ExecutionHarnessRef",
     "LiveAcceptanceOutcome",
+    "LiveAcceptanceProofStatus",
     "LiveAcceptanceTask",
     "MetricScore",
     "ModelProviderRef",

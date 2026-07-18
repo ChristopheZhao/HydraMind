@@ -18,6 +18,17 @@ _SECRET_KEY_PARTS = (
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])"
+    r"(?P<key>"
+    r'\"[^\"]*(?:api[_-]?key|authorization|password|secret|token)[^\"]*\"'
+    r"|'[^']*(?:api[_-]?key|authorization|password|secret|token)[^']*'"
+    r"|[A-Za-z0-9_.-]*(?:api[_-]?key|authorization|password|secret|token)"
+    r"[A-Za-z0-9_.-]*"
+    r")"
+    r"(?![A-Za-z0-9_])\s*[:=]\s*"
+    r"(?P<value>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)"
+)
 _LONG_TOKEN_RE = re.compile(r"\b[A-Za-z0-9._~+/=-]{96,}\b")
 
 
@@ -57,9 +68,56 @@ def compact_text(value: str | None, *, limit: int = 160) -> str:
 def redact_text(value: str) -> str:
     """Redact sensitive substrings from non-JSON trace previews."""
 
+    # Provider errors frequently embed a complete JSON response body. Parse the
+    # structured form first so short quoted credentials are handled by the same
+    # key policy as JSONL/log projections. Scalar JSON falls through to avoid
+    # recursive string parsing in ``redact_projection_value``.
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, (Mapping, list, tuple)):
+        return json.dumps(
+            redact_projection_value(parsed),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+
     redacted = _URL_RE.sub("<redacted-url>", value)
     redacted = _BEARER_RE.sub("Bearer <redacted>", redacted)
+    redacted = _SECRET_ASSIGNMENT_RE.sub(
+        lambda match: f"{match.group('key')}=<redacted>", redacted
+    )
     return _LONG_TOKEN_RE.sub(_redact_large_token, redacted)
+
+
+def redact_projection_value(value: Any) -> Any:
+    """Redact an external trace/log projection without changing runtime data.
+
+    Kept separate from ``redact_value`` because the latter is also consumed by
+    the legacy tool-effect fingerprint path. Strengthening projection redaction
+    must not silently change effect identity before the dedicated identity fix.
+    """
+
+    if isinstance(value, Mapping):
+        projected: dict[str, Any] = {}
+        for key, item in value.items():
+            text_key = str(key)
+            lowered = text_key.lower()
+            if any(part in lowered for part in _SECRET_KEY_PARTS):
+                projected[text_key] = "<redacted>"
+            else:
+                projected[text_key] = redact_projection_value(item)
+        return projected
+    if isinstance(value, str):
+        if value.startswith(("http://", "https://")):
+            return "<redacted-url>"
+        if _looks_like_large_payload(value):
+            return "<redacted-payload>"
+        return redact_text(value)
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, str)):
+        return [redact_projection_value(item) for item in value]
+    return value
 
 
 def redacted_tool_result_preview(

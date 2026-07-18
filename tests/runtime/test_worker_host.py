@@ -102,6 +102,28 @@ def test_create_queue_adapter_builds_memory_queue() -> None:
     assert isinstance(queue, InMemoryQueueAdapter)
 
 
+@pytest.mark.asyncio
+async def test_supported_queue_factory_defaults_to_finite_dead_letter_budget() -> None:
+    queue = create_queue_adapter("memory")
+    await queue.enqueue("poison-session")
+
+    deliveries = []
+    for _ in range(3):
+        message = await queue.dequeue(timeout=0.01)
+        assert message is not None
+        deliveries.append(message.attempt)
+        await queue.nack(message, retry=True)
+
+    assert deliveries == [0, 1, 2]
+    assert await queue.dequeue(timeout=0.01) is None
+    dead_letters = await queue.dead_letters()  # type: ignore[attr-defined]
+    assert len(dead_letters) == 1
+    assert dead_letters[0].metadata["dead_letter_attempt"] == 3
+    assert dead_letters[0].metadata["dead_letter_reason"] == (
+        "max_delivery_attempts_exceeded"
+    )
+
+
 def test_create_queue_adapter_rejects_invalid_config() -> None:
     with pytest.raises(ValueError, match="redis queue adapter requires"):
         create_queue_adapter("redis")

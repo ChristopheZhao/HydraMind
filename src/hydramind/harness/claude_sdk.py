@@ -19,7 +19,7 @@ from hydramind.harness.base import (
     ToolSpec,
     Usage,
 )
-from hydramind.harness.provider import ModelProvider
+from hydramind.harness.provider import ModelProvider, ProviderRuntimeKind
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     pass
@@ -70,6 +70,7 @@ class ClaudeAgentSDKProvider(ModelProvider):
     """ModelProvider implementation over ``claude-agent-sdk``."""
 
     name = "claude-agent-sdk"
+    runtime_kind = ProviderRuntimeKind.UNSUPPORTED
 
     def __init__(self, *, default_model_hint: ModelHint = ModelHint.BALANCED) -> None:
         self._default_hint = default_model_hint

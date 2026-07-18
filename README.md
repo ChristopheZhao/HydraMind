@@ -62,13 +62,21 @@ source, and acceptance is reported as contract / plumbing / replay / live-agent 
 live-MAS classes. Basis:
 [`docs/architecture/95-execution-harness-correction.md`](docs/architecture/95-execution-harness-correction.md).
 (The detailed SDD plan/checkpoint trail is kept in the maintainers' internal
-dev-notes, not the public tree.)
+dev-notes; the stable correction finding ledger is tracked under
+[`docs/reviews/PLAN-20260718-002/`](docs/reviews/PLAN-20260718-002/).)
 
 | Phase | Scope | Status |
 |---|---|---|
 | Core extraction | Framework core + single reference impl | landed (alpha) |
 | Harness correction | Split provider vs `ExecutionHarness`; retired backend abstraction; second multi-turn harness proof | landed (PLAN-20260619-001 N1-N4) |
-| Live acceptance | Live-agent + live-MAS acceptance by `task + model/provider + harness + evaluator` | credential-gated; record not-proven when not run |
+| Live acceptance | Live-agent + live-MAS acceptance by `task + model/provider + harness + evaluator` | fail-closed `NOT_PROVEN` pending bound provider→episode→evaluator provenance |
+
+Production provider status is intentionally narrow. `openai_compatible` is the
+supported factory path for DeepSeek/Kimi/GLM routing. The Claude Agent SDK
+adapter remains importable for contract exploration, but the production factory
+rejects `claude`/`claude_agent_sdk`: it does not yet preserve the required tool,
+content, usage/model, and typed-error contract. This runtime refusal is the
+authority; optional installation does not imply production support.
 
 ## Install (alpha)
 
@@ -201,8 +209,10 @@ deterministic mock/replay wiring. It is **not** live-agent or live-MAS
 acceptance. `--mode full` additionally runs a **live provider/tool smoke** plus
 credential-gated Class 4/5 acceptance attempts (it first runs the local checks,
 then fails fast at env preflight unless provider and live tool keys are present).
-Class 4/5 live acceptance passes only when the live steps report provider and
-harness identity; missing credentials/network mean "not proven":
+Class 4/5 live acceptance currently remains `NOT_PROVEN` even when credentials
+exist: provider, Harness episode and typed evaluator fields must eventually be
+bound by runtime provenance rather than caller labels or nominal class checks.
+Missing credentials/network is also `NOT_PROVEN`, never a pass:
 
 ```bash
 uv run python scripts/p0_acceptance.py --mode full --env-file .env

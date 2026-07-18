@@ -27,6 +27,9 @@ selection axis.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict
 
 from hydramind.harness.base import (
     InvocationResult,
@@ -34,6 +37,49 @@ from hydramind.harness.base import (
     ModelHint,
     ToolSpec,
 )
+
+
+class ProviderRuntimeKind(StrEnum):
+    """Whether a provider may contribute live acceptance evidence."""
+
+    UNKNOWN = "unknown"
+    LIVE = "live"
+    REPLAY = "replay"
+    UNSUPPORTED = "unsupported"
+
+
+class ProviderFailureKind(StrEnum):
+    """Stable provider failure categories carried across runtime boundaries."""
+
+    CONFIGURATION = "configuration"
+    TRANSPORT = "transport"
+    TIMEOUT = "timeout"
+    RESPONSE = "response"
+    UNSUPPORTED = "unsupported"
+
+
+class ProviderFailure(BaseModel):
+    """Typed failure whose public fields are safe to project to trace/logs."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: str
+    kind: ProviderFailureKind
+    operation: str = "complete"
+    safe_message: str
+    retryable: bool = False
+    status_code: int | None = None
+
+    def trace_payload(self) -> dict[str, object]:
+        return self.model_dump(mode="json")
+
+
+class ProviderInvocationError(RuntimeError):
+    """Exception wrapper retaining typed provider failure semantics."""
+
+    def __init__(self, failure: ProviderFailure) -> None:
+        self.failure = failure
+        super().__init__(failure.safe_message)
 
 
 class ModelProvider(ABC):
@@ -45,6 +91,7 @@ class ModelProvider(ABC):
     """
 
     name: str
+    runtime_kind: ProviderRuntimeKind = ProviderRuntimeKind.UNKNOWN
 
     @abstractmethod
     async def complete(
@@ -82,3 +129,13 @@ class ModelProvider(ABC):
 
 # Public alias — both names denote the same model-access contract (ADR-0010).
 LLMProvider = ModelProvider
+
+
+__all__ = [
+    "LLMProvider",
+    "ModelProvider",
+    "ProviderFailure",
+    "ProviderFailureKind",
+    "ProviderInvocationError",
+    "ProviderRuntimeKind",
+]
