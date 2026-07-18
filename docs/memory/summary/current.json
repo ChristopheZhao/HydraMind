@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "schema_version": "2026-03-07",
+  "generated_at": "2026-07-18T04:06:32Z",
+  "mode": "rebuild",
+  "profile": "resume",
+  "title": "Project memory summary",
+  "plan_id": "PLAN-20260718-002",
+  "topic_id": null,
+  "last_event_seq": 1,
+  "last_event_id": "EVT-20260718040632-0001",
+  "event_count": 1,
+  "source_event_ids": [
+    "EVT-20260718040632-0001"
+  ],
+  "state_excerpt": {
+    "stage": "sprint_1_complete",
+    "goal": "Restore durable, recoverable, Control-owned native MAS truth boundaries",
+    "blockers": [],
+    "next_action": "Await owner authorization before creating the Sprint 2 contract and isolated worktree"
+  },
+  "highlights": {
+    "decisions": [],
+    "blockers": [],
+    "fixes": [],
+    "milestones": [
+      "[EVT-20260718040632-0001] Sprint 1 truth-surface freeze passed CHK-S1-A with independently accepted, commit-bound evidence (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S1-contract.md"
+    ],
+    "lessons": [],
+    "next_actions": [
+      "Await owner authorization before creating the Sprint 2 contract and isolated worktree"
+    ]
+  }
+}

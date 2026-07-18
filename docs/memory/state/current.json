@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "updated_at": "2026-07-18T04:06:32Z",
+  "plan_id": "PLAN-20260718-002",
+  "topic_id": null,
+  "stage": "sprint_1_complete",
+  "goal": "Restore durable, recoverable, Control-owned native MAS truth boundaries",
+  "blockers": [],
+  "next_action": "Await owner authorization before creating the Sprint 2 contract and isolated worktree",
+  "last_event_id": "EVT-20260718040632-0001",
+  "anchors": {
+    "branch": "codex/plan-20260718-002-s1",
+    "head_sha": "f82d61ff973c7478fbe8c22f2bdae23cefe3a3c1",
+    "base_sha": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
+    "files_fingerprint": "08e67aa8507111de55c6678a2821a8a66c145143",
+    "source": "git"
+  }
+}
