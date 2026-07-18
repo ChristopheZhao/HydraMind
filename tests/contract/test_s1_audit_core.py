@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -73,3 +74,26 @@ def test_probe_rejects_non_acceptance_verdict(tmp_path: Path) -> None:
 
     errors = _load_probe().check(target)
     assert "independent acceptance code verdict is not accept" in errors
+
+
+def test_probe_rejects_pytest_count_classification_drift(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    target = tmp_path / "repo"
+    shutil.copytree(root / "docs" / "reviews", target / "docs" / "reviews")
+    manifest = (
+        target
+        / "docs"
+        / "reviews"
+        / "PLAN-20260718-002"
+        / "evidence-manifest.json"
+    )
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    for execution in payload["executions"]:
+        if execution["id"] == "full_pytest_windows":
+            execution["classification"]["passed"] -= 1
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    errors = _load_probe().check(target)
+    assert (
+        "full Windows pytest classification must match raw failed/passed counts" in errors
+    )

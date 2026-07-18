@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +47,14 @@ EXPECTED_EXIT_CODES = {
     "full_pytest_windows": 1,
     "baseline_six_windows": 1,
 }
+EVIDENCE_EXECUTION_IDS = {
+    "s1_targeted",
+    "ruff",
+    "audit_probe",
+    "full_pytest_windows",
+}
+PRODUCT_EXECUTION_IDS = {"mypy"}
+PYTEST_SUMMARY = re.compile(r"(?P<failed>\d+) failed, (?P<passed>\d+) passed")
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -65,6 +74,14 @@ def _failed_node_ids(path: Path) -> set[str]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.startswith("FAILED ")
     }
+
+
+def _pytest_counts(path: Path) -> tuple[int, int] | None:
+    matches = list(PYTEST_SUMMARY.finditer(path.read_text(encoding="utf-8")))
+    if not matches:
+        return None
+    final = matches[-1]
+    return int(final.group("failed")), int(final.group("passed"))
 
 
 def check(root: Path) -> list[str]:
@@ -151,6 +168,19 @@ def check(root: Path) -> list[str]:
             errors.append(
                 f"implementation Git commit is unavailable: {implementation_commit}"
             )
+    evidence_commit = manifest.get("evidence_commit")
+    if not isinstance(evidence_commit, str):
+        errors.append("manifest evidence_commit must be a string")
+    else:
+        result = subprocess.run(
+            ["git", "cat-file", "-e", f"{evidence_commit}^{{commit}}"],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            errors.append(f"evidence Git commit is unavailable: {evidence_commit}")
 
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, list):
@@ -209,11 +239,14 @@ def check(root: Path) -> list[str]:
             )
         if item.get("actual_exit_code") != expected_code:
             errors.append(f"executions[{index}] exit code did not match expectation")
-        expected_sha = (
-            anchor
-            if execution_id == "baseline_six_windows"
-            else implementation_commit
-        )
+        if execution_id == "baseline_six_windows":
+            expected_sha = anchor
+        elif execution_id in PRODUCT_EXECUTION_IDS:
+            expected_sha = implementation_commit
+        elif execution_id in EVIDENCE_EXECUTION_IDS:
+            expected_sha = evidence_commit
+        else:
+            expected_sha = None
         if item.get("git_sha") != expected_sha:
             errors.append(f"executions[{index}] Git SHA does not match tested source")
         if not isinstance(item.get("command"), str) or not item.get("command"):
@@ -255,6 +288,20 @@ def check(root: Path) -> list[str]:
         if len(current_failures) != 6 or current_failures != baseline_failures:
             errors.append(
                 "Windows current/base failure node-ID sets must match exactly at six"
+            )
+        counts = _pytest_counts(root / current_path)
+        if counts != (6, 866):
+            errors.append(
+                "full Windows pytest summary must report exactly 6 failed, 866 passed"
+            )
+        classification = execution_by_id.get("full_pytest_windows", {}).get(
+            "classification"
+        )
+        if not isinstance(classification, dict) or (
+            classification.get("failed"), classification.get("passed")
+        ) != counts:
+            errors.append(
+                "full Windows pytest classification must match raw failed/passed counts"
             )
         baseline_command = execution_by_id.get("baseline_six_windows", {}).get(
             "command"
