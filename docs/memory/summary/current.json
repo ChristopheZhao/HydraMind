@@ -1,34 +1,37 @@
 {
   "version": 1,
   "schema_version": "2026-03-07",
-  "generated_at": "2026-07-18T04:06:32Z",
-  "mode": "rebuild",
+  "generated_at": "2026-07-18T15:55:30Z",
+  "mode": "incremental",
   "profile": "resume",
-  "title": "Project memory summary",
+  "title": "HydraMind PLAN-20260718-002 milestone memory",
   "plan_id": "PLAN-20260718-002",
   "topic_id": null,
-  "last_event_seq": 1,
-  "last_event_id": "EVT-20260718040632-0001",
-  "event_count": 1,
+  "last_event_seq": 2,
+  "last_event_id": "EVT-20260718155528-0002",
+  "event_count": 2,
   "source_event_ids": [
-    "EVT-20260718040632-0001"
+    "EVT-20260718040632-0001",
+    "EVT-20260718155528-0002"
   ],
   "state_excerpt": {
-    "stage": "sprint_1_complete",
+    "stage": "sprint_2a_gate_pass",
     "goal": "Restore durable, recoverable, Control-owned native MAS truth boundaries",
     "blockers": [],
-    "next_action": "Await owner authorization before creating the Sprint 2 contract and isolated worktree"
+    "next_action": "Owner confirms S2A lifecycle acceptance, then define S2B tool-effect identity from the accepted branch head without reopening S2A scope"
   },
   "highlights": {
     "decisions": [],
     "blockers": [],
     "fixes": [],
     "milestones": [
-      "[EVT-20260718040632-0001] Sprint 1 truth-surface freeze passed CHK-S1-A with independently accepted, commit-bound evidence (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S1-contract.md"
+      "[EVT-20260718040632-0001] Sprint 1 truth-surface freeze passed CHK-S1-A with independently accepted, commit-bound evidence (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S1-contract.md",
+      "[EVT-20260718155528-0002] Sprint 2A canonical proposal boundary passed CHK-S2A-A on a commit-bound accepted head (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S2A-contract.md"
     ],
     "lessons": [],
     "next_actions": [
-      "Await owner authorization before creating the Sprint 2 contract and isolated worktree"
+      "Await owner authorization before creating the Sprint 2 contract and isolated worktree",
+      "Owner confirms S2A lifecycle acceptance, then define S2B tool-effect identity from the accepted branch head without reopening S2A scope"
     ]
   }
 }

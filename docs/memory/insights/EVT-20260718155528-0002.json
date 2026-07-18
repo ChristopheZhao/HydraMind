@@ -1,0 +1,17 @@
+{
+  "id": "INS-EVT-20260718155528-0002",
+  "event_id": "EVT-20260718155528-0002",
+  "timestamp": "2026-07-18T15:55:28Z",
+  "hypothesis": "A single Control-owned canonical admission boundary can prevent durable workflow identity drift without adding a second executable source of truth",
+  "attempt": "Re-anchored every create/revision entry, removed persisted execution_plan authority, injected fail-closed GoalWorkflowAdmission, and red-teamed recovery consumers",
+  "outcome": "Independent review accepted A-01 through A-07; commit-bound A-08 evidence and all configured validations passed",
+  "lesson": "Admission must be typed, atomic, fail-closed, and anchored to the authoritative blueprint digest; consumers may recover from that truth but must not invent fallbacks",
+  "next_action": "Owner confirms S2A lifecycle acceptance, then define S2B tool-effect identity from the accepted branch head without reopening S2A scope",
+  "doc_refs": [
+    "dev-notes/plans/PLAN-20260718-002-S2A-contract.md"
+  ],
+  "evidence": [
+    "docs/checkpoints/PLAN-20260718-002/CHK-S2A-A-gate.json",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S2A-A-acceptance-review.json"
+  ]
+}
