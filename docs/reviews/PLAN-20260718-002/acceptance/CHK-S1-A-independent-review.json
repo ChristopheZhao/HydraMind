@@ -7,6 +7,7 @@
   "recorded_at": "2026-07-18T11:11:58.8221436+08:00",
   "base_commit": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
   "implementation_commit": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+  "evidence_commit": "346034e3ca4020baf83bb74e05fc5f1ca17b8117",
   "code_blockers": [],
   "gate_preconditions": [
     "Track this independent verdict and all S1 execution records with command, expected and actual exit code, Git SHA, timestamp, runner versions, raw output path, and SHA-256.",
@@ -21,7 +22,7 @@
     "The tracked ledger contains 15 stable IDs with bounded severity, existing code anchors, evidence references, and later-sprint ownership."
   ],
   "windows_baseline_classification": {
-    "current_result": "866 passed, 6 failed",
+    "current_result": "867 passed, 6 failed",
     "baseline_match": true,
     "failure_groups": [
       "2 x Windows backslash argv-prefix parsing",

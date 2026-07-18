@@ -5,8 +5,9 @@
   "profile": "acceptance",
   "verdict": "pass",
   "implementation_commit": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+  "evidence_commit": "346034e3ca4020baf83bb74e05fc5f1ca17b8117",
   "summary": "Sprint 1 closes the false-live/provider truth surfaces, establishes a tracked replayable audit core, and adds bounded queue/error containment without crossing into Sprint 2 root fixes.",
-  "updated_at": "2026-07-18T11:38:12.8558714+08:00",
+  "updated_at": "2026-07-18T11:59:49.6741002+08:00",
   "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S1-A-checklist.md",
   "evidence_path": "docs/checkpoints/PLAN-20260718-002/CHK-S1-A-evidence.json",
   "acceptance_review_path": "docs/reviews/PLAN-20260718-002/acceptance/CHK-S1-A-independent-review.json",
@@ -14,12 +15,12 @@
   "acceptance_gaps": [],
   "validation_results": [
     "audit core probe PASS",
-    "S1 targeted suite PASS: 76 passed, 5 deselected",
+    "S1 targeted suite PASS: 77 passed, 5 deselected",
     "ruff PASS",
     "mypy --strict PASS: 144 source files",
     "git diff --check PASS",
     "independent code verdict ACCEPT; code blockers 0",
-    "full Windows result 866 passed, 6 baseline-matched failures"
+    "full Windows result 867 passed, 6 baseline-matched failures"
   ],
   "known_platform_deviations": [
     "tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact",

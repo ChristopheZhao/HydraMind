@@ -49,4 +49,4 @@
 - [x] Independent review reports zero code blockers; its two evidence preconditions are satisfied by manifest schema 2 and the extended probe.
 - [x] No planner graph, tool-effect identity, Control commit, delegation, outbox, or observer-lifecycle root fix was pulled forward from S2–S5.
 
-Lifecycle note: this checkpoint closes Sprint 1 only. It does not prove Class 4/5 live quality, complete the five-sprint plan, authorize Sprint 2, or commit the worktree.
+Lifecycle note: this checkpoint closes Sprint 1 only. It does not prove Class 4/5 live quality, complete the five-sprint plan, authorize Sprint 2, or merge the worktree.

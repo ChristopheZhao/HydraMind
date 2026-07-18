@@ -4,9 +4,10 @@
   "acceptance_target": "Freeze false live/provider claims, preserve a fresh-clone audit core, and add bounded operational containment without entering Sprint 2 root fixes",
   "base_commit": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
   "implementation_commit": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+  "evidence_commit": "346034e3ca4020baf83bb74e05fc5f1ca17b8117",
   "branch": "codex/plan-20260718-002-s1",
   "worktree": "D:/code/agent/framework/HydraMind-s1-truth-surface",
-  "worktree_state": "implementation commit recorded; final evidence candidate pending evidence commit",
+  "worktree_state": "implementation and tested evidence commits recorded; final attestation pending",
   "contract_ref": "dev-notes/plans/PLAN-20260718-002-S1-contract.md",
   "tracked_evidence_refs": [
     "docs/reviews/PLAN-20260718-002/findings.json",
@@ -20,7 +21,7 @@
     {
       "check": "S1 targeted behavior/contract suite",
       "result": "pass",
-      "summary": "76 passed, 5 deselected",
+      "summary": "77 passed, 5 deselected",
       "raw_output": "docs/reviews/PLAN-20260718-002/executions/s1-targeted.txt"
     },
     {
@@ -44,7 +45,7 @@
     {
       "check": "full pytest on Windows",
       "result": "known_platform_deviation",
-      "summary": "866 passed, 6 failed; exact six-node set reproduced on unchanged base source",
+      "summary": "867 passed, 6 failed; exact six-node set reproduced on unchanged base source",
       "raw_output": "docs/reviews/PLAN-20260718-002/executions/full-pytest-windows.txt",
       "baseline_output": "docs/reviews/PLAN-20260718-002/executions/baseline-six-windows.txt"
     },
@@ -81,6 +82,6 @@
     "durable recursive MAS",
     "observer lifecycle and outbox root fixes",
     "credentialed live-agent/live-MAS proof",
-    "worktree commit or merge"
+    "merge to the owner branch"
   ]
 }
