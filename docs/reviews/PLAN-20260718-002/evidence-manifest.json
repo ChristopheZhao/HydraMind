@@ -1,0 +1,150 @@
+{
+  "schema_version": 2,
+  "plan_id": "PLAN-20260718-002",
+  "sprint": "S1",
+  "finding_anchor": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
+  "implementation_commit": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+  "created_at": "2026-07-18",
+  "captured_at": "2026-07-18T11:38:12.8558714+08:00",
+  "source_state": "implementation commit 97e719e plus hash-bound final evidence candidate",
+  "provenance": {
+    "historical_review_evidence": "post_hoc_gitignored_not_copied",
+    "original_execution_time_integrity": "unknown",
+    "tracked_core_purpose": "stable findings and reproducible entrypoints",
+    "live_acceptance": "not_proven"
+  },
+  "artifacts": [
+    {
+      "path": "docs/reviews/PLAN-20260718-002/findings.json",
+      "sha256": "8ee7dfeddf77a01e68919ddf9ea2788137acb68754e9c1b3594b0312511384bc"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/README.md",
+      "sha256": "b8fd833802eb80c48ba0f2e7e15ef3acf9638758d42eb48b9dc56843237e0996"
+    },
+    {
+      "path": "scripts/check_s1_audit_core.py",
+      "sha256": "94d7f0305b84c847dc28b10b2dc5c67ffa0b1b2d47021d79d080206e9b711b4b"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/s1-targeted.txt",
+      "sha256": "a6afefe88abaeed8ecab1d2d253202d2c09efa7e2cc511c1bf8f818ef6514feb"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/ruff.txt",
+      "sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/mypy.txt",
+      "sha256": "0b3ce6fe096f7667e003777f74411def5f9a5b6b5216b05bc9dbef8be12b6f1d"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/audit-probe.txt",
+      "sha256": "6e597abe9172a472ae893893074fb8ce45014453a90d0c2c6b77457b48ab3dac"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/full-pytest-windows.txt",
+      "sha256": "8eba40c5ecc12a61911e906feb16cfeb75a8607f29ba42285d3a63f2e269df18"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/baseline-six-windows.txt",
+      "sha256": "1035d7cb3384d4925b5123ed32a1da8c6bc00483b82cee90a6ba04cac65ad3bb"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/executions/environment.txt",
+      "sha256": "f6f8554aad8c40372e949e97b6646bf44e1b7eb8bd770ab1841d65791c41442d"
+    },
+    {
+      "path": "docs/reviews/PLAN-20260718-002/acceptance/CHK-S1-A-independent-review.json",
+      "sha256": "02efd5782a42cbc6ca57114985b7ed688f265c2bb2925aaa6434c2404bc6c73a"
+    }
+  ],
+  "executions": [
+    {
+      "id": "s1_targeted",
+      "command": "uv run --extra dev pytest -q tests/acceptance/test_live_acceptance_runner.py tests/contract/test_openai_compatible_backend.py tests/contract/test_s1_audit_core.py tests/observability/test_emitter_and_observers.py tests/observability/test_trace_artifacts.py tests/runtime/test_worker_host.py -k 'not goal_once and not approved_process'",
+      "expected_exit_code": 0,
+      "actual_exit_code": 0,
+      "git_sha": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+      "captured_at": "2026-07-18T11:38:12.8558714+08:00",
+      "runner_versions": {"uv": "0.5.20", "python": "3.13.1", "pytest": "9.0.3"},
+      "raw_output": {
+        "path": "docs/reviews/PLAN-20260718-002/executions/s1-targeted.txt",
+        "sha256": "a6afefe88abaeed8ecab1d2d253202d2c09efa7e2cc511c1bf8f818ef6514feb"
+      }
+    },
+    {
+      "id": "ruff",
+      "command": "uv run --extra dev ruff check src tests scripts",
+      "expected_exit_code": 0,
+      "actual_exit_code": 0,
+      "git_sha": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+      "captured_at": "2026-07-18T11:38:12.8558714+08:00",
+      "runner_versions": {"uv": "0.5.20", "ruff": "0.15.13"},
+      "raw_output": {
+        "path": "docs/reviews/PLAN-20260718-002/executions/ruff.txt",
+        "sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18"
+      }
+    },
+    {
+      "id": "mypy",
+      "command": "uv run --extra dev mypy --strict src",
+      "expected_exit_code": 0,
+      "actual_exit_code": 0,
+      "git_sha": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+      "captured_at": "2026-07-18T11:38:12.8558714+08:00",
+      "runner_versions": {"uv": "0.5.20", "python": "3.13.1", "mypy": "2.1.0"},
+      "raw_output": {
+        "path": "docs/reviews/PLAN-20260718-002/executions/mypy.txt",
+        "sha256": "0b3ce6fe096f7667e003777f74411def5f9a5b6b5216b05bc9dbef8be12b6f1d"
+      }
+    },
+    {
+      "id": "audit_probe",
+      "command": "uv run --extra dev python scripts/check_s1_audit_core.py",
+      "expected_exit_code": 0,
+      "actual_exit_code": 0,
+      "git_sha": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+      "captured_at": "2026-07-18T11:38:12.8558714+08:00",
+      "runner_versions": {"uv": "0.5.20", "python": "3.13.1"},
+      "raw_output": {
+        "path": "docs/reviews/PLAN-20260718-002/executions/audit-probe.txt",
+        "sha256": "6e597abe9172a472ae893893074fb8ce45014453a90d0c2c6b77457b48ab3dac"
+      }
+    },
+    {
+      "id": "full_pytest_windows",
+      "command": "uv run --extra dev pytest -q --tb=no",
+      "expected_exit_code": 1,
+      "actual_exit_code": 1,
+      "git_sha": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+      "captured_at": "2026-07-18T11:38:12.8558714+08:00",
+      "runner_versions": {"uv": "0.5.20", "python": "3.13.1", "pytest": "9.0.3", "runner": "Windows"},
+      "classification": "864 passed; six failures exactly match the pre-existing Windows baseline set",
+      "raw_output": {
+        "path": "docs/reviews/PLAN-20260718-002/executions/full-pytest-windows.txt",
+        "sha256": "8eba40c5ecc12a61911e906feb16cfeb75a8607f29ba42285d3a63f2e269df18"
+      }
+    },
+    {
+      "id": "baseline_six_windows",
+      "command": "$env:PYTHONPATH='D:\\code\\agent\\framework\\HydraMind\\src'; & 'D:\\code\\agent\\framework\\HydraMind-s1-truth-surface\\.venv\\Scripts\\python.exe' -m pytest -q --tb=no tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact tests/test_cli_runtime.py::test_cli_worker_goal_once_runs_approved_process_for_expected_artifact tests/test_p0_acceptance_script.py::test_local_acceptance_uses_enqueued_session_id tests/test_p0_acceptance_script.py::test_full_acceptance_runs_live_steps_and_gate tests/test_p0_acceptance_script.py::test_full_acceptance_skips_live_steps_when_env_preflight_fails tests/tools/test_registry_and_runner.py::test_process_run_executes_allowlisted_command_under_artifact_root",
+      "expected_exit_code": 1,
+      "actual_exit_code": 1,
+      "git_sha": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
+      "captured_at": "2026-07-18T11:13:06.3600347+08:00",
+      "runner_versions": {"python": "3.13.1", "pytest": "9.0.3", "runner": "Windows"},
+      "classification": "all six node IDs fail on unchanged base source",
+      "raw_output": {
+        "path": "docs/reviews/PLAN-20260718-002/executions/baseline-six-windows.txt",
+        "sha256": "1035d7cb3384d4925b5123ed32a1da8c6bc00483b82cee90a6ba04cac65ad3bb"
+      }
+    }
+  ],
+  "acceptance": {
+    "path": "docs/reviews/PLAN-20260718-002/acceptance/CHK-S1-A-independent-review.json",
+    "sha256": "02efd5782a42cbc6ca57114985b7ed688f265c2bb2925aaa6434c2404bc6c73a",
+    "verdict": "accept_with_gate_precondition",
+    "code_verdict": "accept"
+  }
+}

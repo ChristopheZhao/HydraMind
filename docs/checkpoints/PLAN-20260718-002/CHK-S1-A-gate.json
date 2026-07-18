@@ -1,0 +1,47 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S1-A",
+  "title": "Sprint 1 truth-surface acceptance",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "implementation_commit": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+  "summary": "Sprint 1 closes the false-live/provider truth surfaces, establishes a tracked replayable audit core, and adds bounded queue/error containment without crossing into Sprint 2 root fixes.",
+  "updated_at": "2026-07-18T11:38:12.8558714+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S1-A-checklist.md",
+  "evidence_path": "docs/checkpoints/PLAN-20260718-002/CHK-S1-A-evidence.json",
+  "acceptance_review_path": "docs/reviews/PLAN-20260718-002/acceptance/CHK-S1-A-independent-review.json",
+  "acceptance_target": "Freeze false live/provider claims, preserve a fresh-clone audit core, and add bounded operational containment without entering Sprint 2 root fixes",
+  "acceptance_gaps": [],
+  "validation_results": [
+    "audit core probe PASS",
+    "S1 targeted suite PASS: 76 passed, 5 deselected",
+    "ruff PASS",
+    "mypy --strict PASS: 144 source files",
+    "git diff --check PASS",
+    "independent code verdict ACCEPT; code blockers 0",
+    "full Windows result 866 passed, 6 baseline-matched failures"
+  ],
+  "known_platform_deviations": [
+    "tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact",
+    "tests/test_cli_runtime.py::test_cli_worker_goal_once_runs_approved_process_for_expected_artifact",
+    "tests/test_p0_acceptance_script.py::test_local_acceptance_uses_enqueued_session_id",
+    "tests/test_p0_acceptance_script.py::test_full_acceptance_runs_live_steps_and_gate",
+    "tests/test_p0_acceptance_script.py::test_full_acceptance_skips_live_steps_when_env_preflight_fails",
+    "tests/tools/test_registry_and_runner.py::test_process_run_executes_allowlisted_command_under_artifact_root"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "result": "pass",
+      "validation_results": [
+        "all execution-contract done signals satisfied",
+        "independent review remediation completed before gate execution",
+        "review evidence preconditions satisfied by tracked manifest schema 2 and extended probe"
+      ],
+      "auto_fix_rounds": 0
+    }
+  ],
+  "lifecycle_status": "sprint_1_complete_awaiting_owner_sprint_2_decision",
+  "live_acceptance_status": "not_proven",
+  "waiver": null
+}

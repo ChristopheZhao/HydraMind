@@ -1,0 +1,37 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S1-A",
+  "reviewer_kind": "independent_agent",
+  "verdict": "accept_with_gate_precondition",
+  "code_verdict": "accept",
+  "recorded_at": "2026-07-18T11:11:58.8221436+08:00",
+  "base_commit": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
+  "implementation_commit": "97e719e40df5ffeb015bc2c3a9b535a0e08957ca",
+  "code_blockers": [],
+  "gate_preconditions": [
+    "Track this independent verdict and all S1 execution records with command, expected and actual exit code, Git SHA, timestamp, runner versions, raw output path, and SHA-256.",
+    "Extend the fresh-clone probe to validate the execution records and this acceptance artifact."
+  ],
+  "accepted_boundaries": [
+    "Live acceptance is observation-only, invokes no Harness/provider/Control path, and remains NOT_PROVEN without bound provider-to-episode/evaluator provenance.",
+    "Caller labels, nominal classes, synthetic transports, and replay providers cannot create live success.",
+    "Claude aliases fail closed in the production factory and are described as unsupported by README and CLI help.",
+    "HTTP provider failures retain resolved vendor identity and typed status/retryability while external projections redact secrets.",
+    "The finite queue delivery default is operational containment only and does not close F2 or R10.",
+    "The tracked ledger contains 15 stable IDs with bounded severity, existing code anchors, evidence references, and later-sprint ownership."
+  ],
+  "windows_baseline_classification": {
+    "current_result": "866 passed, 6 failed",
+    "baseline_match": true,
+    "failure_groups": [
+      "2 x Windows backslash argv-prefix parsing",
+      "3 x POSIX-shebang temporary executable WinError 193",
+      "1 x CRLF stdout expectation"
+    ],
+    "classification": "pre-existing platform deviations, not S1 regressions"
+  },
+  "residual_risks": [
+    "Credentialed Class 4/5 live proof remains NOT_PROVEN until trusted provenance binding exists.",
+    "Exit-code-only automation needs a future strict or require-live-proof mode if NOT_PROVEN must fail the process."
+  ]
+}

@@ -1,0 +1,1 @@
+OK: PLAN-20260718-002 S1 audit core; findings=15; anchor=b59831436d01

@@ -1,0 +1,21 @@
+........................................................................ [  8%]
+........................................................................ [ 16%]
+........................................................................ [ 24%]
+........................................................................ [ 33%]
+........................................................................ [ 41%]
+........................................................................ [ 49%]
+........................................................................ [ 57%]
+........................................................................ [ 66%]
+........................................................................ [ 74%]
+........................................................................ [ 82%]
+.................................................FF..................... [ 90%]
+..........FFF............................................F.............. [ 99%]
+........                                                                 [100%]
+=========================== short test summary info ===========================
+FAILED tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact
+FAILED tests/test_cli_runtime.py::test_cli_worker_goal_once_runs_approved_process_for_expected_artifact
+FAILED tests/test_p0_acceptance_script.py::test_local_acceptance_uses_enqueued_session_id
+FAILED tests/test_p0_acceptance_script.py::test_full_acceptance_runs_live_steps_and_gate
+FAILED tests/test_p0_acceptance_script.py::test_full_acceptance_skips_live_steps_when_env_preflight_fails
+FAILED tests/tools/test_registry_and_runner.py::test_process_run_executes_allowlisted_command_under_artifact_root
+6 failed, 866 passed in 34.23s
