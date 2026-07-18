@@ -11,12 +11,12 @@ from hydramind.control.models import (
     NodeState,
     RuntimeSession,
     WorkflowBlueprint,
-    WorkflowNodeSpec,
 )
 from hydramind.control.states import (
     SessionStatus,
     is_valid_session_transition,
 )
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 
 InvalidTransition = Callable[[str], None]
 
@@ -32,11 +32,17 @@ def create_runtime_session(
     *,
     input_payload: dict[str, Any] | None,
     metadata: dict[str, Any] | None,
+    goal: dict[str, Any] | None = None,
+    goal_plan_annotations: dict[str, Any] | None = None,
 ) -> RuntimeSession:
     nodes = {node.key: NodeState(key=node.key) for node in blueprint.nodes}
     return RuntimeSession(
         workflow_name=blueprint.name,
         workflow_version=blueprint.version,
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
+        goal=goal,
+        goal_plan_annotations=goal_plan_annotations or {},
         nodes=nodes,
         input_payload=input_payload or {},
         metadata=metadata or {},
@@ -58,22 +64,6 @@ def update_session_metadata(
     session.updated_at = now
 
 
-def add_workflow_nodes(
-    session: RuntimeSession,
-    nodes: tuple[WorkflowNodeSpec, ...],
-    *,
-    now: datetime,
-) -> None:
-    for spec in nodes:
-        if spec.key in session.nodes:
-            raise ValueError(
-                f"session {session.id} already has node {spec.key!r}"
-            )
-    for spec in nodes:
-        session.nodes[spec.key] = NodeState(key=spec.key)
-    session.updated_at = now
-
-
 def transition_session(
     session: RuntimeSession,
     to_: SessionStatus,
@@ -92,7 +82,6 @@ def transition_session(
 
 
 __all__ = [
-    "add_workflow_nodes",
     "create_runtime_session",
     "transition_session",
     "update_session_metadata",

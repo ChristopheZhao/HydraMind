@@ -4,8 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from hydramind.control import ControlPlane, WorkflowRevision
-from hydramind.orchestration.planning import ExecutionPlan, PlanDelta
+from hydramind.control import ControlPlane, GoalWorkflowRevision, RuntimeSession
+from hydramind.control.workflow_contract import (
+    CONTROL_OWNED_PLAN_METADATA_KEYS,
+)
+from hydramind.orchestration.planning import (
+    ExecutionPlan,
+    PlanDelta,
+)
+from hydramind.orchestration.planning_contracts import (
+    admit_goal_plan,
+    recover_goal_execution_plan,
+)
 
 
 class GoalSessionState:
@@ -21,8 +31,17 @@ class GoalSessionState:
         metadata: dict[str, object] | None = None,
         runtime_overrides: dict[str, Any] | None = None,
     ) -> dict[str, object]:
+        plan = admit_goal_plan(plan)
+        if metadata:
+            reserved = sorted(
+                CONTROL_OWNED_PLAN_METADATA_KEYS.intersection(metadata)
+            )
+            if reserved:
+                raise ValueError(
+                    "goal session metadata cannot override reserved "
+                    f"projection field(s): {reserved}"
+                )
         session_metadata: dict[str, object] = {}
-        session_metadata.update(plan.as_session_metadata())
         if metadata:
             session_metadata.update(metadata)
         if runtime_overrides:
@@ -34,34 +53,57 @@ class GoalSessionState:
             session_metadata["runtime_overrides"] = merged
         return session_metadata
 
+    async def create_session(
+        self,
+        plan: ExecutionPlan,
+        *,
+        input_payload: dict[str, object] | None = None,
+        metadata: dict[str, object] | None = None,
+        runtime_overrides: dict[str, Any] | None = None,
+    ) -> RuntimeSession:
+        admitted = admit_goal_plan(plan)
+        session_metadata = self.session_metadata(
+            admitted,
+            metadata=metadata,
+            runtime_overrides=runtime_overrides,
+        )
+        return await self._control.create_goal_session(
+            admitted.to_goal_workflow_proposal(),
+            input_payload=input_payload,
+            metadata=session_metadata,
+        )
+
     async def plan_for_session(self, session_id: str) -> ExecutionPlan:
         session = await self._control.service.get_session(session_id)
-        raw_plan = session.metadata.get("execution_plan")
-        if not isinstance(raw_plan, dict):
-            raise RuntimeError(
-                f"session {session_id} does not contain goal execution_plan metadata"
-            )
-        return ExecutionPlan.model_validate(raw_plan)
+        return self._admitted_plan_projection(session)
 
     async def apply_plan_delta(
         self,
         session_id: str,
         delta: PlanDelta,
     ) -> ExecutionPlan:
-        current = await self.plan_for_session(session_id)
+        session = await self._control.service.get_session(session_id)
+        current = self._admitted_plan_projection(session)
         updated = current.apply_delta(delta)
-        await self._control.apply_workflow_revision(
+        await self._control.apply_goal_workflow_revision(
             session_id,
-            WorkflowRevision(
-                current_blueprint=current.to_blueprint(),
-                revised_blueprint=updated.to_blueprint(),
-                changed_node_keys=tuple(task.key for task in delta.update_tasks),
+            GoalWorkflowRevision(
+                expected_base_digest=session.workflow_digest,
+                proposal=updated.to_goal_workflow_proposal(),
                 reason=delta.rationale,
                 feedback_refs=delta.feedback_refs,
-                metadata=updated.as_session_metadata(),
             ),
         )
         return updated
+
+    @staticmethod
+    def _admitted_plan_projection(session: RuntimeSession) -> ExecutionPlan:
+        try:
+            return recover_goal_execution_plan(session)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"session {session.id} authoritative goal workflow is invalid: {exc}"
+            ) from exc
 
 
 __all__ = ["GoalSessionState"]

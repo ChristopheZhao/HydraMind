@@ -12,8 +12,10 @@ from hydramind.control.models import (
     NodeAttempt,
     NodeState,
     RuntimeSession,
+    WorkflowBlueprint,
 )
 from hydramind.control.states import AttemptStatus, GateOutcome, SessionStatus
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import (
     GateContract,
     HumanInLoopEvaluator,
@@ -23,7 +25,13 @@ from hydramind.gating import (
 
 
 def _session() -> RuntimeSession:
-    return RuntimeSession(workflow_name="t", status=SessionStatus.RUNNING)
+    blueprint = WorkflowBlueprint(name="t", nodes=())
+    return RuntimeSession(
+        workflow_name="t",
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
+        status=SessionStatus.RUNNING,
+    )
 
 
 class _ExpectedOutput(BaseModel):

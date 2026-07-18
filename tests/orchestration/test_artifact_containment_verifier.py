@@ -22,7 +22,9 @@ from hydramind.control import (
     GoalArtifactQualityContract,
     RuntimeSession,
     TaskContract,
+    WorkflowBlueprint,
 )
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import (
     ArtifactContainmentVerifierRunner,
     CompositeVerifierRunner,
@@ -34,7 +36,12 @@ from hydramind.testing import MockProvider
 
 
 def _session() -> RuntimeSession:
-    return RuntimeSession(workflow_name="containment")
+    blueprint = WorkflowBlueprint(name="containment", nodes=())
+    return RuntimeSession(
+        workflow_name="containment",
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
+    )
 
 
 def _report() -> AgentReport:

@@ -191,7 +191,8 @@ async def test_model_goal_planner_preserves_goal_expected_artifacts() -> None:
                     {
                       "key": "write",
                       "role": "writer",
-                      "description": "write the report"
+                      "description": "write the report",
+                      "expected_artifacts": ["reports/delivery.md"]
                     }
                   ]
                 }

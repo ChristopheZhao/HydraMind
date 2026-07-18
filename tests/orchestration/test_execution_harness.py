@@ -626,7 +626,10 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
         ),
         protocol={"topology": "pipeline"},
     )
-    node_config = {"mas_team": team.model_dump(mode="json")}
+    node_config = {
+        "execution_mode": "team",
+        "mas_team": team.model_dump(mode="json"),
+    }
     provider = MockProvider(
         scripted=[
             ScriptedTurn(content="research done"),

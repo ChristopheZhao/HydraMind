@@ -16,6 +16,7 @@ from hydramind.orchestration import (
     ExecutionPlan,
     GoalSpec,
     ModelGoalPlanner,
+    NodeExecutionMode,
     PlanTaskSpec,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -44,6 +45,7 @@ def test_plan_task_projects_team_without_raw_subagent_config() -> None:
         role="coordinator",
         team=_team(),
         tools=("artifact.write_text",),
+        execution_mode=NodeExecutionMode.TEAM,
     )
 
     node = task.to_workflow_node()
@@ -54,7 +56,20 @@ def test_plan_task_projects_team_without_raw_subagent_config() -> None:
     assert "subagents" not in node.config
 
 
-def test_execution_plan_metadata_preserves_native_mas_specs() -> None:
+def test_plan_task_rejects_team_with_non_team_execution_mode() -> None:
+    task = PlanTaskSpec(
+        key="draft",
+        role="coordinator",
+        team=_team(),
+        tools=("artifact.write_text",),
+        execution_mode=NodeExecutionMode.DIRECT,
+    )
+
+    with pytest.raises(ValueError, match=r"team.*execution_mode.*team"):
+        task.to_workflow_node()
+
+
+def test_execution_plan_blueprint_preserves_native_mas_specs() -> None:
     goal = GoalSpec(objective="write", available_tools=("artifact.write_text",))
     plan = ExecutionPlan(
         name="native-mas-plan",
@@ -65,11 +80,17 @@ def test_execution_plan_metadata_preserves_native_mas_specs() -> None:
                 role="coordinator",
                 team=_team(),
                 tools=("artifact.write_text",),
+                execution_mode=NodeExecutionMode.TEAM,
             ),
         ),
     )
 
-    restored = ExecutionPlan.model_validate(plan.as_session_metadata()["execution_plan"])
+    proposal = plan.to_goal_workflow_proposal()
+    restored = ExecutionPlan.from_goal_workflow(
+        goal=goal,
+        blueprint=proposal.blueprint,
+        plan_annotations=proposal.plan_annotations,
+    )
 
     assert restored.tasks[0].team == _team()
     assert restored.to_blueprint().nodes[0].config["execution_mode"] == "team"
@@ -87,6 +108,7 @@ async def test_model_planner_accepts_native_team_payload() -> None:
                 "description": "Draft and review.",
                 "tools": ["artifact.write_text"],
                 "team": _team().model_dump(mode="json"),
+                "execution_mode": "team",
             }
         ],
     }

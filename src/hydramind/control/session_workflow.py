@@ -36,22 +36,20 @@ def apply_workflow_revision(
 ) -> WorkflowRevisionSummary:
     """Apply a workflow graph revision while preserving node history."""
 
-    validate_blueprint(revision.current_blueprint)
-    validate_blueprint(revision.revised_blueprint)
-    current_keys = blueprint_keys(revision.current_blueprint)
+    authoritative_blueprint = session.workflow_blueprint
+    current_keys = blueprint_keys(authoritative_blueprint)
     revised_keys = blueprint_keys(revision.revised_blueprint)
-    changed_keys = set(revision.changed_node_keys)
-    unknown_changed = changed_keys - (current_keys & revised_keys)
-    if unknown_changed:
-        raise ValueError(
-            "changed_node_keys must exist in both blueprints: "
-            f"{sorted(unknown_changed)}"
-        )
+    changed_keys = {
+        key
+        for key in current_keys & revised_keys
+        if authoritative_blueprint.node_spec(key)
+        != revision.revised_blueprint.node_spec(key)
+    }
     removed_keys = current_keys - revised_keys
     added_keys = revised_keys - current_keys
     requeue_keys = (
         changed_keys
-        | descendant_keys(revision.current_blueprint, changed_keys | removed_keys)
+        | descendant_keys(authoritative_blueprint, changed_keys | removed_keys)
     ) - removed_keys
 
     for key in sorted(added_keys):
@@ -106,20 +104,6 @@ def apply_workflow_revision(
         changed_node_keys=tuple(sorted(changed_keys)),
         requeued_node_keys=tuple(sorted(requeue_keys)),
     )
-
-
-def validate_blueprint(blueprint: WorkflowBlueprint) -> None:
-    keys: set[str] = set()
-    for node in blueprint.nodes:
-        if node.key in keys:
-            raise ValueError(f"duplicate workflow node key {node.key!r}")
-        keys.add(node.key)
-    for node in blueprint.nodes:
-        missing = [key for key in node.requires if key not in keys]
-        if missing:
-            raise ValueError(
-                f"node {node.key!r} requires unknown node(s): {missing}"
-            )
 
 
 def blueprint_keys(blueprint: WorkflowBlueprint) -> set[str]:

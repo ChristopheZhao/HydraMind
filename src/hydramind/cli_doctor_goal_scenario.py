@@ -22,6 +22,7 @@ from hydramind.observability import (
     ObservationEventKind,
 )
 from hydramind.orchestration import GoalSpec
+from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.runtime import load_env_file, run_goal
 
 
@@ -160,12 +161,7 @@ def _goal_scenario_evidence(
         0,
     )
     tool_completed = event_counts.get(ObservationEventKind.TOOL_CALL_COMPLETED.value, 0)
-    plan = session.metadata.get("execution_plan")
-    planner_metadata: dict[str, Any] = {}
-    if isinstance(plan, dict):
-        raw_metadata = plan.get("metadata")
-        if isinstance(raw_metadata, dict):
-            planner_metadata = dict(raw_metadata)
+    planner_metadata = dict(recover_goal_execution_plan(session).metadata)
 
     reason = "passed"
     if not trace_path.exists():

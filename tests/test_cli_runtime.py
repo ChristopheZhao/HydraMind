@@ -23,6 +23,7 @@ from hydramind.harness import (
 )
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.orchestration import GoalSpec
+from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.queue import QueueMessage, RedisStreamQueueAdapter
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import external_tools
@@ -1371,7 +1372,8 @@ def test_cli_goal_enqueue_only_persists_required_tools(
     assert created["required_tools"] == ["artifact.write_text"]
     assert "required_tool_evidence" not in created
     assert stored is not None
-    assert stored.metadata["goal"]["required_tools"] == ["artifact.write_text"]
+    assert stored.goal is not None
+    assert stored.goal["required_tools"] == ["artifact.write_text"]
 
 
 def test_cli_goal_enqueue_only_persists_expected_artifacts(
@@ -1381,7 +1383,14 @@ def test_cli_goal_enqueue_only_persists_expected_artifacts(
     artifact_root = tmp_path / "artifacts"
     provider = MockProvider(
         scripted=[
-            _plan_turn({"key": "work", "role": "writer", "tools": ["artifact.write_text"]})
+            _plan_turn(
+                {
+                    "key": "work",
+                    "role": "writer",
+                    "tools": ["artifact.write_text"],
+                    "expected_artifacts": ["reports/delivery.md"],
+                }
+            )
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1415,10 +1424,11 @@ def test_cli_goal_enqueue_only_persists_expected_artifacts(
     assert created["expected_artifacts"] == ["reports/delivery.md"]
     assert created["artifact_root"] == str(artifact_root)
     assert stored is not None
-    assert stored.metadata["goal"]["expected_artifacts"] == ["reports/delivery.md"]
-    assert stored.metadata["execution_plan"]["tasks"][0]["contract"][
-        "expected_artifacts"
-    ] == ["reports/delivery.md"]
+    assert stored.goal is not None
+    assert stored.goal["expected_artifacts"] == ["reports/delivery.md"]
+    assert recover_goal_execution_plan(stored).tasks[0].contract.expected_artifacts == (
+        "reports/delivery.md",
+    )
 
 
 def test_cli_goal_runs_goal_driven_task_with_mock_backend(capsys, monkeypatch) -> None:
@@ -1516,7 +1526,14 @@ def test_cli_goal_completes_when_expected_artifact_written(
     artifact_root = tmp_path / "goal-artifacts"
     provider = MockProvider(
         scripted=[
-            _plan_turn({"key": "work", "role": "writer", "tools": ["artifact.write_text"]}),
+            _plan_turn(
+                {
+                    "key": "work",
+                    "role": "writer",
+                    "tools": ["artifact.write_text"],
+                    "expected_artifacts": ["reports/delivery.md"],
+                }
+            ),
             ScriptedTurn(
                 content="",
                 tool_calls=(
@@ -1568,7 +1585,14 @@ def test_cli_goal_waits_gate_when_expected_artifact_missing(
     artifact_root = tmp_path / "goal-artifacts"
     provider = MockProvider(
         scripted=[
-            _plan_turn({"key": "work", "role": "writer", "tools": ["artifact.write_text"]}),
+            _plan_turn(
+                {
+                    "key": "work",
+                    "role": "writer",
+                    "tools": ["artifact.write_text"],
+                    "expected_artifacts": ["reports/missing.md"],
+                }
+            ),
             ScriptedTurn(content='{"done": false}'),
             # Auto-repair triggers one agent revise that proposes no change.
             ScriptedTurn(content=json.dumps({"rationale": "no actionable change"})),
@@ -1668,7 +1692,14 @@ def test_cli_goal_runs_approved_process_for_expected_artifact(
     artifact_root = tmp_path / "goal-process-artifacts"
     provider = MockProvider(
         scripted=[
-            _plan_turn({"key": "work", "role": "executor", "tools": ["process.run"]}),
+            _plan_turn(
+                {
+                    "key": "work",
+                    "role": "executor",
+                    "tools": ["process.run"],
+                    "expected_artifacts": ["process.txt"],
+                }
+            ),
             ScriptedTurn(
                 content="",
                 tool_calls=(
@@ -1736,7 +1767,14 @@ def test_cli_worker_goal_once_runs_approved_process_for_expected_artifact(
     artifact_root = tmp_path / "worker-process-artifacts"
     provider = MockProvider(
         scripted=[
-            _plan_turn({"key": "work", "role": "executor", "tools": ["process.run"]}),
+            _plan_turn(
+                {
+                    "key": "work",
+                    "role": "executor",
+                    "tools": ["process.run"],
+                    "expected_artifacts": ["worker.txt"],
+                }
+            ),
             ScriptedTurn(
                 content="",
                 tool_calls=(
@@ -1947,10 +1985,9 @@ def test_runtime_goal_auto_planner_retries_transient_model_failure() -> None:
 
     assert session.status is SessionStatus.COMPLETED
     assert session.workflow_name == "auto-model-plan"
-    assert session.metadata["execution_plan"]["metadata"]["planner"] == "model"
-    diagnostics = session.metadata["execution_plan"]["metadata"][
-        "planner_diagnostics"
-    ]
+    plan = recover_goal_execution_plan(session)
+    assert plan.metadata["planner"] == "model"
+    diagnostics = plan.metadata["planner_diagnostics"]
     assert diagnostics["invoke_attempts"] == 2
     assert diagnostics["retry_count"] == 1
     assert provider.invocation_roles == ["planner", "planner", "writer"]
@@ -2482,7 +2519,15 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
     )
     provider = MockProvider(
         scripted=[
-            _plan_turn({"key": "work", "role": "writer", "tools": ["artifact.write_text"]})
+            _plan_turn(
+                {
+                    "key": "work",
+                    "role": "writer",
+                    "tools": ["artifact.write_text"],
+                    "expected_artifacts": ["reports/delivery.md"],
+                    "goal_quality_target": True,
+                }
+            )
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -2518,10 +2563,11 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
     assert created["quality_contract"]["min_length"] == 50
     assert created["quality_contract"]["required_sections"] == ["# Intro"]
     assert stored is not None
-    plan_goal = stored.metadata["execution_plan"]["goal"]
+    plan = recover_goal_execution_plan(stored)
+    plan_goal = plan.goal.model_dump(mode="json")
     assert plan_goal["quality_contract"]["min_length"] == 50
     assert plan_goal["quality_contract"]["required_sections"] == ["# Intro"]
-    last_task_contract = stored.metadata["execution_plan"]["tasks"][-1]["contract"]
+    last_task_contract = plan.tasks[-1].contract.model_dump(mode="json")
     assert last_task_contract["quality_contract"]["min_length"] == 50
     assert last_task_contract["quality_contract"]["required_sections"] == ["# Intro"]
 

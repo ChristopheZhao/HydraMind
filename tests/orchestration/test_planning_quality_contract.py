@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from hydramind.control import GoalArtifactQualityContract
+from hydramind.control import GoalArtifactQualityContract, TaskContract
 from hydramind.orchestration import (
     ExecutionPlan,
     GoalSpec,
@@ -34,11 +34,23 @@ def _quality() -> GoalArtifactQualityContract:
     )
 
 
-def _planner_for(*task_keys: str) -> ModelGoalPlanner:
+def _planner_for(
+    *task_keys: str,
+    expected_artifacts: tuple[str, ...] = (),
+    quality_target_key: str | None = None,
+) -> ModelGoalPlanner:
     """A scripted agent planner returning a deterministic plan with given tasks."""
     payload = {
         "tasks": [
-            {"key": key, "role": "executor", "description": f"do {key}"}
+            {
+                "key": key,
+                "role": "executor",
+                "description": f"do {key}",
+                "expected_artifacts": list(expected_artifacts)
+                if key == quality_target_key
+                else [],
+                "goal_quality_target": key == quality_target_key,
+            }
             for key in task_keys
         ],
     }
@@ -47,7 +59,7 @@ def _planner_for(*task_keys: str) -> ModelGoalPlanner:
 
 
 @pytest.mark.asyncio
-async def test_agent_plan_attaches_quality_contract_to_last_task() -> None:
+async def test_agent_plan_attaches_quality_contract_to_explicit_target() -> None:
     quality = _quality()
     goal = GoalSpec(
         objective="produce report",
@@ -55,14 +67,19 @@ async def test_agent_plan_attaches_quality_contract_to_last_task() -> None:
         quality_contract=quality,
     )
 
-    plan = await _planner_for("research", "write").initial_plan(goal)
+    plan = await _planner_for(
+        "research",
+        "write",
+        expected_artifacts=("report.md",),
+        quality_target_key="write",
+    ).initial_plan(goal)
 
     assert plan.tasks[0].contract.quality_contract is None
     assert plan.tasks[-1].contract.quality_contract == quality
 
 
 @pytest.mark.asyncio
-async def test_agent_plan_single_task_carries_quality_contract() -> None:
+async def test_agent_plan_single_explicit_target_carries_quality_contract() -> None:
     quality = _quality()
     goal = GoalSpec(
         objective="produce a single artifact",
@@ -70,7 +87,11 @@ async def test_agent_plan_single_task_carries_quality_contract() -> None:
         quality_contract=quality,
     )
 
-    plan = await _planner_for("work").initial_plan(goal)
+    plan = await _planner_for(
+        "work",
+        expected_artifacts=("only.md",),
+        quality_target_key="work",
+    ).initial_plan(goal)
 
     assert len(plan.tasks) == 1
     assert plan.tasks[0].key == "work"
@@ -85,7 +106,12 @@ async def test_apply_delta_preserves_quality_contract_when_last_task_unchanged()
         expected_artifacts=("blog.md",),
         quality_contract=quality,
     )
-    plan = await _planner_for("plan", "write").initial_plan(goal)
+    plan = await _planner_for(
+        "plan",
+        "write",
+        expected_artifacts=("blog.md",),
+        quality_target_key="write",
+    ).initial_plan(goal)
 
     revised = plan.apply_delta(
         PlanDelta(
@@ -101,14 +127,18 @@ async def test_apply_delta_preserves_quality_contract_when_last_task_unchanged()
 
 
 @pytest.mark.asyncio
-async def test_apply_delta_reattaches_quality_contract_to_new_tail_task() -> None:
+async def test_apply_delta_does_not_move_quality_contract_to_new_tail_task() -> None:
     quality = _quality()
     goal = GoalSpec(
         objective="ship blog",
         expected_artifacts=("blog.md",),
         quality_contract=quality,
     )
-    plan = await _planner_for("write").initial_plan(goal)
+    plan = await _planner_for(
+        "write",
+        expected_artifacts=("blog.md",),
+        quality_target_key="write",
+    ).initial_plan(goal)
     assert plan.tasks[-1].contract.quality_contract == quality
 
     revised = plan.apply_delta(
@@ -125,9 +155,8 @@ async def test_apply_delta_reattaches_quality_contract_to_new_tail_task() -> Non
     )
 
     assert revised.tasks[-1].key == "polish"
-    assert revised.tasks[-1].contract.quality_contract == quality
-    # Earlier task should no longer carry the (now duplicated) contract.
-    assert revised.tasks[0].key == "write"
+    assert revised.tasks[0].contract.quality_contract == quality
+    assert revised.tasks[-1].contract.quality_contract is None
 
 
 def test_with_goal_quality_contract_is_idempotent() -> None:
@@ -140,12 +169,61 @@ def test_with_goal_quality_contract_is_idempotent() -> None:
     plan = ExecutionPlan(
         name="goal-ship",
         goal=goal,
-        tasks=(PlanTaskSpec(key="write", role="writer"),),
+        tasks=(PlanTaskSpec(key="write", role="writer", goal_quality_target=True),),
     )
     once = with_goal_quality_contract(plan)
     twice = with_goal_quality_contract(once)
     assert once == twice
-    assert once.tasks[-1].contract.quality_contract == quality
+    assert once.tasks[0].contract.quality_contract == quality
+
+
+def test_goal_quality_contract_requires_explicit_task_binding() -> None:
+    plan = ExecutionPlan(
+        name="goal-ship",
+        goal=GoalSpec(objective="ship", quality_contract=_quality()),
+        tasks=(PlanTaskSpec(key="write", role="writer"),),
+    )
+
+    with pytest.raises(ValueError, match="explicit"):
+        with_goal_quality_contract(plan)
+
+
+def test_goal_expected_artifacts_require_explicit_task_contract() -> None:
+    plan = ExecutionPlan(
+        name="goal-ship",
+        goal=GoalSpec(objective="ship", expected_artifacts=("out.md",)),
+        tasks=(PlanTaskSpec(key="write", role="writer"),),
+    )
+
+    with pytest.raises(ValueError, match="explicit"):
+        plan.apply_delta(PlanDelta())
+
+
+def test_goal_quality_target_must_own_goal_expected_artifacts() -> None:
+    goal = GoalSpec(
+        objective="ship",
+        expected_artifacts=("out.md",),
+        quality_contract=_quality(),
+    )
+    plan = ExecutionPlan(
+        name="goal-ship",
+        goal=goal,
+        tasks=(
+            PlanTaskSpec(
+                key="quality-target",
+                role="reviewer",
+                goal_quality_target=True,
+            ),
+            PlanTaskSpec(
+                key="artifact-owner",
+                role="writer",
+                contract=TaskContract(expected_artifacts=("out.md",)),
+            ),
+        ),
+    )
+
+    with pytest.raises(ValueError, match=r"quality target.*expected_artifacts"):
+        plan.apply_delta(PlanDelta())
 
 
 @pytest.mark.asyncio
@@ -156,7 +234,11 @@ async def test_apply_delta_raises_when_removing_all_tasks_with_quality_contract(
         expected_artifacts=("out.md",),
         quality_contract=quality,
     )
-    plan = await _planner_for("write").initial_plan(goal)
+    plan = await _planner_for(
+        "write",
+        expected_artifacts=("out.md",),
+        quality_target_key="write",
+    ).initial_plan(goal)
 
     with pytest.raises(ValueError):
         plan.apply_delta(PlanDelta(remove_task_keys=("write",)))

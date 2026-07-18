@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import pytest
 
-from hydramind.control import AgentReport, RuntimeSession, TaskContract
+from hydramind.control import AgentReport, RuntimeSession, TaskContract, WorkflowBlueprint
 from hydramind.control.states import DecisionAction
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import TaskContractVerifierRunner
 
 
 def _session() -> RuntimeSession:
-    return RuntimeSession(workflow_name="verify")
+    blueprint = WorkflowBlueprint(name="verify", nodes=())
+    return RuntimeSession(
+        workflow_name="verify",
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
+    )
 
 
 def _node_config(contract: TaskContract) -> dict[str, object]:

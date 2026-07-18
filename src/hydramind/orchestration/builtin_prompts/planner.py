@@ -53,7 +53,9 @@ PLANNER_SYSTEM = (
     "Plan HydraMind goal execution. Return only a JSON object. "
     "Use only tools listed by the user. Use task keys that are stable, lowercase, "
     "and dependency-safe. Leave expected_artifacts empty unless the goal explicitly "
-    "requires a file or artifact output. Treat required_tools as mandatory: assign "
+    "requires a file or artifact output. When the goal includes a quality_contract, "
+    "mark exactly one artifact-producing task with goal_quality_target=true; never "
+    "choose a target by task order. Treat required_tools as mandatory: assign "
     "each required tool to executable task work, and when feedback names a missing "
     "required tool, add or update task work for that tool without repeating completed "
     "required tools unless feedback asks for a retry. When emitting a team protocol, "
@@ -99,6 +101,7 @@ _INITIAL_PLAN_RESPONSE_SHAPE: dict[str, Any] = {
             "requires": ["prior_task_key"],
             "tools": ["tool.name"],
             "execution_mode": _advertised(NodeExecutionMode),
+            "goal_quality_target": False,
             "acceptance_criteria": ["criterion"],
             "expected_artifacts": ["artifact/path"],
             "negative_cases": ["case"],

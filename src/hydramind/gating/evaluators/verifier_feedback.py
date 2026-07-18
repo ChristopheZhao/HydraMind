@@ -17,6 +17,10 @@ from hydramind.control import (
     VerifierResult,
 )
 from hydramind.gating.base import GateContract, GateSeverity
+from hydramind.orchestration.planning_contracts import (
+    ExecutionPlan,
+    recover_goal_execution_plan,
+)
 
 
 class VerifierFeedbackEvaluator:
@@ -79,12 +83,21 @@ def _required_tool_progress(
     session: RuntimeSession,
     current_node: NodeState,
 ) -> dict[str, Any] | None:
-    required_tools = _goal_required_tools(session)
+    if session.goal is not None:
+        plan = recover_goal_execution_plan(session)
+    else:
+        plan = None
+    required_tools = _goal_required_tools(session, plan)
     if not required_tools:
         return None
     completed_tools = _completed_required_tools(session, required_tools)
     missing_tools = tuple(tool for tool in required_tools if tool not in completed_tools)
-    pending_tool_nodes = _pending_tool_nodes(session, current_node.key, missing_tools)
+    pending_tool_nodes = _pending_tool_nodes(
+        session,
+        current_node.key,
+        missing_tools,
+        plan,
+    )
     progress = {
         "required_tools": list(required_tools),
         "completed_tools": list(completed_tools),
@@ -97,12 +110,12 @@ def _required_tool_progress(
     return progress
 
 
-def _goal_required_tools(session: RuntimeSession) -> tuple[str, ...]:
-    goal = session.metadata.get("goal")
-    if isinstance(goal, dict):
-        required = goal.get("required_tools")
-        if isinstance(required, list | tuple):
-            return _string_tuple(required)
+def _goal_required_tools(
+    session: RuntimeSession,
+    plan: ExecutionPlan | None,
+) -> tuple[str, ...]:
+    if plan is not None:
+        return plan.goal.required_tools
     required = session.metadata.get("required_tools")
     if isinstance(required, list | tuple):
         return _string_tuple(required)
@@ -132,25 +145,20 @@ def _pending_tool_nodes(
     session: RuntimeSession,
     current_node_key: str,
     missing_tools: tuple[str, ...],
+    plan: ExecutionPlan | None,
 ) -> list[dict[str, Any]]:
-    if not missing_tools:
+    if not missing_tools or plan is None:
         return []
     missing = set(missing_tools)
-    plan = session.metadata.get("execution_plan")
-    tasks = plan.get("tasks") if isinstance(plan, dict) else None
-    if not isinstance(tasks, list):
-        return []
     pending: list[dict[str, Any]] = []
-    for task in tasks:
-        if not isinstance(task, dict):
-            continue
-        key = str(task.get("key") or "")
+    for task in plan.tasks:
+        key = task.key
         if not key or key == current_node_key:
             continue
         node = session.nodes.get(key)
         if node is None or node.status not in {NodeStatus.QUEUED, NodeStatus.RUNNING}:
             continue
-        tools = set(_string_tuple(task.get("tools")))
+        tools = set(task.tools)
         covered = sorted(tools & missing)
         if covered:
             pending.append({"node_key": key, "tools": covered})

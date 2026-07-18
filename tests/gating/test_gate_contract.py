@@ -4,14 +4,31 @@ from __future__ import annotations
 
 import pytest
 
-from hydramind.control.models import AgentReport, Gate, NodeState, RuntimeSession
+from hydramind.control.models import (
+    AgentReport,
+    Gate,
+    NodeState,
+    RuntimeSession,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
+)
 from hydramind.control.states import GateOutcome, SessionStatus
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import GateContract, GateRegistry, GateSeverity
 
 
 def _session() -> RuntimeSession:
+    blueprint = WorkflowBlueprint(
+        name="t",
+        nodes=(
+            WorkflowNodeSpec(key="a", role="test"),
+            WorkflowNodeSpec(key="b", role="test"),
+        ),
+    )
     return RuntimeSession(
         workflow_name="t",
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
         nodes={"a": NodeState(key="a"), "b": NodeState(key="b")},
         status=SessionStatus.RUNNING,
     )

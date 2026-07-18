@@ -42,6 +42,8 @@ from hydramind.control.models import (
     GateDecision,
     GateDecisionInput,
     GoalArtifactQualityContract,
+    GoalWorkflowProposal,
+    GoalWorkflowRevision,
     IdempotencyRecord,
     InteractionLogEventKind,
     InteractionLogRecord,
@@ -77,6 +79,7 @@ from hydramind.control.store import (
     SessionStoreConflictError,
     SqliteSessionStore,
 )
+from hydramind.control.workflow_contract import GoalWorkflowAdmission
 
 __all__ = [
     "AgentReport",
@@ -97,6 +100,9 @@ __all__ = [
     "GateFn",
     "GateOutcome",
     "GoalArtifactQualityContract",
+    "GoalWorkflowAdmission",
+    "GoalWorkflowProposal",
+    "GoalWorkflowRevision",
     "IdempotencyRecord",
     "InMemorySessionStore",
     "InteractionLogEventKind",

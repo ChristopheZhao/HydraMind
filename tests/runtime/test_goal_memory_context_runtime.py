@@ -12,6 +12,7 @@ from hydramind.orchestration import (
     MemoryContextPolicy,
     MemoryContextQuery,
 )
+from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.runtime import (
     build_goal_runtime_bundle,
     create_memory_store,
@@ -93,8 +94,9 @@ async def test_run_goal_wires_memory_store_to_planner_and_executor_prompts() -> 
         "memory://workflow/runtime-memory-goal/"
     )
 
-    assert "entries" not in session.metadata["goal"]["memory_context"]
-    assert "memory_context" not in session.metadata["execution_plan"]["metadata"]
+    assert session.goal is not None
+    assert "entries" not in session.goal["memory_context"]
+    assert "memory_context" not in recover_goal_execution_plan(session).metadata
     assert session.nodes["write"].latest_attempt().output == {"done": True}
     stored_entries = await store.scan(
         MemoryScope.WORKFLOW,
@@ -268,8 +270,9 @@ async def test_run_goal_uses_registered_custom_memory_store_context(tmp_path) ->
     assert executor_prompt["context"]["memory"]["entries"][0]["value"] == {
         "lesson": "registered store context"
     }
-    assert "entries" not in session.metadata["goal"]["memory_context"]
-    assert "memory_context" not in session.metadata["execution_plan"]["metadata"]
+    assert session.goal is not None
+    assert "entries" not in session.goal["memory_context"]
+    assert "memory_context" not in recover_goal_execution_plan(session).metadata
     assert built == [tmp_path / "custom.memory"]
 
 
@@ -305,8 +308,9 @@ async def test_run_goal_uses_sqlite_memory_store_context(tmp_path) -> None:
     assert executor_prompt["context"]["memory"]["entries"][0]["value"] == {
         "lesson": "durable context"
     }
-    assert "entries" not in session.metadata["goal"]["memory_context"]
-    assert "memory_context" not in session.metadata["execution_plan"]["metadata"]
+    assert session.goal is not None
+    assert "entries" not in session.goal["memory_context"]
+    assert "memory_context" not in recover_goal_execution_plan(session).metadata
 
 
 @pytest.mark.asyncio
@@ -343,5 +347,6 @@ async def test_run_goal_uses_configured_sqlite_memory_store_context(tmp_path) ->
     assert executor_prompt["context"]["memory"]["entries"][0]["value"] == {
         "lesson": "configured durable context"
     }
-    assert "entries" not in session.metadata["goal"]["memory_context"]
-    assert "memory_context" not in session.metadata["execution_plan"]["metadata"]
+    assert session.goal is not None
+    assert "entries" not in session.goal["memory_context"]
+    assert "memory_context" not in recover_goal_execution_plan(session).metadata

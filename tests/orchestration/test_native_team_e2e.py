@@ -82,6 +82,7 @@ nodes:
     tools:
       - artifact.write_text
     config:
+      execution_mode: team
       mas_team:
         id: swap-team
         protocol:

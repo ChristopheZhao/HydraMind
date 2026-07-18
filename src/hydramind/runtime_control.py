@@ -8,6 +8,9 @@ from pathlib import Path
 from hydramind.control import ControlPlane, SessionService, SessionStore
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
 from hydramind.observability import Emitter
+from hydramind.orchestration.planning_contracts import (
+    validate_goal_workflow_proposal,
+)
 from hydramind.runtime_support import create_session_store, load_gate_registry
 
 
@@ -30,7 +33,11 @@ def build_goal_control_runtime(
     """Assemble the goal-runtime control plane with default verifier feedback gate."""
 
     store = session_store or create_session_store(session_store_kind, store_path)
-    service = SessionService(store, emitter=emitter)
+    service = SessionService(
+        store,
+        emitter=emitter,
+        goal_workflow_admission=validate_goal_workflow_proposal,
+    )
     gate_registry = GateRegistry([VerifierFeedbackEvaluator()])
     control = ControlPlane(service, gate_fn=gate_registry.to_gate_fn())
     return ControlRuntime(store=store, service=service, control=control)

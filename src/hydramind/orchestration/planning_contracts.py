@@ -2,49 +2,42 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
 from typing import Any, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hydramind.control import (
     GoalArtifactQualityContract,
+    GoalWorkflowProposal,
+    RuntimeSession,
     TaskContract,
     WorkflowBlueprint,
     WorkflowNodeSpec,
+)
+from hydramind.control.workflow_contract import (
+    RESERVED_NODE_CONFIG_FIELDS,
+    validate_workflow_blueprint,
+    workflow_blueprint_digest,
+)
+from hydramind.control.workflow_contract import (
+    NodeExecutionMode as NodeExecutionMode,
 )
 from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
 from hydramind.orchestration.memory_context import MemoryContextPolicy
 
 
-class NodeExecutionMode(StrEnum):
-    """How a workflow node is invoked by the orchestrator.
-
-    The single source of truth for node dispatch (ADR-0007: type-directed
-    dispatch, not magic-string config sniffing). The planner advertises these
-    values, ``resolve_node_execution_mode`` parses node config into this enum at
-    the boundary, and ``OrchestratorAgent`` dispatches over a table keyed on it;
-    a lock-step contract test asserts the table covers exactly these members.
-    """
-
-    DIRECT = "direct"
-    SUBAGENT = "subagent"
-    TEAM = "team"
-
-
 def resolve_node_execution_mode(node_config: dict[str, Any]) -> NodeExecutionMode:
     """Parse a node config into its typed execution mode (fail-closed).
 
-    A node carrying a ``mas_team`` block is a TEAM. Otherwise the
-    ``execution_mode`` string (default ``"direct"``) maps to a
-    :class:`NodeExecutionMode` member; any unknown/removed value (e.g. a retired
-    legacy collaboration mode or a typo) raises ``ValueError`` rather than
-    silently degrading or routing to a deleted path.
+    The explicit ``execution_mode`` string (default ``"direct"``) maps to a
+    :class:`NodeExecutionMode` member. Workflow admission separately requires a
+    ``mas_team`` payload and ``execution_mode="team"`` to agree; an unknown or
+    removed value raises ``ValueError`` instead of selecting a path implicitly.
     """
 
-    if "mas_team" in node_config:
-        return NodeExecutionMode.TEAM
-    raw = str(node_config.get("execution_mode") or NodeExecutionMode.DIRECT.value)
+    raw = node_config.get("execution_mode", NodeExecutionMode.DIRECT.value)
+    if not isinstance(raw, str):
+        raise ValueError("node execution_mode must be a string")
     try:
         return NodeExecutionMode(raw)
     except ValueError as exc:
@@ -67,7 +60,8 @@ class PlanTaskSpec(BaseModel):
     requires: tuple[str, ...] = ()
     contract: TaskContract = Field(default_factory=TaskContract)
     tools: tuple[str, ...] = ()
-    execution_mode: str = "direct"
+    execution_mode: NodeExecutionMode = NodeExecutionMode.DIRECT
+    goal_quality_target: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -90,23 +84,91 @@ class PlanTaskSpec(BaseModel):
         return self
 
     def to_workflow_node(self) -> WorkflowNodeSpec:
+        if self.team is not None and self.execution_mode is not NodeExecutionMode.TEAM:
+            raise ValueError(
+                f"task {self.key!r} team requires execution_mode='team'"
+            )
+        if self.team is None and self.execution_mode is NodeExecutionMode.TEAM:
+            raise ValueError(
+                f"task {self.key!r} execution_mode='team' requires a team"
+            )
+        shadowed = sorted(RESERVED_NODE_CONFIG_FIELDS.intersection(self.config))
+        if shadowed:
+            raise ValueError(
+                f"task {self.key!r} config shadows reserved typed field(s): {shadowed}"
+            )
         config = dict(self.config)
         if self.agent is not None:
-            config.setdefault("mas_agent", self.agent.model_dump(mode="json"))
+            config["mas_agent"] = self.agent.model_dump(mode="json")
         if self.team is not None:
             config["mas_team"] = self.team.model_dump(mode="json")
-            config["execution_mode"] = "team"
-        if self.tools:
-            config.setdefault("tools", list(self.tools))
-        if self.execution_mode and self.team is None:
-            config.setdefault("execution_mode", self.execution_mode)
+        config["tools"] = list(self.tools)
+        config["execution_mode"] = self.execution_mode.value
         if self.contract != TaskContract():
-            config.setdefault("task_contract", self.contract.model_dump(mode="json"))
+            config["task_contract"] = self.contract.model_dump(mode="json")
         return WorkflowNodeSpec(
             key=self.key,
             role=self.role,
             description=self.description,
             requires=self.requires,
+            goal_quality_target=self.goal_quality_target,
+            config=config,
+        )
+
+    @classmethod
+    def from_workflow_node(cls, node: WorkflowNodeSpec) -> PlanTaskSpec:
+        """Recover the full task contract from its authoritative node encoding."""
+
+        config = dict(node.config)
+        if "tools" not in config:
+            raise ValueError(f"goal workflow node {node.key!r} is missing tools")
+        raw_tools = config.pop("tools")
+        if not isinstance(raw_tools, list) or not all(
+            isinstance(tool, str) for tool in raw_tools
+        ):
+            raise ValueError(f"goal workflow node {node.key!r} tools must be a list")
+        if "execution_mode" not in config:
+            raise ValueError(
+                f"goal workflow node {node.key!r} is missing execution_mode"
+            )
+        raw_mode = config.pop("execution_mode")
+        if not isinstance(raw_mode, str):
+            raise ValueError(
+                f"goal workflow node {node.key!r} execution_mode must be a string"
+            )
+        try:
+            execution_mode = NodeExecutionMode(raw_mode)
+        except ValueError as exc:
+            raise ValueError(
+                f"goal workflow node {node.key!r} has invalid execution_mode"
+            ) from exc
+
+        raw_agent = config.pop("mas_agent", None)
+        raw_team = config.pop("mas_team", None)
+        raw_contract = config.pop("task_contract", None)
+        if raw_agent is not None and not isinstance(raw_agent, dict):
+            raise ValueError(f"goal workflow node {node.key!r} mas_agent is invalid")
+        if raw_team is not None and not isinstance(raw_team, dict):
+            raise ValueError(f"goal workflow node {node.key!r} mas_team is invalid")
+        if raw_contract is not None and not isinstance(raw_contract, dict):
+            raise ValueError(
+                f"goal workflow node {node.key!r} task_contract is invalid"
+            )
+        return cls(
+            key=node.key,
+            role=node.role,
+            description=node.description,
+            agent=(AgentSpec.model_validate(raw_agent) if raw_agent is not None else None),
+            team=(TeamSpec.model_validate(raw_team) if raw_team is not None else None),
+            requires=node.requires,
+            contract=(
+                TaskContract.model_validate(raw_contract)
+                if raw_contract is not None
+                else TaskContract()
+            ),
+            tools=tuple(raw_tools),
+            execution_mode=execution_mode,
+            goal_quality_target=node.goal_quality_target,
             config=config,
         )
 
@@ -161,11 +223,47 @@ class ExecutionPlan(BaseModel):
             nodes=tuple(task.to_workflow_node() for task in self.tasks),
         )
 
-    def as_session_metadata(self) -> dict[str, Any]:
-        return {
-            "goal": self.goal.model_dump(mode="json"),
-            "execution_plan": self.model_dump(mode="json"),
-        }
+    def to_goal_workflow_proposal(self) -> GoalWorkflowProposal:
+        admitted = admit_goal_plan(self)
+        return GoalWorkflowProposal(
+            goal=admitted.goal.model_dump(mode="json"),
+            blueprint=admitted.to_blueprint(),
+            plan_annotations={
+                "rationale": admitted.rationale,
+                "metadata": admitted.metadata,
+            },
+        )
+
+    @classmethod
+    def from_goal_workflow(
+        cls,
+        *,
+        goal: GoalSpec,
+        blueprint: WorkflowBlueprint,
+        plan_annotations: dict[str, Any],
+    ) -> ExecutionPlan:
+        unknown = sorted(set(plan_annotations).difference({"rationale", "metadata"}))
+        if unknown:
+            raise ValueError(f"goal plan annotations contain unknown field(s): {unknown}")
+        rationale = plan_annotations.get("rationale", "")
+        metadata = plan_annotations.get("metadata", {})
+        if not isinstance(rationale, str):
+            raise ValueError("goal plan rationale annotation must be a string")
+        if not isinstance(metadata, dict):
+            raise ValueError("goal plan metadata annotation must be an object")
+        return admit_goal_plan(
+            cls(
+                name=blueprint.name,
+                goal=goal,
+                tasks=tuple(
+                    PlanTaskSpec.from_workflow_node(node)
+                    for node in blueprint.nodes
+                ),
+                version=blueprint.version,
+                rationale=rationale,
+                metadata=metadata,
+            )
+        )
 
     def apply_delta(self, delta: PlanDelta) -> ExecutionPlan:
         tasks_by_key = {task.key: task for task in self.tasks}
@@ -191,11 +289,35 @@ class ExecutionPlan(BaseModel):
         diagnostics = delta.metadata.get("planner_diagnostics")
         if isinstance(diagnostics, dict):
             metadata["last_plan_delta_diagnostics"] = dict(diagnostics)
-        return with_goal_quality_contract(
-            with_goal_expected_artifacts(
-                self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
-            )
+        return admit_goal_plan(
+            self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
         )
+
+
+def recover_goal_execution_plan(session: RuntimeSession) -> ExecutionPlan:
+    """Recover one admitted plan from the session's authoritative goal workflow."""
+
+    if session.goal is None:
+        raise ValueError(f"session {session.id} is not a goal-backed session")
+    if workflow_blueprint_digest(session.workflow_blueprint) != session.workflow_digest:
+        raise ValueError(
+            f"session {session.id} authoritative workflow digest is invalid"
+        )
+    return ExecutionPlan.from_goal_workflow(
+        goal=GoalSpec.model_validate(session.goal),
+        blueprint=session.workflow_blueprint,
+        plan_annotations=session.goal_plan_annotations,
+    )
+
+
+def validate_goal_workflow_proposal(proposal: GoalWorkflowProposal) -> None:
+    """Canonically admit the opaque goal/workflow unit received by Control."""
+
+    ExecutionPlan.from_goal_workflow(
+        goal=GoalSpec.model_validate(proposal.goal),
+        blueprint=proposal.blueprint,
+        plan_annotations=proposal.plan_annotations,
+    )
 
 
 class PlanDelta(BaseModel):
@@ -228,29 +350,72 @@ class PlannerProvider(Protocol):
     ) -> PlanDelta: ...
 
 
+def admit_goal_plan(
+    plan: ExecutionPlan,
+    *,
+    expected_goal: GoalSpec | None = None,
+) -> ExecutionPlan:
+    """Canonically admit one untrusted goal plan before factory or Control use."""
+
+    if expected_goal is not None and plan.goal != expected_goal:
+        raise ValueError("planner plan goal does not match the submitted goal")
+    keys = [task.key for task in plan.tasks]
+    duplicates = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicates:
+        raise ValueError(f"goal plan contains duplicate task key(s): {duplicates}")
+    validate_requires(plan.tasks)
+    for task in plan.tasks:
+        unknown = sorted(set(task.tools).difference(plan.goal.available_tools))
+        if unknown:
+            raise ValueError(
+                f"task {task.key!r} uses undeclared tool(s): {unknown}"
+            )
+    admitted = with_goal_quality_contract(with_goal_expected_artifacts(plan))
+    validate_workflow_blueprint(admitted.to_blueprint())
+    return admitted
+
+
 def with_goal_expected_artifacts(plan: ExecutionPlan) -> ExecutionPlan:
-    tasks = tasks_with_goal_expected_artifacts(plan.tasks, plan.goal)
-    if tasks == plan.tasks:
-        return plan
-    return plan.model_copy(update={"tasks": tasks})
+    tasks_with_goal_expected_artifacts(plan.tasks, plan.goal)
+    return plan
 
 
 def with_goal_quality_contract(plan: ExecutionPlan) -> ExecutionPlan:
     if plan.goal.quality_contract is None:
+        if any(task.goal_quality_target for task in plan.tasks):
+            raise ValueError("goal quality target requires a goal quality_contract")
         return plan
-    if not plan.tasks:
-        raise ValueError("goal quality_contract requires at least one task")
-    last_task = plan.tasks[-1]
-    if last_task.contract.quality_contract is not None:
+    targets = [task for task in plan.tasks if task.goal_quality_target]
+    if len(targets) != 1:
+        raise ValueError(
+            "goal quality_contract requires exactly one explicit goal_quality_target task"
+        )
+    target = targets[0]
+    if plan.goal.expected_artifacts:
+        missing = sorted(
+            set(plan.goal.expected_artifacts).difference(
+                target.contract.expected_artifacts
+            )
+        )
+        if missing:
+            raise ValueError(
+                "goal quality target must explicitly own all goal "
+                f"expected_artifacts; task {target.key!r} is missing {missing}"
+            )
+    if target.contract.quality_contract is not None:
+        if target.contract.quality_contract != plan.goal.quality_contract:
+            raise ValueError("explicit goal quality target conflicts with goal contract")
         return plan
-    contract = last_task.contract.model_copy(
+    contract = target.contract.model_copy(
         update={"quality_contract": plan.goal.quality_contract}
     )
     return plan.model_copy(
         update={
-            "tasks": (
-                *plan.tasks[:-1],
-                last_task.model_copy(update={"contract": contract}),
+            "tasks": tuple(
+                task.model_copy(update={"contract": contract})
+                if task.key == target.key
+                else task
+                for task in plan.tasks
             )
         }
     )
@@ -262,8 +427,6 @@ def tasks_with_goal_expected_artifacts(
 ) -> tuple[PlanTaskSpec, ...]:
     if not goal.expected_artifacts:
         return tasks
-    if not tasks:
-        raise ValueError("goal expected_artifacts require at least one task")
     declared = {
         artifact
         for task in tasks
@@ -274,18 +437,12 @@ def tasks_with_goal_expected_artifacts(
         for artifact in goal.expected_artifacts
         if artifact not in declared
     )
-    if not missing:
-        return tasks
-    last_task = tasks[-1]
-    expected_artifacts = last_task.contract.expected_artifacts + tuple(
-        artifact
-        for artifact in missing
-        if artifact not in last_task.contract.expected_artifacts
-    )
-    contract = last_task.contract.model_copy(
-        update={"expected_artifacts": expected_artifacts}
-    )
-    return (*tasks[:-1], last_task.model_copy(update={"contract": contract}))
+    if missing:
+        raise ValueError(
+            "goal expected_artifacts require explicit task contract binding for: "
+            f"{list(missing)}"
+        )
+    return tasks
 
 
 def validate_requires(tasks: tuple[PlanTaskSpec, ...]) -> None:

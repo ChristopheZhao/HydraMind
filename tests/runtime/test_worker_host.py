@@ -33,6 +33,7 @@ from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import GoalSpec, OrchestratorAgent
+from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.queue import (
     CeleryQueueAdapter,
     InMemoryQueueAdapter,
@@ -59,7 +60,12 @@ from tests.queue.fake_redis_streams import FakeRedisStreams
 
 
 def _plan_turn(
-    *, key: str = "work", role: str = "writer", tools: tuple[str, ...] = ()
+    *,
+    key: str = "work",
+    role: str = "writer",
+    tools: tuple[str, ...] = (),
+    expected_artifacts: tuple[str, ...] = (),
+    goal_quality_target: bool = False,
 ) -> ScriptedTurn:
     """A scripted planner turn returning deterministic plan JSON.
 
@@ -71,6 +77,10 @@ def _plan_turn(
     task: dict[str, Any] = {"key": key, "role": role}
     if tools:
         task["tools"] = list(tools)
+    if expected_artifacts:
+        task["expected_artifacts"] = list(expected_artifacts)
+    if goal_quality_target:
+        task["goal_quality_target"] = True
     return ScriptedTurn(content=json.dumps({"tasks": [task]}))
 
 
@@ -897,7 +907,11 @@ async def test_worker_goal_once_completes_when_artifact_satisfies_quality_contra
     body = "# Intro\n" + ("x" * 200)
     backend = MockProvider(
         scripted=[
-            _plan_turn(tools=("artifact.write_text",)),
+            _plan_turn(
+                tools=("artifact.write_text",),
+                expected_artifacts=("report.md",),
+                goal_quality_target=True,
+            ),
             ScriptedTurn(
                 content="",
                 tool_calls=(
@@ -936,11 +950,10 @@ async def test_worker_goal_once_completes_when_artifact_satisfies_quality_contra
     # The persisted session must already carry the contract on the planned task.
     stored = await SqliteSessionStore(store_path).get(session.id)
     assert stored is not None
-    persisted_contract = stored.metadata["execution_plan"]["tasks"][-1][
-        "contract"
-    ]["quality_contract"]
-    assert persisted_contract["min_length"] == 100
-    assert persisted_contract["required_sections"] == ["# Intro"]
+    persisted_contract = recover_goal_execution_plan(stored).tasks[-1].contract
+    assert persisted_contract.quality_contract is not None
+    assert persisted_contract.quality_contract.min_length == 100
+    assert persisted_contract.quality_contract.required_sections == ("# Intro",)
 
     result = await run_queued_goal_session_once(
         session_id=session.id,
@@ -1248,7 +1261,11 @@ async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(
     # decision. No rule quality threshold is involved — only safety determinism.
     backend = MockProvider(
         scripted=[
-            _plan_turn(tools=("artifact.write_text",)),
+            _plan_turn(
+                tools=("artifact.write_text",),
+                expected_artifacts=("report.md",),
+                goal_quality_target=True,
+            ),
             ScriptedTurn(
                 content="",
                 tool_calls=(

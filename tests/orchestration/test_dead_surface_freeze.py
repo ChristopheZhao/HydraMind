@@ -17,7 +17,10 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutor,
 )
 from hydramind.orchestration.execution_harness import ProviderExecutionHarnessRuntime
-from hydramind.orchestration.planning_contracts import PlanTaskSpec
+from hydramind.orchestration.planning_contracts import (
+    NodeExecutionMode,
+    PlanTaskSpec,
+)
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 from hydramind.testing import MockProvider
 from hydramind.tools import ToolContext
@@ -49,7 +52,12 @@ def _team() -> TeamSpec:
 
 
 def test_projection_accepts_executed_team() -> None:
-    node = PlanTaskSpec(key="collaborate", role="coordinator", team=_executed_team()).to_workflow_node()
+    node = PlanTaskSpec(
+        key="collaborate",
+        role="coordinator",
+        team=_executed_team(),
+        execution_mode=NodeExecutionMode.TEAM,
+    ).to_workflow_node()
     assert node.config["execution_mode"] == "team"
 
 

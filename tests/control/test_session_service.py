@@ -20,6 +20,8 @@ from hydramind.control import (
     ExecutionLeaseError,
     GateDecisionInput,
     GateOutcome,
+    GoalWorkflowProposal,
+    GoalWorkflowRevision,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
@@ -38,6 +40,8 @@ from hydramind.control.session_service import (
     NodeNotFoundError,
     SessionNotFoundError,
 )
+from hydramind.observability import Emitter, ListObserver
+from tests.goal_control import goal_session_service
 
 
 def test_session_execution_bookkeeping_boundary_is_internal() -> None:
@@ -62,7 +66,7 @@ def test_session_workflow_and_gate_boundaries_are_internal() -> None:
     assert not hasattr(session_service_module, "_descendant_keys")
 
     assert hasattr(session_workflow_module, "apply_workflow_revision")
-    assert hasattr(session_workflow_module, "validate_blueprint")
+    assert not hasattr(session_workflow_module, "validate_blueprint")
     assert hasattr(session_gates_module, "record_gate")
     assert hasattr(session_gates_module, "apply_gate_decision")
     assert "session_workflow" not in control_api.__all__
@@ -100,7 +104,7 @@ def test_session_lifecycle_boundary_is_internal() -> None:
     assert hasattr(session_lifecycle_module, "create_runtime_session")
     assert hasattr(session_lifecycle_module, "transition_session")
     assert hasattr(session_lifecycle_module, "update_session_metadata")
-    assert hasattr(session_lifecycle_module, "add_workflow_nodes")
+    assert not hasattr(session_lifecycle_module, "add_workflow_nodes")
     assert not hasattr(session_lifecycle_module, "session_correlation")
     assert not hasattr(session_service_module, "_session_correlation")
     assert "session_lifecycle" not in control_api.__all__
@@ -460,35 +464,293 @@ async def test_in_memory_store_rejects_stale_session_versions() -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_workflow_nodes_and_update_metadata(
+@pytest.mark.parametrize(
+    "reserved_key", ["goal", "execution_plan", "goal_plan_annotations"]
+)
+async def test_update_session_metadata_rejects_reserved_projection_without_pollution(
     service: SessionService,
+    reserved_key: str,
 ) -> None:
     session = await service.create_session(
         WorkflowBlueprint(
-            name="dynamic",
-            nodes=(WorkflowNodeSpec(key="research", role="researcher"),),
+            name="goal-session",
+            nodes=(WorkflowNodeSpec(key="work", role="writer"),),
         )
     )
+    before = (await service.get_session(session.id)).model_dump(mode="json")
 
-    await service.add_workflow_nodes(
-        session.id,
-        (WorkflowNodeSpec(key="write", role="writer", requires=("research",)),),
-    )
-    await service.update_session_metadata(
-        session.id,
-        {"execution_plan": {"tasks": [{"key": "research"}, {"key": "write"}]}},
-    )
-    updated = await service.get_session(session.id)
-
-    assert set(updated.nodes) == {"research", "write"}
-    assert updated.nodes["write"].status is NodeStatus.QUEUED
-    assert updated.metadata["execution_plan"]["tasks"][1]["key"] == "write"
-
-    with pytest.raises(ValueError, match="already has node"):
-        await service.add_workflow_nodes(
+    with pytest.raises(ValueError, match="reserved"):
+        await service.update_session_metadata(
             session.id,
-            (WorkflowNodeSpec(key="write", role="writer"),),
+            {reserved_key: {"tampered": True}},
         )
+
+    after = (await service.get_session(session.id)).model_dump(mode="json")
+    assert after == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revision_metadata",
+    [
+        {
+            "goal": {"objective": "tampered"},
+            "execution_plan": {"goal": {"objective": "tampered"}},
+        },
+        {
+            "goal": {"objective": "original"},
+            "execution_plan": {"goal": {"objective": "tampered"}},
+        },
+    ],
+)
+async def test_workflow_revision_rejects_reserved_metadata_without_pollution(
+    service: SessionService,
+    revision_metadata: dict[str, object],
+) -> None:
+    blueprint = WorkflowBlueprint(
+        name="goal-session",
+        nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+    )
+    session = await service.create_session(blueprint)
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+
+    with pytest.raises(ValueError, match="reserved"):
+        await service.apply_workflow_revision(
+            session.id,
+            WorkflowRevision(
+                expected_base_digest=session.workflow_digest,
+                revised_blueprint=blueprint,
+                reason="attempt goal tampering",
+                metadata=revision_metadata,
+            ),
+        )
+
+    after = (await service.get_session(session.id)).model_dump(mode="json")
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_create_session_rejects_cycle_without_persisting_or_emitting() -> None:
+    store = InMemorySessionStore()
+    observer = ListObserver()
+    service = SessionService(store, emitter=Emitter([observer]))
+    cyclic = WorkflowBlueprint(
+        name="cyclic",
+        nodes=(
+            WorkflowNodeSpec(key="a", role="worker", requires=("b",)),
+            WorkflowNodeSpec(key="b", role="worker", requires=("a",)),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="cycle"):
+        await service.create_session(cyclic)
+
+    assert await store.all_ids() == []
+    assert observer.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reserved_key", ["goal", "execution_plan", "goal_plan_annotations"]
+)
+async def test_generic_create_rejects_goal_projection_metadata_without_pollution(
+    reserved_key: str,
+) -> None:
+    store = InMemorySessionStore()
+    service = SessionService(store)
+    blueprint = WorkflowBlueprint(
+        name="generic",
+        nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+    )
+
+    with pytest.raises(ValueError, match="reserved"):
+        await service.create_session(
+            blueprint,
+            metadata={reserved_key: {"untrusted": True}},
+        )
+
+    assert await store.all_ids() == []
+
+
+@pytest.mark.asyncio
+async def test_goal_revision_rejects_goal_change_without_pollution() -> None:
+    store = InMemorySessionStore()
+    service = goal_session_service(store)
+    proposal = _goal_proposal_variant("valid")
+    session = await service.create_goal_session(proposal)
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+
+    with pytest.raises(ValueError, match="cannot change"):
+        await service.apply_goal_workflow_revision(
+            session.id,
+            GoalWorkflowRevision(
+                expected_base_digest=session.workflow_digest,
+                proposal=proposal.model_copy(
+                    update={
+                        "goal": {
+                            "objective": "tampered",
+                            "available_tools": ["safe.tool"],
+                        }
+                    }
+                ),
+            ),
+        )
+
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
+
+
+def _goal_proposal_variant(kind: str) -> GoalWorkflowProposal:
+    goal = {"objective": "Use only safe tools", "available_tools": ["safe.tool"]}
+    blueprint = WorkflowBlueprint(
+        name="goal-admission",
+        nodes=(
+            WorkflowNodeSpec(
+                key="work",
+                role="writer",
+                config={"tools": ["safe.tool"], "execution_mode": "direct"},
+            ),
+        ),
+    )
+    annotations: dict[str, object] = {"rationale": "safe", "metadata": {}}
+    if kind == "empty-goal":
+        goal = {}
+    elif kind == "invalid-rationale":
+        annotations["rationale"] = 1
+    elif kind == "evil-tool":
+        blueprint = blueprint.model_copy(
+            update={
+                "nodes": (
+                    WorkflowNodeSpec(
+                        key="work",
+                        role="writer",
+                        config={
+                            "tools": ["evil.tool"],
+                            "execution_mode": "direct",
+                        },
+                    ),
+                )
+            }
+        )
+    return GoalWorkflowProposal(
+        goal=goal,
+        blueprint=blueprint,
+        plan_annotations=annotations,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "error"),
+    [
+        ("empty-goal", "objective"),
+        ("invalid-rationale", "rationale annotation must be a string"),
+        ("evil-tool", "undeclared tool"),
+    ],
+)
+async def test_goal_create_rejects_invalid_proposal_without_pollution(
+    kind: str,
+    error: str,
+) -> None:
+    store = InMemorySessionStore()
+    observer = ListObserver()
+    service = goal_session_service(store, emitter=Emitter([observer]))
+
+    with pytest.raises(ValueError, match=error):
+        await service.create_goal_session(_goal_proposal_variant(kind))
+
+    assert await store.all_ids() == []
+    assert observer.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "error"),
+    [
+        ("empty-goal", "objective"),
+        ("invalid-rationale", "rationale annotation must be a string"),
+        ("evil-tool", "undeclared tool"),
+    ],
+)
+async def test_goal_revision_rejects_invalid_proposal_without_pollution(
+    kind: str,
+    error: str,
+) -> None:
+    store = InMemorySessionStore()
+    observer = ListObserver()
+    service = goal_session_service(store, emitter=Emitter([observer]))
+    session = await service.create_goal_session(_goal_proposal_variant("valid"))
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+    events_before = list(observer.events)
+
+    with pytest.raises(ValueError, match=error):
+        await service.apply_goal_workflow_revision(
+            session.id,
+            GoalWorkflowRevision(
+                expected_base_digest=session.workflow_digest,
+                proposal=_goal_proposal_variant(kind),
+            ),
+        )
+
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
+    assert observer.events == events_before
+
+
+@pytest.mark.asyncio
+async def test_goal_operations_require_explicit_admission_without_pollution() -> None:
+    store = InMemorySessionStore()
+    generic_service = SessionService(store)
+    proposal = _goal_proposal_variant("valid")
+
+    with pytest.raises(ValueError, match="admission is not configured"):
+        await generic_service.create_goal_session(proposal)
+    assert await store.all_ids() == []
+
+    admitted_service = goal_session_service(store)
+    session = await admitted_service.create_goal_session(proposal)
+    before = (await admitted_service.get_session(session.id)).model_dump(mode="json")
+
+    with pytest.raises(ValueError, match="admission is not configured"):
+        await generic_service.apply_goal_workflow_revision(
+            session.id,
+            GoalWorkflowRevision(
+                expected_base_digest=session.workflow_digest,
+                proposal=proposal,
+            ),
+        )
+
+    assert (await admitted_service.get_session(session.id)).model_dump(mode="json") == before
+
+
+@pytest.mark.asyncio
+async def test_workflow_revision_rejects_fake_base_without_pollution(
+    service: SessionService,
+) -> None:
+    current = WorkflowBlueprint(
+        name="dynamic",
+        nodes=(WorkflowNodeSpec(key="research", role="researcher"),),
+    )
+    session = await service.create_session(current)
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+    revised = WorkflowBlueprint(
+        name="dynamic",
+        nodes=(
+            WorkflowNodeSpec(key="research", role="researcher"),
+            WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="base"):
+        await service.apply_workflow_revision(
+            session.id,
+            WorkflowRevision(
+                expected_base_digest="fake-base-digest",
+                revised_blueprint=revised,
+                reason="untrusted fake base",
+            ),
+        )
+
+    after = (await service.get_session(session.id)).model_dump(mode="json")
+    assert after == before
 
 
 @pytest.mark.asyncio
@@ -523,11 +785,10 @@ async def test_apply_workflow_revision_requeues_changed_node_and_downstream(
     updated = await service.apply_workflow_revision(
         session.id,
         WorkflowRevision(
-            current_blueprint=current,
+            expected_base_digest=session.workflow_digest,
             revised_blueprint=revised,
-            changed_node_keys=("research",),
             reason="research contract changed",
-            metadata={"execution_plan": {"version": "2"}},
+            metadata={"plan_note": "version 2"},
         ),
     )
 
@@ -535,7 +796,7 @@ async def test_apply_workflow_revision_requeues_changed_node_and_downstream(
     assert updated.nodes["write"].status is NodeStatus.QUEUED
     assert updated.nodes["review"].status is NodeStatus.QUEUED
     assert updated.nodes["research"].attempts[-1].output == {"v": 1}
-    assert updated.metadata["execution_plan"] == {"version": "2"}
+    assert updated.metadata["plan_note"] == "version 2"
     assert updated.metadata["workflow_revisions"][-1]["changed_node_keys"] == ["research"]
     assert updated.metadata["workflow_revisions"][-1]["requeued_node_keys"] == [
         "research",
@@ -568,7 +829,7 @@ async def test_apply_workflow_revision_marks_removed_node_stale(
     updated = await service.apply_workflow_revision(
         session.id,
         WorkflowRevision(
-            current_blueprint=current,
+            expected_base_digest=session.workflow_digest,
             revised_blueprint=revised,
             reason="research no longer needed",
         ),
@@ -606,9 +867,8 @@ async def test_apply_workflow_revision_rejects_active_changed_node(
         await service.apply_workflow_revision(
             session.id,
             WorkflowRevision(
-                current_blueprint=current,
+                expected_base_digest=session.workflow_digest,
                 revised_blueprint=revised,
-                changed_node_keys=("research",),
                 reason="research contract changed",
             ),
         )
@@ -639,7 +899,7 @@ async def test_apply_workflow_revision_rejects_failed_removed_node(
         await service.apply_workflow_revision(
             session.id,
             WorkflowRevision(
-                current_blueprint=current,
+                expected_base_digest=session.workflow_digest,
                 revised_blueprint=revised,
                 reason="research no longer needed",
             ),

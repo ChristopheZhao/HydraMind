@@ -157,7 +157,7 @@ def session_memory_context_policy(
 ) -> MemoryContextPolicy | None:
     raw = session.metadata.get("memory_context")
     if raw is None:
-        raw_goal = session.metadata.get("goal")
+        raw_goal = session.goal
         if isinstance(raw_goal, dict):
             raw = raw_goal.get("memory_context")
     if raw is None:
@@ -170,7 +170,7 @@ def session_memory_context_policy(
 
 
 def goal_objective(session: RuntimeSession) -> str | None:
-    raw_goal = session.metadata.get("goal")
+    raw_goal = session.goal
     if isinstance(raw_goal, dict):
         objective = raw_goal.get("objective")
         if isinstance(objective, str) and objective:

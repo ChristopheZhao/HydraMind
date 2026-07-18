@@ -1,0 +1,229 @@
+"""Canonical workflow proposal validation shared by every Control admission."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from enum import StrEnum
+from typing import Any, Protocol, TypeVar
+
+from hydramind.control.models import (
+    GoalWorkflowProposal,
+    TaskContract,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
+)
+from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
+
+_ModelT = TypeVar("_ModelT", AgentSpec, TeamSpec)
+
+
+class GoalWorkflowAdmission(Protocol):
+    """Control-edge validator for an opaque goal/workflow commit unit."""
+
+    def __call__(self, proposal: GoalWorkflowProposal) -> None: ...
+
+
+class NodeExecutionMode(StrEnum):
+    """Typed execution mode carried by a workflow node contract."""
+
+    DIRECT = "direct"
+    SUBAGENT = "subagent"
+    TEAM = "team"
+
+
+RESERVED_NODE_CONFIG_FIELDS = frozenset(
+    {"mas_agent", "mas_team", "tools", "execution_mode", "task_contract"}
+)
+CONTROL_OWNED_PLAN_METADATA_KEYS = frozenset(
+    {"goal", "execution_plan", "goal_plan_annotations"}
+)
+
+
+def workflow_blueprint_digest(blueprint: WorkflowBlueprint) -> str:
+    """Return the stable identity of one fully typed workflow blueprint."""
+
+    payload = json.dumps(
+        blueprint.model_dump(mode="json"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def validate_workflow_blueprint(blueprint: WorkflowBlueprint) -> None:
+    """Reject an invalid workflow proposal without inventing missing semantics."""
+
+    if not blueprint.name.strip():
+        raise ValueError("workflow name must not be empty")
+    if not blueprint.version.strip():
+        raise ValueError("workflow version must not be empty")
+
+    keys: set[str] = set()
+    for node in blueprint.nodes:
+        if not node.key.strip():
+            raise ValueError("workflow node key must not be empty")
+        if not node.role.strip():
+            raise ValueError(f"workflow node {node.key!r} role must not be empty")
+        if node.key in keys:
+            raise ValueError(f"duplicate workflow node key {node.key!r}")
+        keys.add(node.key)
+        _validate_node_config(node)
+
+    dependencies: dict[str, tuple[str, ...]] = {}
+    for node in blueprint.nodes:
+        if len(set(node.requires)) != len(node.requires):
+            raise ValueError(f"node {node.key!r} requires duplicate node keys")
+        missing = [key for key in node.requires if key not in keys]
+        if missing:
+            raise ValueError(f"node {node.key!r} requires unknown node(s): {missing}")
+        dependencies[node.key] = node.requires
+    _reject_cycle(dependencies)
+
+
+def _validate_node_config(node: WorkflowNodeSpec) -> None:
+    config = node.config
+    raw_mode = config.get("execution_mode", NodeExecutionMode.DIRECT.value)
+    if not isinstance(raw_mode, str):
+        raise ValueError(f"node {node.key!r} execution_mode must be a string")
+    try:
+        mode = NodeExecutionMode(raw_mode)
+    except ValueError as exc:
+        valid = "|".join(item.value for item in NodeExecutionMode)
+        raise ValueError(
+            f"node {node.key!r} execution_mode {raw_mode!r} is invalid; expected {valid}"
+        ) from exc
+
+    tools = _string_sequence(config.get("tools"), owner=f"node {node.key!r} tools")
+    agent = _model_from_config(config, "mas_agent", AgentSpec, node.key)
+    team = _model_from_config(config, "mas_team", TeamSpec, node.key)
+    if agent is not None and team is not None:
+        raise ValueError(f"node {node.key!r} cannot declare both mas_agent and mas_team")
+    if team is not None:
+        require_executed_team(team)
+        if mode is not NodeExecutionMode.TEAM:
+            raise ValueError(f"node {node.key!r} mas_team requires execution_mode='team'")
+        _require_tools_within_node(team.declared_tools(), tools, owner=f"team {team.id!r}")
+    elif mode is NodeExecutionMode.TEAM:
+        raise ValueError(f"node {node.key!r} execution_mode='team' requires mas_team")
+    if agent is not None:
+        _require_tools_within_node(agent.tools, tools, owner=f"agent {agent.id!r}")
+
+    raw_contract = config.get("task_contract")
+    if raw_contract is not None:
+        if not isinstance(raw_contract, dict):
+            raise ValueError(f"node {node.key!r} task_contract must be an object")
+        _validate_task_contract_payload(raw_contract, node_key=node.key)
+        try:
+            TaskContract.model_validate_json(
+                json.dumps(raw_contract, ensure_ascii=False), strict=True
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"node {node.key!r} has invalid task_contract: {exc}"
+            ) from exc
+
+
+def _model_from_config(
+    config: dict[str, Any],
+    field: str,
+    model: type[_ModelT],
+    node_key: str,
+) -> _ModelT | None:
+    raw = config.get(field)
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"node {node_key!r} {field} must be an object")
+    try:
+        return model.model_validate_json(
+            json.dumps(raw, ensure_ascii=False), strict=True
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"node {node_key!r} has invalid {field}: {exc}") from exc
+
+
+def _string_sequence(raw: Any, *, owner: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{owner} must be an array of strings")
+    values: list[str] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise ValueError(f"{owner}[{index}] must be a string")
+        if not item.strip():
+            raise ValueError(f"{owner}[{index}] must not be empty")
+        if item in values:
+            raise ValueError(f"{owner} must not contain duplicate value {item!r}")
+        values.append(item)
+    return tuple(values)
+
+
+def _require_tools_within_node(
+    declared: tuple[str, ...],
+    node_tools: tuple[str, ...],
+    *,
+    owner: str,
+) -> None:
+    unknown = sorted(set(declared).difference(node_tools))
+    if unknown:
+        raise ValueError(f"{owner} declares tool(s) outside node tools: {unknown}")
+
+
+def _validate_task_contract_payload(raw: dict[str, Any], *, node_key: str) -> None:
+    if "objective" in raw and not isinstance(raw["objective"], str):
+        raise ValueError(f"node {node_key!r} task_contract.objective must be a string")
+    for field in (
+        "acceptance_criteria",
+        "expected_artifacts",
+        "negative_cases",
+        "verifier_refs",
+    ):
+        _string_sequence(
+            raw.get(field), owner=f"node {node_key!r} task_contract.{field}"
+        )
+    if "metadata" in raw and not isinstance(raw["metadata"], dict):
+        raise ValueError(f"node {node_key!r} task_contract.metadata must be an object")
+    quality = raw.get("quality_contract")
+    if quality is not None:
+        if not isinstance(quality, dict):
+            raise ValueError(
+                f"node {node_key!r} task_contract.quality_contract must be an object"
+            )
+        _string_sequence(
+            quality.get("required_sections"),
+            owner=(
+                f"node {node_key!r} task_contract.quality_contract.required_sections"
+            ),
+        )
+
+
+def _reject_cycle(dependencies: dict[str, tuple[str, ...]]) -> None:
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(key: str) -> None:
+        if key in visiting:
+            raise ValueError(f"workflow dependency cycle detected at node {key!r}")
+        if key in visited:
+            return
+        visiting.add(key)
+        for dependency in dependencies[key]:
+            visit(dependency)
+        visiting.remove(key)
+        visited.add(key)
+
+    for key in dependencies:
+        visit(key)
+
+
+__all__ = [
+    "CONTROL_OWNED_PLAN_METADATA_KEYS",
+    "RESERVED_NODE_CONFIG_FIELDS",
+    "GoalWorkflowAdmission",
+    "NodeExecutionMode",
+    "validate_workflow_blueprint",
+    "workflow_blueprint_digest",
+]

@@ -27,6 +27,8 @@ from hydramind.control.models import (
     AgentReport,
     ApplyIntent,
     GateDecisionInput,
+    GoalWorkflowProposal,
+    GoalWorkflowRevision,
     InteractionLogRecord,
     NodeAttempt,
     RuntimeSession,
@@ -82,6 +84,21 @@ class ControlPlane:
     def service(self) -> SessionService:
         """The underlying SessionService. Read-only — never reach around it."""
         return self._service
+
+    async def create_goal_session(
+        self,
+        proposal: GoalWorkflowProposal,
+        *,
+        input_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeSession:
+        """Commit an admitted goal and authoritative workflow as one unit."""
+
+        return await self._service.create_goal_session(
+            proposal,
+            input_payload=input_payload,
+            metadata=metadata,
+        )
 
     async def open_node_execution(
         self,
@@ -548,6 +565,18 @@ class ControlPlane:
                 revision,
                 authorization={"source": "control_api", "api": "apply_workflow_revision"},
             ),
+        )
+
+    async def apply_goal_workflow_revision(
+        self,
+        session_id: str,
+        revision: GoalWorkflowRevision,
+    ) -> RuntimeSession:
+        """Commit a goal-backed workflow revision through the single writer."""
+
+        return await self._service.apply_goal_workflow_revision(
+            session_id,
+            revision,
         )
 
     async def _apply_node_intent(

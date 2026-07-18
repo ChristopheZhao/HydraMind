@@ -37,7 +37,7 @@ def _new_id(prefix: str) -> str:
 class WorkflowNodeSpec(BaseModel):
     """One node in a workflow blueprint."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, strict=True)
 
     key: str = Field(..., description="Stable node identifier within the workflow.")
     role: str = Field(..., description="Logical role (e.g. 'planner', 'writer').")
@@ -46,6 +46,7 @@ class WorkflowNodeSpec(BaseModel):
         default=(),
         description="Other node keys that must complete before this one.",
     )
+    goal_quality_target: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -56,7 +57,7 @@ class WorkflowBlueprint(BaseModel):
     HydraMind it is always external configuration.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, strict=True)
 
     name: str
     version: str = "1"
@@ -298,6 +299,10 @@ class RuntimeSession(BaseModel):
     id: str = Field(default_factory=lambda: _new_id("sess"))
     workflow_name: str
     workflow_version: str = "1"
+    workflow_blueprint: WorkflowBlueprint
+    workflow_digest: str
+    goal: dict[str, Any] | None = None
+    goal_plan_annotations: dict[str, Any] = Field(default_factory=dict)
     version: int = 0
     status: SessionStatus = SessionStatus.QUEUED
     nodes: dict[str, NodeState] = Field(default_factory=dict)
@@ -408,12 +413,32 @@ class WorkflowRevision(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    current_blueprint: WorkflowBlueprint
+    expected_base_digest: str
     revised_blueprint: WorkflowBlueprint
-    changed_node_keys: tuple[str, ...] = ()
     reason: str = ""
     feedback_refs: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GoalWorkflowProposal(BaseModel):
+    """Atomic Control input for one admitted goal and its executable workflow."""
+
+    model_config = ConfigDict(frozen=True)
+
+    goal: dict[str, Any]
+    blueprint: WorkflowBlueprint
+    plan_annotations: dict[str, Any] = Field(default_factory=dict)
+
+
+class GoalWorkflowRevision(BaseModel):
+    """Atomic revision of a goal-backed session's authoritative workflow."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expected_base_digest: str
+    proposal: GoalWorkflowProposal
+    reason: str = ""
+    feedback_refs: tuple[str, ...] = ()
 
 
 class ApplyIntent(BaseModel):

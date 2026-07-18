@@ -18,8 +18,10 @@ from hydramind.control import (
     SemanticRubricCheck,
     TaskContract,
     VerifierResult,
+    WorkflowBlueprint,
 )
 from hydramind.control.states import DecisionAction
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -105,7 +107,12 @@ class RecordingMockHarness(ModelProvider):
 
 
 def _session() -> RuntimeSession:
-    return RuntimeSession(workflow_name="semantic-judge")
+    blueprint = WorkflowBlueprint(name="semantic-judge", nodes=())
+    return RuntimeSession(
+        workflow_name="semantic-judge",
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
+    )
 
 
 def _report() -> AgentReport:

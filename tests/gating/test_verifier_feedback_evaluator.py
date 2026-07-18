@@ -19,6 +19,8 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
+from hydramind.orchestration import ExecutionPlan, GoalSpec, PlanTaskSpec
+from tests.goal_control import goal_session_service
 
 
 def _blueprint() -> WorkflowBlueprint:
@@ -130,22 +132,21 @@ async def test_control_plane_pauses_on_failed_verifier_feedback() -> None:
 
 @pytest.mark.asyncio
 async def test_required_tool_feedback_halts_when_missing_tool_has_no_pending_node() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(
-        WorkflowBlueprint(
+    service = goal_session_service()
+    session = await service.create_goal_session(
+        ExecutionPlan(
             name="required-tools",
-            nodes=(WorkflowNodeSpec(key="search", role="researcher"),),
-        ),
-        metadata={
-            "goal": {
-                "required_tools": ["search.web", "image.generate"],
-            },
-            "execution_plan": {
-                "tasks": [
-                    {"key": "search", "tools": ["search.web"]},
-                ],
-            },
-        },
+            goal=GoalSpec(
+                objective="Use required tools",
+                available_tools=("search.web", "image.generate"),
+                required_tools=("search.web", "image.generate"),
+            ),
+            tasks=(
+                PlanTaskSpec(
+                    key="search", role="researcher", tools=("search.web",)
+                ),
+            ),
+        ).to_goal_workflow_proposal()
     )
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "search")
@@ -182,26 +183,27 @@ async def test_required_tool_feedback_halts_when_missing_tool_has_no_pending_nod
 
 @pytest.mark.asyncio
 async def test_required_tool_feedback_skips_when_pending_node_covers_missing_tool() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(
-        WorkflowBlueprint(
+    service = goal_session_service()
+    session = await service.create_goal_session(
+        ExecutionPlan(
             name="required-tools",
-            nodes=(
-                WorkflowNodeSpec(key="search", role="researcher"),
-                WorkflowNodeSpec(key="image", role="executor", requires=("search",)),
+            goal=GoalSpec(
+                objective="Use required tools",
+                available_tools=("search.web", "image.generate"),
+                required_tools=("search.web", "image.generate"),
             ),
-        ),
-        metadata={
-            "goal": {
-                "required_tools": ["search.web", "image.generate"],
-            },
-            "execution_plan": {
-                "tasks": [
-                    {"key": "search", "tools": ["search.web"]},
-                    {"key": "image", "tools": ["image.generate"]},
-                ],
-            },
-        },
+            tasks=(
+                PlanTaskSpec(
+                    key="search", role="researcher", tools=("search.web",)
+                ),
+                PlanTaskSpec(
+                    key="image",
+                    role="executor",
+                    requires=("search",),
+                    tools=("image.generate",),
+                ),
+            ),
+        ).to_goal_workflow_proposal()
     )
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "search")
@@ -230,3 +232,38 @@ async def test_required_tool_feedback_skips_when_pending_node_covers_missing_too
 
     assert tool.status is ToolExecutionStatus.SUCCEEDED
     assert gate is None
+
+
+@pytest.mark.asyncio
+async def test_goal_required_tool_feedback_rejects_corrupted_authoritative_plan() -> None:
+    store = InMemorySessionStore()
+    service = goal_session_service(store)
+    session = await service.create_goal_session(
+        ExecutionPlan(
+            name="required-tools",
+            goal=GoalSpec(
+                objective="Use required tools",
+                available_tools=("search.web",),
+                required_tools=("search.web",),
+            ),
+            tasks=(
+                PlanTaskSpec(
+                    key="search", role="researcher", tools=("search.web",)
+                ),
+            ),
+        ).to_goal_workflow_proposal()
+    )
+    corrupted = await store.get(session.id)
+    assert corrupted is not None
+    corrupted.workflow_blueprint = corrupted.workflow_blueprint.model_copy(
+        update={"name": "corrupted"}
+    )
+    await store.put(corrupted)
+    stored = await service.get_session(session.id)
+
+    with pytest.raises(ValueError, match="authoritative workflow digest"):
+        await VerifierFeedbackEvaluator().evaluate(
+            stored,
+            stored.nodes["search"],
+            AgentReport(node_key="search", agent_id="researcher"),
+        )

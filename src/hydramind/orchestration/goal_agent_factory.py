@@ -16,6 +16,7 @@ from hydramind.orchestration.agent import (
 )
 from hydramind.orchestration.memory_context import MemoryContextRetriever
 from hydramind.orchestration.planning import ExecutionPlan
+from hydramind.orchestration.planning_contracts import admit_goal_plan
 from hydramind.orchestration.prompts import PromptLibrary
 from hydramind.orchestration.verification import VerifierRunner
 
@@ -77,6 +78,7 @@ class GoalAgentFactory:
         self._memory_retriever = memory_retriever
 
     def build(self, plan: ExecutionPlan) -> GoalSessionAgent:
+        plan = admit_goal_plan(plan)
         tool_provider = self._tool_provider
         if tool_provider is not None:
             tool_provider = PlanScopedToolProvider(plan, tool_provider)

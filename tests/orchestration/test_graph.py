@@ -11,6 +11,7 @@ from hydramind.control.models import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import NodeStatus, SessionStatus
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import GraphCycleError, WorkflowGraph
 
 
@@ -75,6 +76,8 @@ def test_ready_nodes_respects_requires() -> None:
     g = WorkflowGraph(_diamond())
     session = RuntimeSession(
         workflow_name="diamond",
+        workflow_blueprint=g.blueprint,
+        workflow_digest=workflow_blueprint_digest(g.blueprint),
         status=SessionStatus.RUNNING,
         nodes={
             "root": NodeState(key="root", status=NodeStatus.COMPLETED),
@@ -90,6 +93,8 @@ def test_ready_nodes_returns_merge_when_both_branches_done() -> None:
     g = WorkflowGraph(_diamond())
     session = RuntimeSession(
         workflow_name="diamond",
+        workflow_blueprint=g.blueprint,
+        workflow_digest=workflow_blueprint_digest(g.blueprint),
         status=SessionStatus.RUNNING,
         nodes={
             "root": NodeState(key="root", status=NodeStatus.COMPLETED),
@@ -105,6 +110,8 @@ def test_ready_nodes_empty_when_all_done() -> None:
     g = WorkflowGraph(_linear())
     session = RuntimeSession(
         workflow_name="linear",
+        workflow_blueprint=g.blueprint,
+        workflow_digest=workflow_blueprint_digest(g.blueprint),
         status=SessionStatus.RUNNING,
         nodes={
             "a": NodeState(key="a", status=NodeStatus.COMPLETED),

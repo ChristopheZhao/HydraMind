@@ -554,11 +554,10 @@ async def test_control_plane_applies_workflow_revision() -> None:
     updated = await plane.apply_workflow_revision(
         session.id,
         WorkflowRevision(
-            current_blueprint=current,
+            expected_base_digest=session.workflow_digest,
             revised_blueprint=revised,
-            changed_node_keys=("a",),
             reason="planner output invalidated",
-            metadata={"execution_plan": {"version": "2"}},
+            metadata={"plan_note": "version 2"},
         ),
     )
 

@@ -37,6 +37,7 @@ from hydramind.orchestration import (
     GoalSpec,
     load_goal_quality_contract,
 )
+from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.runtime import (
     create_queued_goal_session,
     create_queued_session,
@@ -185,16 +186,8 @@ def handle_goal(args: argparse.Namespace) -> int:
                 max_auto_repairs=max_auto_repairs_override,
             )
         )
-    plan = session.metadata.get("execution_plan")
-    plan_tasks = []
-    if isinstance(plan, dict):
-        raw_tasks = plan.get("tasks")
-        if isinstance(raw_tasks, list):
-            plan_tasks = [
-                task.get("key")
-                for task in raw_tasks
-                if isinstance(task, dict) and isinstance(task.get("key"), str)
-            ]
+    plan = recover_goal_execution_plan(session)
+    plan_tasks = [task.key for task in plan.tasks]
     payload: dict[str, Any] = {
         "session_id": session.id,
         "status": session.status.value,

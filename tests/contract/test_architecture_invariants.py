@@ -403,7 +403,6 @@ GOAL_SESSION_STATE_FORBIDDEN_NAMES = {
 GOAL_SESSION_STATE_FORBIDDEN_CALLS = {
     "WorkflowRevision",
     "apply_workflow_revision",
-    "as_session_metadata",
     "model_validate",
 }
 GOAL_REPAIR_RUNTIME_FORBIDDEN_DEFS = {

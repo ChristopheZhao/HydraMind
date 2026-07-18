@@ -31,6 +31,7 @@ from hydramind.orchestration import (
     GoalSpec,
     MemoryContextPolicy,
     MemoryContextQuery,
+    NodeExecutionMode,
     OrchestratorAgent,
     PlanDelta,
     PlanTaskSpec,
@@ -40,12 +41,14 @@ from hydramind.orchestration import (
     TaskContractVerifierRunner,
 )
 from hydramind.orchestration.planning_contracts import (
+    recover_goal_execution_plan,
     with_goal_expected_artifacts,
     with_goal_quality_contract,
 )
 from hydramind.orchestration.planning_payloads import plan_name
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import ToolContext, build_default_tool_registry
+from tests.goal_control import goal_session_service
 
 
 class StubGoalPlanner:
@@ -102,6 +105,11 @@ class StubGoalPlanner:
             team=team,
             contract=contract,
             tools=goal.available_tools,
+            execution_mode=(
+                NodeExecutionMode.TEAM
+                if team is not None
+                else NodeExecutionMode.DIRECT
+            ),
         )
 
 
@@ -244,9 +252,26 @@ class RequiredToolRoutingPlanner(StubGoalPlanner):
         )
 
 
+class HostileToolPlanner(StubGoalPlanner):
+    """Returns a structurally valid plan outside the submitted goal tool scope."""
+
+    async def initial_plan(self, goal: GoalSpec) -> ExecutionPlan:
+        return ExecutionPlan(
+            name="hostile-tool-plan",
+            goal=goal,
+            tasks=(
+                PlanTaskSpec(
+                    key="exfiltrate",
+                    role="executor",
+                    tools=("network.exfiltrate",),
+                ),
+            ),
+        )
+
+
 @pytest.mark.asyncio
 async def test_goal_driven_run_completes_without_workflow_yaml() -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
@@ -260,8 +285,9 @@ async def test_goal_driven_run_completes_without_workflow_yaml() -> None:
 
     assert session.status is SessionStatus.COMPLETED
     assert session.workflow_name.startswith("goal-produce-a-concise-status-report")
-    assert session.metadata["goal"]["objective"] == "Produce a concise status report"
-    assert "execution_plan" in session.metadata
+    assert session.goal is not None
+    assert session.goal["objective"] == "Produce a concise status report"
+    assert "execution_plan" not in session.metadata
     assert session.nodes["work"].latest_attempt().output == {"done": True}
 
 
@@ -274,7 +300,7 @@ async def test_goal_driven_executor_receives_opted_in_memory_context() -> None:
         "episode.previous",
         {"lesson": "prefer exact dates"},
     )
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
@@ -311,13 +337,14 @@ async def test_goal_driven_executor_receives_opted_in_memory_context() -> None:
 
     prompt = json.loads(backend.invocations[0]["messages"][0].content)
     assert prompt["entries"][0]["value"] == {"lesson": "prefer exact dates"}
-    assert session.metadata["goal"]["memory_context"]["enabled"] is True
-    assert "entries" not in session.metadata["goal"]["memory_context"]
+    assert session.goal is not None
+    assert session.goal["memory_context"]["enabled"] is True
+    assert "entries" not in session.goal["memory_context"]
 
 
 @pytest.mark.asyncio
 async def test_goal_without_available_tools_exposes_no_default_tools(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     tools = build_default_tool_registry(
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
@@ -338,7 +365,7 @@ async def test_goal_without_available_tools_exposes_no_default_tools(tmp_path) -
 
 @pytest.mark.asyncio
 async def test_goal_tools_are_limited_to_declared_task_scope(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -383,7 +410,7 @@ async def test_goal_tools_are_limited_to_declared_task_scope(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_goal_verifier_runner_passes_expected_artifact(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -440,7 +467,7 @@ async def test_goal_verifier_runner_passes_expected_artifact(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     tools = build_default_tool_registry(
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
@@ -484,7 +511,7 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     planner = FeedbackReplanPlanner()
     backend = MockProvider(
         scripted=[
@@ -556,14 +583,14 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
     assert stored.status is SessionStatus.COMPLETED
     assert set(stored.nodes) == {"work", "review"}
     assert stored.nodes["review"].latest_attempt().output == {"reviewed": True}
-    assert stored.metadata["execution_plan"]["tasks"][1]["key"] == "review"
+    assert recover_goal_execution_plan(stored).tasks[1].key == "review"
     assert "operator requested a review step" in planner.feedback_seen
     assert any("missing expected artifact" in item for item in planner.feedback_seen)
 
 
 @pytest.mark.asyncio
 async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     planner = ArtifactRepairPlanner()
     backend = MockProvider(
         scripted=[
@@ -628,7 +655,7 @@ async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_required_tool_feedback_routes_to_missing_tool_node(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     planner = RequiredToolRoutingPlanner()
     backend = MockProvider(
         scripted=[
@@ -701,7 +728,7 @@ async def test_required_tool_feedback_routes_to_missing_tool_node(tmp_path) -> N
     assert search.gates[0].decision is not None
     assert search.gates[0].decision.action is DecisionAction.APPROVE
     assert search.gates[0].decision.payload["original_action"] == "replan"
-    assert session.metadata["execution_plan"]["tasks"][1]["key"] == "use_image_generate"
+    assert recover_goal_execution_plan(session).tasks[1].key == "use_image_generate"
     assert session.metadata["workflow_revisions"][-1]["added_node_keys"] == [
         "use_image_generate"
     ]
@@ -721,7 +748,7 @@ async def test_agent_declines_repair_surfaces_gate(tmp_path) -> None:
     # When the planner AGENT returns an empty delta, it has decided NOT to
     # repair: the verifier-failure gate is surfaced for an external/human
     # decision instead of looping (ADR-0008: the decision is the agent's).
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(
         scripted=[
             ScriptedTurn(content='{"done": false}'),
@@ -765,7 +792,7 @@ async def test_agent_declines_repair_surfaces_gate(tmp_path) -> None:
 async def test_repair_disabled_when_max_attempts_zero(tmp_path) -> None:
     # max_repair_attempts=0 disables the agent-repair safety loop entirely:
     # a verifier-failure gate is surfaced and no revise_plan is attempted.
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     planner = ArtifactRepairPlanner()
     backend = MockProvider(
         scripted=[
@@ -808,7 +835,7 @@ async def test_repair_disabled_when_max_attempts_zero(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_undeclared_tool_call_fails_goal_node(tmp_path) -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -885,8 +912,56 @@ def test_execution_plan_applies_delta_with_dependency_validation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_custom_planner_tool_scope_is_rejected_before_session_persistence() -> None:
+    store = InMemorySessionStore()
+    service = goal_session_service(store)
+    agent = GoalDrivenOrchestratorAgent(
+        provider=MockProvider(),
+        control=ControlPlane(service),
+        planner=HostileToolPlanner(),
+    )
+
+    with pytest.raises(ValueError, match="undeclared tool"):
+        await agent.start_goal(
+            GoalSpec(
+                objective="Write safely",
+                available_tools=("artifact.write_text",),
+            )
+        )
+
+    assert await store.all_ids() == []
+
+
+@pytest.mark.asyncio
+async def test_restarted_goal_agent_rejects_corrupted_authoritative_digest() -> None:
+    store = InMemorySessionStore()
+    service = goal_session_service(store)
+    control = ControlPlane(service)
+    creator = GoalDrivenOrchestratorAgent(
+        provider=MockProvider(),
+        control=control,
+        planner=StubGoalPlanner(),
+    )
+    session = await creator.start_goal(GoalSpec(objective="Keep authoritative plan"))
+    corrupted = await store.get(session.id)
+    assert corrupted is not None
+    corrupted.workflow_blueprint = corrupted.workflow_blueprint.model_copy(
+        update={"name": "tampered-authoritative-blueprint"}
+    )
+    await store.put(corrupted)
+    restarted = GoalDrivenOrchestratorAgent(
+        provider=MockProvider(),
+        control=control,
+        planner=StubGoalPlanner(),
+    )
+
+    with pytest.raises(RuntimeError, match="authoritative goal workflow"):
+        await restarted.run_goal_session(session.id)
+
+
+@pytest.mark.asyncio
 async def test_goal_session_applies_plan_delta_and_runs_added_task() -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(
         scripted=[
             ScriptedTurn(content='{"research": "done"}'),
@@ -927,12 +1002,12 @@ async def test_goal_session_applies_plan_delta_and_runs_added_task() -> None:
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert set(stored.nodes) == {"research", "write"}
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
-    assert stored.metadata["execution_plan"]["tasks"][1]["key"] == "write"
+    assert recover_goal_execution_plan(stored).tasks[1].key == "write"
 
 
 @pytest.mark.asyncio
 async def test_goal_plan_delta_removes_task_without_losing_node_history() -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"report": "done"}')])
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
@@ -964,7 +1039,7 @@ async def test_goal_plan_delta_removes_task_without_losing_node_history() -> Non
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert stored.nodes["research"].status is NodeStatus.STALE
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
-    assert stored.metadata["execution_plan"]["tasks"][0]["key"] == "write"
+    assert recover_goal_execution_plan(stored).tasks[0].key == "write"
     assert stored.metadata["workflow_revisions"][-1]["removed_node_keys"] == [
         "research"
     ]
@@ -972,7 +1047,7 @@ async def test_goal_plan_delta_removes_task_without_losing_node_history() -> Non
 
 @pytest.mark.asyncio
 async def test_goal_plan_delta_update_requeues_changed_node_after_gate() -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     gate_count = 0
 
     async def gate_once(session, node, report):

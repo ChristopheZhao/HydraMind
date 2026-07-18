@@ -31,6 +31,7 @@ from hydramind.orchestration.planning import (
     PlanDelta,
     PlannerProvider,
 )
+from hydramind.orchestration.planning_contracts import admit_goal_plan
 from hydramind.orchestration.prompts import PromptLibrary
 from hydramind.orchestration.verification import VerifierRunner
 
@@ -92,19 +93,19 @@ class GoalDrivenOrchestratorAgent:
         metadata: dict[str, object] | None = None,
         runtime_overrides: dict[str, Any] | None = None,
     ) -> RuntimeSession:
-        plan = await self._planner.initial_plan(goal)
-        agent = self._agent_factory.build(plan)
-        session_metadata = self._session_state.session_metadata(
-            plan,
-            metadata=metadata,
-            runtime_overrides=runtime_overrides,
+        plan = admit_goal_plan(
+            await self._planner.initial_plan(goal),
+            expected_goal=goal,
         )
+        agent = self._agent_factory.build(plan)
         payload: dict[str, object] = {"goal": goal.objective}
         if input_payload:
             payload.update(input_payload)
-        session = await agent.start_session(
+        session = await self._session_state.create_session(
+            plan,
             input_payload=payload,
-            metadata=session_metadata,
+            metadata=metadata,
+            runtime_overrides=runtime_overrides,
         )
         self._agents[session.id] = agent
         return session

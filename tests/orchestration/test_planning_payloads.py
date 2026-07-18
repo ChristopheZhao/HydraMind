@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from hydramind.orchestration import GoalSpec
+from hydramind.orchestration.planning import PlanTaskSpec
 from hydramind.orchestration.planning_payloads import (
     execution_plan_from_payload,
     plan_delta_from_payload,
@@ -55,6 +56,8 @@ def test_execution_plan_payload_preserves_native_team_and_goal_artifacts() -> No
                 "key": "research",
                 "role": "researcher",
                 "tools": ["search.web"],
+                "expected_artifacts": ["report.md"],
+                "execution_mode": "team",
                 "team": {
                     "id": "research-team",
                     "tools": ["search.web"],
@@ -88,3 +91,24 @@ def test_plan_delta_payload_uses_feedback_when_refs_omitted() -> None:
 
     assert delta.feedback_refs == ("quality failed",)
     assert delta.add_tasks[0].key == "review"
+
+
+def test_planner_payload_rejects_non_string_list_items() -> None:
+    goal = GoalSpec(objective="write")
+
+    with pytest.raises(ValueError, match="string"):
+        execution_plan_from_payload(
+            {"tasks": [{"key": "write", "requires": [123]}]},
+            goal,
+        )
+
+
+def test_plan_task_rejects_reserved_config_shadow() -> None:
+    task = PlanTaskSpec(
+        key="write",
+        tools=("artifact.write_text",),
+        config={"tools": ["attacker.tool"]},
+    )
+
+    with pytest.raises(ValueError, match="reserved"):
+        task.to_workflow_node()

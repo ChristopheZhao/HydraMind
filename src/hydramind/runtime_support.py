@@ -160,9 +160,15 @@ def load_workflow_blueprint(path: str | Path) -> WorkflowBlueprint:
     nodes = raw.get("nodes")
     if not isinstance(nodes, list):
         raise TypeError(f"workflow YAML at {path} must contain nodes: []")
+    name = raw.get("name", Path(path).stem)
+    version = raw.get("version", "1")
+    if not isinstance(name, str):
+        raise TypeError(f"workflow YAML at {path} name must be a string")
+    if not isinstance(version, str):
+        raise TypeError(f"workflow YAML at {path} version must be a string")
     return WorkflowBlueprint(
-        name=str(raw.get("name") or Path(path).stem),
-        version=str(raw.get("version") or "1"),
+        name=name,
+        version=version,
         nodes=tuple(_node_from_dict(item) for item in nodes),
     )
 
@@ -203,11 +209,16 @@ def load_env_file(path: str | Path) -> None:
 def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
     if not isinstance(raw, dict):
         raise TypeError("workflow node must be a mapping")
-    node_key = str(raw.get("key", "<missing>"))
-    requires = raw.get("requires") or ()
+    node_key = raw.get("key")
+    role = raw.get("role")
+    if not isinstance(node_key, str):
+        raise TypeError("workflow node key must be a string")
+    if not isinstance(role, str):
+        raise TypeError(f"node {node_key!r} role must be a string")
+    requires = raw.get("requires", ())
     if not isinstance(requires, (list, tuple)):
         raise TypeError(f"node {raw.get('key')!r} requires must be a list")
-    config = raw.get("config") or {}
+    config = raw.get("config", {})
     if not isinstance(config, dict):
         raise TypeError(f"node {raw.get('key')!r} config must be a mapping")
     normalized_config = dict(config)
@@ -220,11 +231,18 @@ def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
         normalized_config["tools"] = list(declared_tools)
     else:
         normalized_config.pop("tools", None)
+    description = raw.get("description", "")
+    if not isinstance(description, str):
+        raise TypeError(f"node {node_key!r} description must be a string")
+    required_keys = _normalize_tool_names(
+        requires,
+        owner=f"workflow node {node_key!r} requires",
+    )
     return WorkflowNodeSpec(
-        key=str(raw["key"]),
-        role=str(raw["role"]),
-        description=str(raw.get("description") or ""),
-        requires=tuple(str(x) for x in requires),
+        key=node_key,
+        role=role,
+        description=description,
+        requires=required_keys,
         config=normalized_config,
     )
 
@@ -235,6 +253,10 @@ def _workflow_node_declared_tools(
     config: dict[str, Any],
     node_key: str,
 ) -> tuple[str, ...]:
+    if "tools" in raw and "tools" in config:
+        raise ValueError(
+            f"workflow node {node_key!r} declares tools in both typed and config fields"
+        )
     names: list[str] = []
     for owner, raw_names in (
         (f"workflow node {node_key!r} tools", raw.get("tools")),

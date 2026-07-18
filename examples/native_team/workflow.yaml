@@ -5,7 +5,7 @@ version: "1"
 #
 # ONE workflow node (`collaborate`) declares a native MAS team via
 # `config.mas_team`. The loader carries `config.mas_team` verbatim;
-# `resolve_node_execution_mode` routes a `mas_team` node to TEAM execution; the
+# `execution_mode: team` makes the typed dispatch contract explicit; the
 # kernel scheduler then drives the members as scheduled agent turns.
 #
 # Topology: PIPELINE (researcher -> analyst -> writer). Each member reads the
@@ -32,6 +32,7 @@ nodes:
     tools:
       - artifact.write_text
     config:
+      execution_mode: team
       # The native MAS team. `mas_team` is the first-class TeamSpec the loader
       # carries through to NativeTeamExecutor._team_spec_from_config.
       mas_team:

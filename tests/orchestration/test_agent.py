@@ -32,6 +32,7 @@ from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
     MemoryContextPolicy,
     MemoryContextQuery,
+    NodeExecutionMode,
     OrchestratorAgent,
     PlanTaskSpec,
     PromptLibrary,
@@ -70,7 +71,8 @@ def _wire(
     prompts: PromptLibrary | None = None,
     memory_retriever=None,
 ) -> tuple[OrchestratorAgent, SessionService]:
-    service = SessionService(InMemorySessionStore())
+    store = InMemorySessionStore()
+    service = SessionService(store)
     plane = ControlPlane(service, gate_fn=gate_fn)
     agent = OrchestratorAgent(
         provider=provider or MockProvider(),
@@ -209,7 +211,8 @@ async def test_run_session_returns_clean_fail_for_terminal_session_without_nodes
     ``session.nodes`` was empty, raising ``AttributeError`` instead of
     recording the terminal outcome.
     """
-    service = SessionService(InMemorySessionStore())
+    store = InMemorySessionStore()
+    service = SessionService(store)
     plane = ControlPlane(service)
     blueprint = WorkflowBlueprint(name="empty", nodes=())
     agent = OrchestratorAgent(provider=MockProvider(), control=plane, workflow=blueprint)
@@ -905,7 +908,8 @@ async def test_unknown_execution_mode_fails_closed() -> None:
     or routing to a deleted path (DEV-09/10).
     """
 
-    service = SessionService(InMemorySessionStore())
+    store = InMemorySessionStore()
+    service = SessionService(store)
     agent = OrchestratorAgent(
         provider=MockProvider(),
         control=ControlPlane(service),
@@ -921,13 +925,10 @@ async def test_unknown_execution_mode_fails_closed() -> None:
         ),
     )
 
-    session = await agent.start_session()
-    decision = await agent.run_session(session.id)
-    stored = await service.get_session(session.id)
+    with pytest.raises(ValueError, match=r"execution_mode.*subagent_group"):
+        await agent.start_session()
 
-    assert decision.kind is RuntimeDecisionKind.FAIL
-    assert "unknown node execution_mode 'subagent_group'" in (decision.error or "")
-    assert stored.status is SessionStatus.FAILED
+    assert await store.all_ids() == []
 
 
 def test_resolve_node_execution_mode_routes_typed() -> None:
@@ -944,9 +945,8 @@ def test_resolve_node_execution_mode_routes_typed() -> None:
         is NodeExecutionMode.SUBAGENT
     )
     assert resolve_node_execution_mode({"execution_mode": "team"}) is NodeExecutionMode.TEAM
-    # mas_team presence wins regardless of execution_mode string.
     assert (
-        resolve_node_execution_mode({"mas_team": {}, "execution_mode": "direct"})
+        resolve_node_execution_mode({"mas_team": {}, "execution_mode": "team"})
         is NodeExecutionMode.TEAM
     )
     for bad in ("subagent_group", "bogus", "DIRECT"):
@@ -1053,6 +1053,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
         key="collaborate",
         role="coordinator",
         team=team,
+        execution_mode=NodeExecutionMode.TEAM,
     ).to_workflow_node()
     agent = OrchestratorAgent(
         provider=MockProvider(),

@@ -10,7 +10,15 @@ import inspect
 
 import pytest
 
-from hydramind.control import AgentReport, NodeState, RuntimeSession, VerifierResult
+from hydramind.control import (
+    AgentReport,
+    NodeState,
+    RuntimeSession,
+    VerifierResult,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
+)
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.governance import (
     AcceptanceClass,
     LiveAcceptanceProofStatus,
@@ -98,10 +106,16 @@ def _episode_outcome(
 
 
 def _request() -> ExecutionEpisodeRequest:
+    blueprint = WorkflowBlueprint(
+        name="acceptance",
+        nodes=(WorkflowNodeSpec(key="fixed-task-1", role="executor"),),
+    )
     return ExecutionEpisodeRequest(
         session=RuntimeSession(
             id="acceptance-session",
             workflow_name="acceptance",
+            workflow_blueprint=blueprint,
+            workflow_digest=workflow_blueprint_digest(blueprint),
             nodes={"fixed-task-1": NodeState(key="fixed-task-1")},
         ),
         node_key="fixed-task-1",

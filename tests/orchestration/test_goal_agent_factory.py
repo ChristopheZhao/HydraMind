@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from hydramind.control import ControlPlane, InMemorySessionStore, SessionService
 from hydramind.harness import ToolSpec
 from hydramind.orchestration.goal_agent_factory import (
@@ -81,11 +83,31 @@ def test_goal_agent_factory_builds_agent_from_plan() -> None:
         control=ControlPlane(service),
     )
 
-    agent = factory.build(_plan())
+    agent = factory.build(
+        _plan(
+            tasks=(
+                PlanTaskSpec(
+                    key="write",
+                    role="writer",
+                    tools=("artifact.write_text",),
+                ),
+            )
+        )
+    )
 
     assert hasattr(agent, "start_session")
     assert hasattr(agent, "run_session")
     assert hasattr(agent, "resume_session")
+
+
+def test_goal_agent_factory_rejects_plan_outside_goal_tool_scope() -> None:
+    factory = GoalAgentFactory(
+        provider=MockProvider(),
+        control=ControlPlane(SessionService(InMemorySessionStore())),
+    )
+
+    with pytest.raises(ValueError, match="undeclared tool"):
+        factory.build(_plan())
 
 
 def _plan(

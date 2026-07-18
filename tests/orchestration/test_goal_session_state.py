@@ -6,9 +6,12 @@ import pytest
 
 from hydramind.control import (
     ControlPlane,
+    GoalArtifactQualityContract,
     InMemorySessionStore,
     SessionService,
     TaskContract,
+    WorkflowNodeSpec,
+    WorkflowRevision,
 )
 from hydramind.orchestration.goal_session_state import GoalSessionState
 from hydramind.orchestration.planning import (
@@ -17,6 +20,7 @@ from hydramind.orchestration.planning import (
     PlanDelta,
     PlanTaskSpec,
 )
+from tests.goal_control import goal_session_service
 
 
 def test_goal_session_metadata_merges_runtime_overrides() -> None:
@@ -44,9 +48,9 @@ def test_goal_session_metadata_merges_runtime_overrides() -> None:
         },
     )
 
-    assert metadata["goal"]["objective"] == "Do work"
-    assert metadata["execution_plan"]["tasks"][0]["key"] == "work"
     assert metadata["request_id"] == "req-1"
+    assert "goal" not in metadata
+    assert "execution_plan" not in metadata
     assert metadata["runtime_overrides"] == {
         "memory_store_kind": "sqlite",
         "memory_store_path": "/tmp/memory.sqlite",
@@ -54,9 +58,26 @@ def test_goal_session_metadata_merges_runtime_overrides() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "reserved_key", ["goal", "execution_plan", "goal_plan_annotations"]
+)
+def test_goal_session_metadata_rejects_reserved_projection_override(
+    reserved_key: str,
+) -> None:
+    state = GoalSessionState(ControlPlane(SessionService(InMemorySessionStore())))
+    plan = ExecutionPlan(
+        name="goal-example",
+        goal=GoalSpec(objective="Do work"),
+        tasks=(PlanTaskSpec(key="work", role="writer"),),
+    )
+
+    with pytest.raises(ValueError, match="reserved"):
+        state.session_metadata(plan, metadata={reserved_key: {"tampered": True}})
+
+
 @pytest.mark.asyncio
 async def test_goal_session_state_applies_delta_through_control_revision() -> None:
-    service = SessionService(InMemorySessionStore())
+    service = goal_session_service()
     control = ControlPlane(service)
     state = GoalSessionState(control)
     base_plan = ExecutionPlan(
@@ -70,10 +91,7 @@ async def test_goal_session_state_applies_delta_through_control_revision() -> No
             ),
         ),
     )
-    session = await service.create_session(
-        base_plan.to_blueprint(),
-        metadata=state.session_metadata(base_plan),
-    )
+    session = await state.create_session(base_plan)
 
     updated = await state.apply_plan_delta(
         session.id,
@@ -100,12 +118,130 @@ async def test_goal_session_state_applies_delta_through_control_revision() -> No
 
     assert [task.key for task in updated.tasks] == ["research", "write"]
     assert set(stored.nodes) == {"research", "write"}
-    assert stored.metadata["execution_plan"]["tasks"][0]["description"] == (
-        "Find narrower facts."
-    )
-    assert stored.metadata["execution_plan"]["tasks"][1]["key"] == "write"
+    assert await state.plan_for_session(session.id) == updated
+    assert stored.goal == base_plan.goal.model_dump(mode="json")
+    assert "execution_plan" not in stored.metadata
     revision = stored.metadata["workflow_revisions"][-1]
     assert revision["reason"] == "add writer and revise research"
     assert revision["feedback_refs"] == ["gate://research/review"]
     assert revision["added_node_keys"] == ["write"]
     assert revision["changed_node_keys"] == ["research"]
+
+
+@pytest.mark.asyncio
+async def test_goal_session_state_rejects_corrupted_authoritative_digest() -> None:
+    store = InMemorySessionStore()
+    service = goal_session_service(store)
+    control = ControlPlane(service)
+    state = GoalSessionState(control)
+    base_plan = ExecutionPlan(
+        name="goal-authoritative",
+        goal=GoalSpec(objective="Keep the authoritative graph"),
+        tasks=(PlanTaskSpec(key="work", role="writer"),),
+    )
+    session = await state.create_session(base_plan)
+    authoritative_blueprint = session.workflow_blueprint
+    authoritative_digest = session.workflow_digest
+    corrupted = await store.get(session.id)
+    assert corrupted is not None
+    corrupted.workflow_blueprint = corrupted.workflow_blueprint.model_copy(
+        update={"name": "tampered-authoritative-blueprint"}
+    )
+    await store.put(corrupted)
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+
+    with pytest.raises(RuntimeError, match="authoritative goal workflow"):
+        await state.plan_for_session(session.id)
+    with pytest.raises(RuntimeError, match="authoritative goal workflow"):
+        await state.apply_plan_delta(session.id, PlanDelta(rationale="must reject"))
+
+    stored = await service.get_session(session.id)
+    assert stored.workflow_blueprint != authoritative_blueprint
+    assert stored.workflow_digest == authoritative_digest
+    assert "workflow_revisions" not in stored.metadata
+    assert stored.model_dump(mode="json") == before
+
+
+def test_session_service_has_no_add_workflow_nodes_shortcut() -> None:
+    service = SessionService(InMemorySessionStore())
+
+    assert not hasattr(service, "add_workflow_nodes")
+
+
+@pytest.mark.asyncio
+async def test_goal_session_direct_revision_rejects_projection_blueprint_mismatch() -> None:
+    store = InMemorySessionStore()
+    service = goal_session_service(store)
+    state = GoalSessionState(ControlPlane(service))
+    plan = ExecutionPlan(
+        name="goal-authoritative",
+        goal=GoalSpec(objective="Keep plan and graph atomic"),
+        tasks=(PlanTaskSpec(key="work", role="writer"),),
+    )
+    session = await state.create_session(plan)
+    revised_blueprint = plan.to_blueprint().model_copy(
+        update={
+            "nodes": (
+                *plan.to_blueprint().nodes,
+                WorkflowNodeSpec(
+                    key="review",
+                    role="reviewer",
+                    requires=("work",),
+                ),
+            )
+        }
+    )
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+
+    with pytest.raises(ValueError, match="typed goal workflow revision"):
+        await service.apply_workflow_revision(
+            session.id,
+            WorkflowRevision(
+                expected_base_digest=session.workflow_digest,
+                revised_blueprint=revised_blueprint,
+                reason="submit mismatched plan projection",
+            ),
+        )
+
+    after = (await service.get_session(session.id)).model_dump(mode="json")
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_goal_session_restart_recovers_plan_losslessly() -> None:
+    store = InMemorySessionStore()
+    first_state = GoalSessionState(ControlPlane(goal_session_service(store)))
+    quality = GoalArtifactQualityContract(min_length=100)
+    goal = GoalSpec(
+        objective="Publish a verified report",
+        expected_artifacts=("report.md",),
+        quality_contract=quality,
+    )
+    plan = ExecutionPlan(
+        name="restartable-goal",
+        goal=goal,
+        tasks=(
+            PlanTaskSpec(
+                key="publish",
+                role="writer",
+                goal_quality_target=True,
+                contract=TaskContract(
+                    expected_artifacts=("report.md",),
+                    quality_contract=quality,
+                ),
+                config={"temperature": 0.2},
+            ),
+        ),
+        rationale="single authoritative projection",
+        metadata={"planner_diagnostics": {"attempt": 1}},
+    )
+    session = await first_state.create_session(plan)
+
+    restarted_service = goal_session_service(store)
+    restarted_state = GoalSessionState(ControlPlane(restarted_service))
+    recovered = await restarted_state.plan_for_session(session.id)
+
+    assert recovered == plan
+    assert recovered.tasks[0].goal_quality_target is True
+    stored = await restarted_service.get_session(session.id)
+    assert "execution_plan" not in stored.metadata

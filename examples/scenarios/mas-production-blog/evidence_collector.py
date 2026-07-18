@@ -258,10 +258,9 @@ def collect_verifier_results(session: RuntimeSession) -> dict[str, Any]:
 def collect_planner_diagnostics(session: RuntimeSession) -> dict[str, Any]:
     """Extract ``planner_diagnostics`` + ``last_plan_delta_diagnostics`` shapes."""
 
-    plan = session.metadata.get("execution_plan")
-    if not isinstance(plan, dict):
-        return {"planner_diagnostics": None, "last_plan_delta_diagnostics": None}
-    plan_metadata = plan.get("metadata") if isinstance(plan.get("metadata"), dict) else {}
+    plan_metadata = session.goal_plan_annotations.get("metadata")
+    if not isinstance(plan_metadata, dict):
+        plan_metadata = {}
     diagnostics = (
         plan_metadata.get("planner_diagnostics")
         if isinstance(plan_metadata, dict)

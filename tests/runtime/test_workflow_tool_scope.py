@@ -61,6 +61,76 @@ nodes:
         load_workflow_blueprint(workflow)
 
 
+def test_load_workflow_blueprint_rejects_non_string_dependency(tmp_path) -> None:
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(
+        """
+name: invalid_dependency
+nodes:
+  - key: write
+    role: writer
+    requires: [123]
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="must be a tool name string"):
+        load_workflow_blueprint(workflow)
+
+
+def test_load_workflow_blueprint_rejects_false_requires(tmp_path) -> None:
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(
+        """
+name: invalid_requires
+nodes:
+  - key: write
+    role: writer
+    requires: false
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="requires must be a list"):
+        load_workflow_blueprint(workflow)
+
+
+def test_load_workflow_blueprint_rejects_list_config(tmp_path) -> None:
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(
+        """
+name: invalid_config
+nodes:
+  - key: write
+    role: writer
+    config: []
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="config must be a mapping"):
+        load_workflow_blueprint(workflow)
+
+
+def test_load_workflow_blueprint_rejects_reserved_tools_shadow(tmp_path) -> None:
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(
+        """
+name: invalid_shadow
+nodes:
+  - key: write
+    role: writer
+    tools: [artifact.write_text]
+    config:
+      tools: [search.web]
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="both typed and config"):
+        load_workflow_blueprint(workflow)
+
+
 @pytest.mark.asyncio
 async def test_workflow_runtime_exposes_no_tools_without_node_declaration(
     tmp_path,

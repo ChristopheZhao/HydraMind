@@ -35,6 +35,8 @@ from hydramind.control import (
     RuntimeSession,
     SessionService,
     ToolExecution,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
 )
 from hydramind.control.states import (
     AttemptStatus,
@@ -42,6 +44,7 @@ from hydramind.control.states import (
     SessionStatus,
     ToolExecutionStatus,
 )
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import load_goal_quality_contract
 
 SCENARIO_DIR = (
@@ -208,21 +211,26 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
         attempts=[attempt],
         gates=[],
     )
+    blueprint = WorkflowBlueprint(
+        name="goal_driven_session",
+        nodes=(WorkflowNodeSpec(key="writer", role="writer"),),
+    )
     return RuntimeSession(
         id="sess-fixture",
         workflow_name="goal_driven_session",
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
         version=0,
         status=SessionStatus.COMPLETED,
         nodes={"writer": node},
         input_payload={},
         summary_output={},
-        metadata={
-            "execution_plan": {
-                "metadata": {
-                    "planner_diagnostics": {"name": "fixture", "tasks": 1},
-                    "last_plan_delta_diagnostics": None,
-                }
-            }
+        goal_plan_annotations={
+            "rationale": "fixture",
+            "metadata": {
+                "planner_diagnostics": {"name": "fixture", "tasks": 1},
+                "last_plan_delta_diagnostics": None,
+            },
         },
     )
 

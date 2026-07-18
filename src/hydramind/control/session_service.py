@@ -29,6 +29,8 @@ from hydramind.control.models import (
     AgentReport,
     Gate,
     GateDecisionInput,
+    GoalWorkflowProposal,
+    GoalWorkflowRevision,
     IdempotencyRecord,
     InteractionLogRecord,
     NodeAttempt,
@@ -36,7 +38,6 @@ from hydramind.control.models import (
     RuntimeSession,
     ToolExecution,
     WorkflowBlueprint,
-    WorkflowNodeSpec,
     WorkflowRevision,
 )
 from hydramind.control.session_execution import ExecutionLeaseError
@@ -50,6 +51,12 @@ from hydramind.control.states import (
     is_valid_node_transition,
 )
 from hydramind.control.store import SessionStore
+from hydramind.control.workflow_contract import (
+    CONTROL_OWNED_PLAN_METADATA_KEYS,
+    GoalWorkflowAdmission,
+    validate_workflow_blueprint,
+    workflow_blueprint_digest,
+)
 from hydramind.kernel.contracts import (
     InteractionStatus,
     MessageRole,
@@ -103,9 +110,11 @@ class SessionService:
         store: SessionStore,
         *,
         emitter: Emitter | None = None,
+        goal_workflow_admission: GoalWorkflowAdmission | None = None,
     ) -> None:
         self._sessions = session_persistence.SessionRepository(store)
         self._events = session_observability.SessionEventReporter(emitter)
+        self._goal_workflow_admission = goal_workflow_admission
 
     # ---- lifecycle ---------------------------------------------------------
 
@@ -116,10 +125,48 @@ class SessionService:
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeSession:
+        self._reject_reserved_metadata(metadata or {}, operation="session create")
+        return await self._create_session(
+            blueprint,
+            input_payload=input_payload,
+            metadata=metadata,
+        )
+
+    async def create_goal_session(
+        self,
+        proposal: GoalWorkflowProposal,
+        *,
+        input_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeSession:
+        """Atomically persist an immutable goal with its admitted workflow."""
+
+        self._reject_reserved_metadata(metadata or {}, operation="goal session create")
+        self._admit_goal_workflow(proposal)
+        return await self._create_session(
+            proposal.blueprint,
+            input_payload=input_payload,
+            metadata=metadata,
+            goal=proposal.goal,
+            goal_plan_annotations=proposal.plan_annotations,
+        )
+
+    async def _create_session(
+        self,
+        blueprint: WorkflowBlueprint,
+        *,
+        input_payload: dict[str, Any] | None,
+        metadata: dict[str, Any] | None,
+        goal: dict[str, Any] | None = None,
+        goal_plan_annotations: dict[str, Any] | None = None,
+    ) -> RuntimeSession:
+        validate_workflow_blueprint(blueprint)
         session = session_lifecycle.create_runtime_session(
             blueprint,
             input_payload=input_payload or {},
             metadata=metadata or {},
+            goal=goal,
+            goal_plan_annotations=goal_plan_annotations,
         )
         await self._sessions.put(session)
         await self._events.session_created(
@@ -170,22 +217,23 @@ class SessionService:
         merge: bool = True,
     ) -> RuntimeSession:
         session = await self.get_session(session_id)
+        reserved = sorted(CONTROL_OWNED_PLAN_METADATA_KEYS.intersection(metadata))
+        if reserved:
+            raise ValueError(
+                f"session metadata update cannot mutate reserved field(s): {reserved}"
+            )
+        if not merge and CONTROL_OWNED_PLAN_METADATA_KEYS.intersection(
+            session.metadata
+        ):
+            raise ValueError(
+                "session metadata replacement cannot remove reserved plan projection"
+            )
         session_lifecycle.update_session_metadata(
             session,
             metadata,
             merge=merge,
             now=_now(),
         )
-        await self._sessions.put(session)
-        return session
-
-    async def add_workflow_nodes(
-        self,
-        session_id: str,
-        nodes: tuple[WorkflowNodeSpec, ...],
-    ) -> RuntimeSession:
-        session = await self.get_session(session_id)
-        session_lifecycle.add_workflow_nodes(session, nodes, now=_now())
         await self._sessions.put(session)
         return session
 
@@ -197,6 +245,65 @@ class SessionService:
         """Apply a workflow graph revision while preserving node history."""
 
         session = await self.get_session(session_id)
+        if session.goal is not None:
+            raise ValueError(
+                "goal-backed workflow requires a typed goal workflow revision"
+            )
+        self._reject_reserved_metadata(
+            revision.metadata,
+            operation="workflow revision",
+        )
+        self._validate_revision_base(session, revision.expected_base_digest)
+        validate_workflow_blueprint(revision.revised_blueprint)
+        return await self._commit_workflow_revision(session, revision)
+
+    async def apply_goal_workflow_revision(
+        self,
+        session_id: str,
+        revision: GoalWorkflowRevision,
+    ) -> RuntimeSession:
+        """Atomically replace a goal session workflow while preserving its goal."""
+
+        self._admit_goal_workflow(revision.proposal)
+        session = await self.get_session(session_id)
+        if session.goal is None:
+            raise ValueError("typed goal workflow revision requires a goal-backed session")
+        self._validate_revision_base(session, revision.expected_base_digest)
+        if revision.proposal.goal != session.goal:
+            raise ValueError("goal workflow revision cannot change the session goal")
+        validate_workflow_blueprint(revision.proposal.blueprint)
+        workflow_revision = WorkflowRevision(
+            expected_base_digest=revision.expected_base_digest,
+            revised_blueprint=revision.proposal.blueprint,
+            reason=revision.reason,
+            feedback_refs=revision.feedback_refs,
+        )
+        return await self._commit_workflow_revision(
+            session,
+            workflow_revision,
+            goal_plan_annotations=revision.proposal.plan_annotations,
+        )
+
+    @staticmethod
+    def _validate_revision_base(
+        session: RuntimeSession,
+        expected_base_digest: str,
+    ) -> None:
+        current_digest = workflow_blueprint_digest(session.workflow_blueprint)
+        if current_digest != session.workflow_digest:
+            raise ValueError("authoritative workflow digest does not match stored blueprint")
+        if expected_base_digest != session.workflow_digest:
+            raise ValueError(
+                "workflow revision base is stale or does not match authoritative state"
+            )
+
+    async def _commit_workflow_revision(
+        self,
+        session: RuntimeSession,
+        revision: WorkflowRevision,
+        *,
+        goal_plan_annotations: dict[str, Any] | None = None,
+    ) -> RuntimeSession:
         workflow_bookkeeping.apply_workflow_revision(
             session,
             revision,
@@ -204,8 +311,32 @@ class SessionService:
             transition_node=self._node_transition,
             invalid_transition=self._raise_invalid_transition,
         )
+        session.workflow_blueprint = revision.revised_blueprint
+        session.workflow_digest = workflow_blueprint_digest(revision.revised_blueprint)
+        session.workflow_name = revision.revised_blueprint.name
+        session.workflow_version = revision.revised_blueprint.version
+        if goal_plan_annotations is not None:
+            session.goal_plan_annotations = dict(goal_plan_annotations)
         await self._sessions.put(session)
         return session
+
+    @staticmethod
+    def _reject_reserved_metadata(
+        metadata: dict[str, Any],
+        *,
+        operation: str,
+    ) -> None:
+        reserved = sorted(CONTROL_OWNED_PLAN_METADATA_KEYS.intersection(metadata))
+        if reserved:
+            raise ValueError(
+                f"{operation} cannot set reserved field(s): {reserved}"
+            )
+
+    def _admit_goal_workflow(self, proposal: GoalWorkflowProposal) -> None:
+        admission = self._goal_workflow_admission
+        if admission is None:
+            raise ValueError("goal workflow admission is not configured")
+        admission(proposal)
 
     # ---- node --------------------------------------------------------------
 
