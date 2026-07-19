@@ -1,0 +1,62 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S2B-A",
+  "title": "S2B effect-request identity acceptance",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "summary": "B-01 through B-09 pass at accepted implementation head 658cc76. Full regression preserves the exact seven-failure baseline with no new failures; targeted tests, ruff, mypy strict, and diff-check pass.",
+  "updated_at": "2026-07-19T14:08:28+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S2B-A-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-07-19T13:17:00+08:00",
+      "finished_at": "2026-07-19T14:08:28+08:00",
+      "validation_results": [
+        {
+          "command": ".venv/Scripts/python.exe -m pytest -q tests/control/test_effect_request_identity.py tests/orchestration/test_effect_request_execution.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "13 passed in 1.37s"
+        },
+        {
+          "command": ".venv/Scripts/python.exe -m pytest -q",
+          "exit_code": 1,
+          "passed": true,
+          "output": "917 passed, 7 failed in 34.00s; exact implementation-base failure set, no new failures"
+        },
+        {
+          "command": ".venv/Scripts/ruff.exe check .",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": ".venv/Scripts/mypy.exe --strict src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Success: no issues found in 146 source files"
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors; Git emitted only LF-to-CRLF working-copy warnings."
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "acceptance_target": "Close O-03 by establishing Control-owned effect-request identity and an occurrence-scoped explicit-redelivery seam without claiming S5 automatic reconciliation",
+  "acceptance_gaps": [],
+  "required_evidence": [
+    "B-01 through B-08 semantic closure and negative trajectories",
+    "Exact full-regression comparison against implementation base 86526d0",
+    "Independent acceptance review",
+    "B-09 accepted-head and rollback evidence before sprint closure"
+  ],
+  "evidence_path": "docs/checkpoints/PLAN-20260718-002/CHK-S2B-A-evidence.json",
+  "acceptance_review_path": "docs/checkpoints/PLAN-20260718-002/CHK-S2B-A-acceptance-review.json"
+}

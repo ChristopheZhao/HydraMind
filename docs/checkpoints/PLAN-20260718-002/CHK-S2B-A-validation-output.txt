@@ -1,0 +1,38 @@
+CHK-S2B-A accepted-head validation
+timestamp: 2026-07-19T14:08:28+08:00
+implementation_base: 86526d0c733c5767e7f06f7fef6d50fc7472e9f0
+accepted_head: 658cc76c2a03188b88242ba91c0952ff18eec162
+rollback_point: 86526d0c733c5767e7f06f7fef6d50fc7472e9f0
+accepted_tree: ce23b749bcd2f1bfb3714cd7d18ca5227db48af6
+accepted_diff_utf8_sha256: 4cedac18bf809e76a80e4341a7598c53d6e2fc3d2498f67a6157ca8883254868
+
+$ git merge-base --is-ancestor 86526d0c733c5767e7f06f7fef6d50fc7472e9f0 658cc76c2a03188b88242ba91c0952ff18eec162
+exit_code: 0
+
+$ .venv/Scripts/python.exe -m pytest -q tests/control/test_effect_request_identity.py tests/orchestration/test_effect_request_execution.py
+exit_code: 0
+.............                                                            [100%]
+13 passed in 1.37s
+
+$ .venv/Scripts/python.exe -m pytest -q
+exit_code: 1 (expected baseline failure set; no new failures)
+FAILED tests/contract/test_s1_audit_core.py::test_tracked_s1_audit_core_is_internally_valid
+FAILED tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact
+FAILED tests/test_cli_runtime.py::test_cli_worker_goal_once_runs_approved_process_for_expected_artifact
+FAILED tests/test_p0_acceptance_script.py::test_local_acceptance_uses_enqueued_session_id
+FAILED tests/test_p0_acceptance_script.py::test_full_acceptance_runs_live_steps_and_gate
+FAILED tests/test_p0_acceptance_script.py::test_full_acceptance_skips_live_steps_when_env_preflight_fails
+FAILED tests/tools/test_registry_and_runner.py::test_process_run_executes_allowlisted_command_under_artifact_root
+7 failed, 917 passed in 34.00s
+
+$ .venv/Scripts/ruff.exe check .
+exit_code: 0
+All checks passed!
+
+$ .venv/Scripts/mypy.exe --strict src
+exit_code: 0
+Success: no issues found in 146 source files
+
+$ git diff --check
+exit_code: 0
+No whitespace errors. Git emitted LF-to-CRLF working-copy warnings only before the implementation commit.
