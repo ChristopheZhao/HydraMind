@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "updated_at": "2026-07-18T15:55:28Z",
+  "updated_at": "2026-07-19T06:17:07Z",
   "plan_id": "PLAN-20260718-002",
   "topic_id": null,
-  "stage": "sprint_2a_gate_pass",
+  "stage": "sprint_2b_gate_pass",
   "goal": "Restore durable, recoverable, Control-owned native MAS truth boundaries",
   "blockers": [],
-  "next_action": "Owner confirms S2A lifecycle acceptance, then define S2B tool-effect identity from the accepted branch head without reopening S2A scope",
-  "last_event_id": "EVT-20260718155528-0002",
+  "next_action": "Update S2B lifecycle state, then define the S3 typed propose-versus-commit local plan and execution contract without pulling in durable MAS or convergence scope",
+  "last_event_id": "EVT-20260719061707-0003",
   "anchors": {
-    "branch": "codex/plan-20260718-002-s2a",
-    "head_sha": "f2775d60d254fd73dc76324dfe66d19c101f3180",
-    "base_sha": "83c8f0b8076e2ac66fb471bb68da4b3d0cd5f4e3",
+    "branch": "codex/plan-20260718-002-s2b",
+    "head_sha": "2afb5c2",
+    "base_sha": "86526d0",
     "files_fingerprint": "clean",
     "source": "git"
   }
