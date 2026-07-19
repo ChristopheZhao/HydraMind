@@ -92,12 +92,7 @@ def redact_text(value: str) -> str:
 
 
 def redact_projection_value(value: Any) -> Any:
-    """Redact an external trace/log projection without changing runtime data.
-
-    Kept separate from ``redact_value`` because the latter is also consumed by
-    the legacy tool-effect fingerprint path. Strengthening projection redaction
-    must not silently change effect identity before the dedicated identity fix.
-    """
+    """Redact an external trace/log projection without changing runtime data."""
 
     if isinstance(value, Mapping):
         projected: dict[str, Any] = {}

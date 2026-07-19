@@ -27,6 +27,7 @@ def record_tool_execution_started(
     session: RuntimeSession,
     execution_id: str,
     *,
+    effect_request_id: str,
     tool_call_id: str,
     tool_name: str,
     round_no: int,
@@ -38,12 +39,13 @@ def record_tool_execution_started(
     """Record that a tool call started inside a node execution envelope."""
 
     attempt, node = find_attempt_by_id(session, execution_id)
-    tool = find_tool_execution(attempt, tool_call_id)
+    tool = find_tool_execution(attempt, effect_request_id)
     redacted_arguments = redact_value(arguments or {})
     if not isinstance(redacted_arguments, dict):
         redacted_arguments = {"value": redacted_arguments}
     if tool is None:
         tool = ToolExecution(
+            effect_request_id=effect_request_id,
             node_key=attempt.node_key,
             execution_id=attempt.id,
             trace_id=trace_id or attempt.trace_id,
@@ -56,6 +58,7 @@ def record_tool_execution_started(
         )
         attempt.tool_executions.append(tool)
     else:
+        tool.tool_call_id = tool_call_id
         tool.tool_name = tool_name
         tool.round_no = round_no
         tool.arguments = redacted_arguments
@@ -73,6 +76,7 @@ def record_tool_execution_completed(
     session: RuntimeSession,
     execution_id: str,
     *,
+    effect_request_id: str,
     tool_call_id: str,
     is_error: bool,
     result_preview: dict[str, Any] | None,
@@ -83,10 +87,16 @@ def record_tool_execution_completed(
     """Record a tool result under the control-owned node execution."""
 
     attempt, node = find_attempt_by_id(session, execution_id)
-    tool = find_tool_execution(attempt, tool_call_id)
+    tool = find_tool_execution(attempt, effect_request_id)
     if tool is None:
         raise ExecutionLeaseError(
-            f"tool call {tool_call_id!r} not found in execution {execution_id!r}"
+            f"effect request {effect_request_id!r} not found in execution "
+            f"{execution_id!r}"
+        )
+    if tool.tool_call_id != tool_call_id:
+        raise ExecutionLeaseError(
+            f"effect request {effect_request_id!r} was dispatched as tool call "
+            f"{tool.tool_call_id!r}, not {tool_call_id!r}"
         )
     tool.status = (
         ToolExecutionStatus.FAILED
@@ -212,10 +222,10 @@ def find_attempt_by_id(
 
 def find_tool_execution(
     attempt: NodeAttempt,
-    tool_call_id: str,
+    effect_request_id: str,
 ) -> ToolExecution | None:
     for tool in attempt.tool_executions:
-        if tool.tool_call_id == tool_call_id:
+        if tool.effect_request_id == effect_request_id:
             return tool
     return None
 

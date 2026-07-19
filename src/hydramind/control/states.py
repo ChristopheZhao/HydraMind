@@ -41,6 +41,17 @@ class ToolExecutionStatus(StrEnum):
     STARTED = "started"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+class EffectRequestStatus(StrEnum):
+    """Durable lifecycle of one Control-owned tool effect request."""
+
+    PREPARED = "prepared"
+    DISPATCHED = "dispatched"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
 
 
 class GateOutcome(StrEnum):

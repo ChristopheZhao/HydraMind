@@ -7,6 +7,7 @@ import pytest
 from hydramind.control import (
     AgentReport,
     ControlPlane,
+    EffectRequestScope,
     FeedbackRecord,
     GateOutcome,
     InMemorySessionStore,
@@ -27,6 +28,42 @@ def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="verify",
         nodes=(WorkflowNodeSpec(key="write", role="writer"),),
+    )
+
+
+async def _record_successful_tool(
+    service: SessionService,
+    session_id: str,
+    execution_id: str,
+) -> None:
+    request = await service.prepare_effect_request(
+        session_id,
+        execution_id,
+        tool_call_id="call-search",
+        tool_name="search.web",
+        round_no=1,
+        arguments={},
+        effect_scope=EffectRequestScope(
+            risk_class="read_only",
+            side_effect_class="none",
+            idempotency_scope="request",
+        ),
+    )
+    await service.mark_effect_request_dispatched(
+        session_id,
+        request.request_id,
+        execution_id=execution_id,
+        tool_call_id="call-search",
+        intent_digest=request.intent_digest,
+    )
+    await service.complete_effect_request(
+        session_id,
+        request.request_id,
+        execution_id=execution_id,
+        tool_call_id="call-search",
+        intent_digest=request.intent_digest,
+        is_error=False,
+        result_content='{"success": true}',
     )
 
 
@@ -151,19 +188,7 @@ async def test_required_tool_feedback_halts_when_missing_tool_has_no_pending_nod
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "search")
     execution = await service.start_node_execution(session.id, "search")
-    await service.record_tool_execution_started(
-        session.id,
-        execution.id,
-        tool_call_id="call-search",
-        tool_name="search.web",
-        round_no=1,
-    )
-    await service.record_tool_execution_completed(
-        session.id,
-        execution.id,
-        tool_call_id="call-search",
-        is_error=False,
-    )
+    await _record_successful_tool(service, session.id, execution.id)
     stored = await service.get_session(session.id)
     evaluator = VerifierFeedbackEvaluator()
 
@@ -208,20 +233,9 @@ async def test_required_tool_feedback_skips_when_pending_node_covers_missing_too
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "search")
     execution = await service.start_node_execution(session.id, "search")
-    await service.record_tool_execution_started(
-        session.id,
-        execution.id,
-        tool_call_id="call-search",
-        tool_name="search.web",
-        round_no=1,
-    )
-    tool = await service.record_tool_execution_completed(
-        session.id,
-        execution.id,
-        tool_call_id="call-search",
-        is_error=False,
-    )
+    await _record_successful_tool(service, session.id, execution.id)
     stored = await service.get_session(session.id)
+    tool = stored.nodes["search"].latest_attempt().tool_executions[-1]
     evaluator = VerifierFeedbackEvaluator()
 
     gate = await evaluator.evaluate(

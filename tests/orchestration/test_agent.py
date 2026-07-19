@@ -499,11 +499,13 @@ async def test_tool_runner_executes_calls_and_feeds_results_back(tmp_path) -> No
     assert ledger[0].content_length is not None
     assert ledger[0].metadata["risk_class"] == "write_artifact"
     assert ledger[0].metadata["side_effect_class"] == "artifact_write"
-    assert ledger[0].metadata["effect_fingerprint"].startswith("sha256:")
+    assert ledger[0].effect_request_id in s.effect_requests
+    assert ledger[0].metadata["effect_request_id"] == ledger[0].effect_request_id
+    assert ledger[0].metadata["intent_digest"].startswith("sha256:")
 
 
 @pytest.mark.asyncio
-async def test_tool_drain_reuses_duplicate_successful_result_in_same_execution(
+async def test_tool_drain_executes_identical_new_calls_with_distinct_request_ids(
     tmp_path,
 ) -> None:
     backend = MockProvider(
@@ -565,13 +567,13 @@ async def test_tool_drain_reuses_duplicate_successful_result_in_same_execution(
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
-    assert call_count == 1
+    assert call_count == 2
     tool_message = backend.invocations[1]["messages"][-1]
     assert [result.tool_call_id for result in tool_message.tool_results] == [
         "tool-1",
         "tool-2",
     ]
-    assert tool_message.tool_results[0].content == tool_message.tool_results[1].content
+    assert tool_message.tool_results[0].content != tool_message.tool_results[1].content
 
     stored = await service.get_session(session.id)
     ledger = stored.nodes["work"].latest_attempt().tool_executions
@@ -580,21 +582,18 @@ async def test_tool_drain_reuses_duplicate_successful_result_in_same_execution(
     assert first.status is ToolExecutionStatus.SUCCEEDED
     assert second.status is ToolExecutionStatus.SUCCEEDED
     assert "reused_result" not in first.metadata
-    assert second.metadata["reused_result"] is True
-    assert second.metadata["source_tool_call_id"] == "tool-1"
-    assert second.metadata["source_effect_fingerprint"] == first.metadata["effect_fingerprint"]
-    assert second.metadata["effect_fingerprint"] == first.metadata["effect_fingerprint"]
+    assert "reused_result" not in second.metadata
+    assert first.effect_request_id != second.effect_request_id
+    assert first.metadata["intent_digest"] == second.metadata["intent_digest"]
 
     completed = [
         event for event in observer.events if event.kind is ObservationEventKind.TOOL_CALL_COMPLETED
     ]
-    reused_event = next(event for event in completed if event.detail["tool_call_id"] == "tool-2")
-    assert reused_event.detail["execution_metadata"]["reused_result"] is True
-    assert reused_event.detail["execution_metadata"]["source_tool_call_id"] == "tool-1"
+    assert all("reused_result" not in event.detail["execution_metadata"] for event in completed)
 
 
 @pytest.mark.asyncio
-async def test_tool_drain_does_not_reuse_distinct_fingerprints(tmp_path) -> None:
+async def test_tool_drain_keeps_distinct_intents_separate(tmp_path) -> None:
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -655,7 +654,8 @@ async def test_tool_drain_does_not_reuse_distinct_fingerprints(tmp_path) -> None
     stored = await service.get_session(session.id)
     ledger = stored.nodes["work"].latest_attempt().tool_executions
     assert len(ledger) == 2
-    assert ledger[0].metadata["effect_fingerprint"] != ledger[1].metadata["effect_fingerprint"]
+    assert ledger[0].effect_request_id != ledger[1].effect_request_id
+    assert ledger[0].metadata["intent_digest"] != ledger[1].metadata["intent_digest"]
     assert all("reused_result" not in item.metadata for item in ledger)
 
 
@@ -1027,7 +1027,8 @@ async def test_subagent_tool_call_records_child_origin(tmp_path) -> None:
         "subagent_role": "tool_child",
     }
     assert ledger[0].metadata["risk_class"] == "write_artifact"
-    assert ledger[0].metadata["effect_fingerprint"].startswith("sha256:")
+    assert ledger[0].effect_request_id in stored.effect_requests
+    assert ledger[0].metadata["effect_request_id"] == ledger[0].effect_request_id
     assert started.detail["origin"]["subagent_id"] == "provider-sub-tool_child"
     assert completed.detail["origin"]["subagent_id"] == "provider-sub-tool_child"
     assert started.detail["execution_metadata"] == ledger[0].metadata

@@ -143,7 +143,6 @@ class ToolRoundExecutorFn(Protocol):
         agent_role: str,
         tool_context: ToolContext,
         origin: dict[str, Any] | None,
-        successful_results_by_fingerprint: dict[str, tuple[str, str]],
     ) -> list[ToolResultBlock]: ...
 
 

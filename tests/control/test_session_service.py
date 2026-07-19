@@ -17,6 +17,7 @@ from hydramind.control import (
     AttemptStatus,
     ControlPlane,
     DecisionAction,
+    EffectRequestScope,
     ExecutionLeaseError,
     GateDecisionInput,
     GateOutcome,
@@ -51,6 +52,8 @@ def test_session_execution_bookkeeping_boundary_is_internal() -> None:
     assert not hasattr(SessionService, "_assert_execution_lease")
     assert not hasattr(SessionService, "_clear_execution_lease")
     assert not hasattr(SessionService, "_clear_session_execution_leases")
+    assert not hasattr(SessionService, "record_tool_execution_started")
+    assert not hasattr(SessionService, "record_tool_execution_completed")
 
     assert hasattr(session_execution_module, "record_tool_execution_started")
     assert hasattr(session_execution_module, "grant_execution_lease")
@@ -309,7 +312,7 @@ async def test_execution_lease_fails_closed_and_clears_on_completion(
 
 
 @pytest.mark.asyncio
-async def test_records_tool_execution_ledger_under_node_execution(
+async def test_effect_request_projects_linked_tool_execution_ledger(
     service: SessionService,
 ) -> None:
     session = await service.create_session(_blueprint())
@@ -321,7 +324,7 @@ async def test_records_tool_execution_ledger_under_node_execution(
         trace_id="trace-tool",
     )
 
-    started = await service.record_tool_execution_started(
+    request = await service.prepare_effect_request(
         session.id,
         execution.id,
         tool_call_id="call-1",
@@ -329,13 +332,28 @@ async def test_records_tool_execution_ledger_under_node_execution(
         round_no=1,
         arguments={"query": "HydraMind", "api_key": "secret"},
         trace_id="trace-tool",
+        effect_scope=EffectRequestScope(
+            risk_class="external_call",
+            side_effect_class="external_request",
+            idempotency_scope="external_provider",
+        ),
+    )
+    await service.mark_effect_request_dispatched(
+        session.id,
+        request.request_id,
+        execution_id=execution.id,
+        tool_call_id="call-1",
+        intent_digest=request.intent_digest,
         metadata={"execution_mode": "subagent", "subagent_id": "child-1"},
     )
-    completed = await service.record_tool_execution_completed(
+    completed = await service.complete_effect_request(
         session.id,
-        execution.id,
+        request.request_id,
+        execution_id=execution.id,
         tool_call_id="call-1",
+        intent_digest=request.intent_digest,
         is_error=False,
+        result_content='{"ok": true}',
         result_preview={"content_preview": "ok", "content_json": True},
         content_length=128,
     )
@@ -344,9 +362,9 @@ async def test_records_tool_execution_ledger_under_node_execution(
     ledger = stored.nodes["plan"].latest_attempt().tool_executions
     assert len(ledger) == 1
     record = ledger[0]
-    assert started.status is ToolExecutionStatus.STARTED
-    assert completed.status is ToolExecutionStatus.SUCCEEDED
+    assert completed.status.value == "succeeded"
     assert record.status is ToolExecutionStatus.SUCCEEDED
+    assert record.effect_request_id == request.request_id
     assert record.tool_call_id == "call-1"
     assert record.tool_name == "search.web"
     assert record.round_no == 1

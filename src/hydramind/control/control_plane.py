@@ -26,13 +26,14 @@ from hydramind.control.interaction_turn_lease import RecoveredDurableTurn
 from hydramind.control.models import (
     AgentReport,
     ApplyIntent,
+    EffectRequest,
+    EffectRequestScope,
     GateDecisionInput,
     GoalWorkflowProposal,
     GoalWorkflowRevision,
     InteractionLogRecord,
     NodeAttempt,
     RuntimeSession,
-    ToolExecution,
     WorkflowRevision,
 )
 from hydramind.control.session_service import SessionService
@@ -178,7 +179,7 @@ class ControlPlane:
             actor=actor,
         )
 
-    async def record_tool_execution_started(
+    async def prepare_effect_request(
         self,
         session_id: str,
         execution_id: str,
@@ -186,45 +187,81 @@ class ControlPlane:
         tool_call_id: str,
         tool_name: str,
         round_no: int,
-        arguments: dict[str, Any] | None = None,
+        arguments: dict[str, Any],
+        effect_scope: EffectRequestScope,
         trace_id: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ToolExecution:
-        """Record the start of one tool call through the control layer."""
+        request_id: str | None = None,
+    ) -> EffectRequest:
+        """Allocate a Control request id or validate explicit redelivery."""
 
-        return await self._service.record_tool_execution_started(
+        return await self._service.prepare_effect_request(
             session_id,
             execution_id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
             round_no=round_no,
             arguments=arguments,
+            effect_scope=effect_scope,
             trace_id=trace_id,
+            request_id=request_id,
+        )
+
+    async def mark_effect_request_dispatched(
+        self,
+        session_id: str,
+        request_id: str,
+        *,
+        execution_id: str,
+        tool_call_id: str,
+        intent_digest: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> EffectRequest:
+        """Persist DISPATCHED and the ToolExecution link before a handler runs."""
+
+        return await self._service.mark_effect_request_dispatched(
+            session_id,
+            request_id,
+            execution_id=execution_id,
+            tool_call_id=tool_call_id,
+            intent_digest=intent_digest,
             metadata=metadata,
         )
 
-    async def record_tool_execution_completed(
+    async def complete_effect_request(
         self,
         session_id: str,
-        execution_id: str,
+        request_id: str,
         *,
+        execution_id: str,
         tool_call_id: str,
+        intent_digest: str,
         is_error: bool,
+        result_content: str,
         result_preview: dict[str, Any] | None = None,
         content_length: int | None = None,
         error: str | None = None,
-    ) -> ToolExecution:
-        """Record the result of one tool call through the control layer."""
+    ) -> EffectRequest:
+        """Persist terminal request state through the single writer."""
 
-        return await self._service.record_tool_execution_completed(
+        return await self._service.complete_effect_request(
             session_id,
-            execution_id,
+            request_id,
+            execution_id=execution_id,
             tool_call_id=tool_call_id,
+            intent_digest=intent_digest,
             is_error=is_error,
+            result_content=result_content,
             result_preview=result_preview,
             content_length=content_length,
             error=error,
         )
+
+    async def get_effect_request(
+        self,
+        session_id: str,
+        request_id: str,
+    ) -> EffectRequest:
+        return await self._service.get_effect_request(session_id, request_id)
 
     async def record_interaction_event(
         self,
@@ -480,35 +517,6 @@ class ControlPlane:
         """Return the durable count of auto-repair attempts consumed (S4b)."""
 
         return await self._service.auto_repair_attempts_used(session_id)
-
-    async def lookup_tool_effect_result(
-        self, session_id: str, effect_fingerprint: str
-    ) -> tuple[str, str] | None:
-        """Return a prior successful tool effect result by fingerprint (S4c).
-
-        Durable, control-owned tool side-effect dedupe across queue deliveries.
-        """
-
-        return await self._service.lookup_tool_effect_result(
-            session_id, effect_fingerprint
-        )
-
-    async def record_tool_effect_result(
-        self,
-        session_id: str,
-        effect_fingerprint: str,
-        *,
-        tool_call_id: str,
-        content: str,
-    ) -> None:
-        """Durably record a successful tool effect result by fingerprint (S4c)."""
-
-        await self._service.record_tool_effect_result(
-            session_id,
-            effect_fingerprint,
-            tool_call_id=tool_call_id,
-            content=content,
-        )
 
     async def open_runtime_decision(self, session_id: str, report: AgentReport) -> RuntimeDecision:
         return await self._report_executor.open_runtime_decision(session_id, report)

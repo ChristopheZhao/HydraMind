@@ -20,6 +20,8 @@ from hydramind.control import (
     AttemptStatus,
     ControlPlane,
     DecisionAction,
+    EffectRequestScope,
+    EffectRequestStatus,
     ExecutionLeaseError,
     FeedbackRecord,
     Gate,
@@ -166,7 +168,7 @@ async def test_active_execution_lease_requires_matching_report_token(
 
 
 @pytest.mark.asyncio
-async def test_control_plane_records_tool_execution_ledger(
+async def test_control_plane_records_effect_request_and_linked_tool_ledger(
     setup: tuple[SessionService, RuntimeSession],
 ) -> None:
     service, session = setup
@@ -177,7 +179,7 @@ async def test_control_plane_records_tool_execution_ledger(
         trace_id="trace-tool",
     )
 
-    await plane.record_tool_execution_started(
+    request = await plane.prepare_effect_request(
         session.id,
         execution.id,
         tool_call_id="call-1",
@@ -185,12 +187,27 @@ async def test_control_plane_records_tool_execution_ledger(
         round_no=1,
         arguments={"prompt": "blue square"},
         trace_id="trace-tool",
+        effect_scope=EffectRequestScope(
+            risk_class="external_call",
+            side_effect_class="external_request",
+            idempotency_scope="external_provider",
+        ),
     )
-    completed = await plane.record_tool_execution_completed(
+    await plane.mark_effect_request_dispatched(
         session.id,
-        execution.id,
+        request.request_id,
+        execution_id=execution.id,
         tool_call_id="call-1",
+        intent_digest=request.intent_digest,
+    )
+    completed = await plane.complete_effect_request(
+        session.id,
+        request.request_id,
+        execution_id=execution.id,
+        tool_call_id="call-1",
+        intent_digest=request.intent_digest,
         is_error=True,
+        result_content='{"success": false}',
         result_preview={"content_preview": "provider rate limit"},
         content_length=42,
         error="provider rate limit",
@@ -198,7 +215,8 @@ async def test_control_plane_records_tool_execution_ledger(
 
     stored = await service.get_session(session.id)
     ledger = stored.nodes["only"].latest_attempt().tool_executions
-    assert completed.status is ToolExecutionStatus.FAILED
+    assert completed.status is EffectRequestStatus.FAILED
+    assert ledger[0].effect_request_id == request.request_id
     assert ledger[0].status is ToolExecutionStatus.FAILED
     assert ledger[0].is_error is True
     assert ledger[0].error == "provider rate limit"

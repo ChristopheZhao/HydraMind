@@ -850,7 +850,6 @@ async def test_team_execution_filters_tools_per_member() -> None:
         agent_role: str,
         tool_context: ToolContext,
         origin: dict[str, Any] | None,
-        successful_results_by_fingerprint: dict[str, tuple[str, str]],
     ) -> list[ToolResultBlock]:
         del (
             session_id,
@@ -863,7 +862,6 @@ async def test_team_execution_filters_tools_per_member() -> None:
             agent_role,
             tool_context,
             origin,
-            successful_results_by_fingerprint,
         )
         raise AssertionError("tool-drain callback should not run without tool calls")
 

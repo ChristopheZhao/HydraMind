@@ -23,6 +23,7 @@ from hydramind.control.control_plane import (
     RuntimeDecision,
     RuntimeDecisionKind,
 )
+from hydramind.control.effect_requests import EffectRequestError
 from hydramind.control.interaction_state import (
     DurableInteraction,
     DurableMessage,
@@ -37,6 +38,8 @@ from hydramind.control.interaction_turn_lease import (
 from hydramind.control.models import (
     AgentReport,
     ApplyIntent,
+    EffectRequest,
+    EffectRequestScope,
     FeedbackRecord,
     Gate,
     GateDecision,
@@ -65,6 +68,7 @@ from hydramind.control.states import (
     ApplyIntentKind,
     AttemptStatus,
     DecisionAction,
+    EffectRequestStatus,
     GateOutcome,
     NodeStatus,
     SessionStatus,
@@ -92,6 +96,10 @@ __all__ = [
     "DurableMessage",
     "DurableProtocolOutcome",
     "DurableTurn",
+    "EffectRequest",
+    "EffectRequestError",
+    "EffectRequestScope",
+    "EffectRequestStatus",
     "ExecutionLeaseError",
     "FeedbackRecord",
     "Gate",

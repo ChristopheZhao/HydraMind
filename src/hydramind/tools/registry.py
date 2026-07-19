@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any, cast
 
@@ -147,11 +146,6 @@ class ToolRegistry:
         """Return typed, redaction-safe side-effect evidence before a handler runs."""
 
         ctx = context or self._default_context
-        fingerprint = _tool_effect_fingerprint(
-            tool_call.name,
-            tool_call.arguments,
-            context=ctx,
-        )
         try:
             tool = self.get(tool_call.name)
         except ToolError:
@@ -159,7 +153,6 @@ class ToolRegistry:
                 tool_name=tool_call.name,
                 dry_run=ctx.dry_run,
                 network_access=ctx.network_access,
-                effect_fingerprint=fingerprint,
                 registered=False,
                 enabled=False,
                 risk_class="unknown",
@@ -170,7 +163,6 @@ class ToolRegistry:
             tool_name=tool_call.name,
             dry_run=ctx.dry_run,
             network_access=ctx.network_access,
-            effect_fingerprint=fingerprint,
             registered=True,
             enabled=tool.enabled,
             risk_class=risk_class,
@@ -257,46 +249,6 @@ def _tool_result_content(tool_name: str, result: ToolExecutionResult) -> str:
         "metadata": result.metadata,
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-
-def _tool_effect_fingerprint(
-    tool_name: str,
-    arguments: dict[str, Any],
-    *,
-    context: ToolContext,
-) -> str:
-    payload = {
-        "tool": tool_name,
-        "arguments": _redact_for_fingerprint(arguments),
-        "node_key": context.node_key,
-        "role": context.role,
-        "dry_run": context.dry_run,
-        "artifact_root": str(context.artifact_root),
-    }
-    serialized = json.dumps(payload, ensure_ascii=True, sort_keys=True, default=str)
-    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
-
-
-def _redact_for_fingerprint(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        redacted: dict[str, Any] = {}
-        for key, item in value.items():
-            text_key = str(key)
-            lowered = text_key.lower()
-            if any(
-                part in lowered
-                for part in ("api_key", "apikey", "authorization", "password", "secret", "token")
-            ):
-                redacted[text_key] = "<redacted>"
-            else:
-                redacted[text_key] = _redact_for_fingerprint(item)
-        return redacted
-    if isinstance(value, str) and value.startswith(("http://", "https://")):
-        return "<redacted-url>"
-    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, str)):
-        return [_redact_for_fingerprint(item) for item in value]
-    return value
 
 
 def _side_effect_class(risk_class: str) -> str:

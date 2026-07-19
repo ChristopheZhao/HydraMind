@@ -176,6 +176,7 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
 
     now = datetime.now(UTC)
     tool = ToolExecution(
+        effect_request_id="effect-req-fixture",
         node_key="writer",
         execution_id="exec-fixture",
         trace_id="trace-fixture",

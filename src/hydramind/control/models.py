@@ -19,6 +19,7 @@ from hydramind.control.states import (
     ApplyIntentKind,
     AttemptStatus,
     DecisionAction,
+    EffectRequestStatus,
     GateOutcome,
     NodeStatus,
     SessionStatus,
@@ -148,10 +149,45 @@ class FeedbackRecord(BaseModel):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
+class EffectRequestScope(BaseModel):
+    """Typed tool-contract scope stored separately from request identity."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    risk_class: str = Field(min_length=1)
+    side_effect_class: str = Field(min_length=1)
+    idempotency_scope: str = Field(min_length=1)
+
+
+class EffectRequest(BaseModel):
+    """Authoritative Control-owned record for one tool effect request."""
+
+    request_id: str
+    session_id: str
+    node_key: str
+    execution_id: str
+    tool_call_id: str
+    tool_name: str
+    round_no: int = Field(default=0, ge=0)
+    trace_id: str | None = None
+    intent_digest: str
+    effect_scope: EffectRequestScope
+    redacted_projection: dict[str, Any] = Field(default_factory=dict)
+    status: EffectRequestStatus = EffectRequestStatus.PREPARED
+    result_content: str | None = None
+    result_preview: dict[str, Any] = Field(default_factory=dict)
+    content_length: int | None = Field(default=None, ge=0)
+    error: str | None = None
+    prepared_at: datetime = Field(default_factory=_utc_now)
+    dispatched_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
 class ToolExecution(BaseModel):
     """Durable control-owned record for one tool call inside a node execution."""
 
     id: str = Field(default_factory=lambda: _new_id("tool-exec"))
+    effect_request_id: str = Field(min_length=1)
     node_key: str
     execution_id: str
     trace_id: str | None = None
@@ -273,13 +309,10 @@ class NodeState(BaseModel):
 
 
 class IdempotencyRecord(BaseModel):
-    """Durable record that one idempotency key has been processed (S4c).
+    """Durable record that one non-tool idempotency key was processed (S4c).
 
-    The control-owned dedupe ledger entry. Once a key is claimed, a duplicate
-    queue delivery / visibility-timeout re-delivery / crash re-delivery that
-    replays the same unit of side effect finds the key already present and skips
-    the effect instead of applying it twice. Only ``SessionService`` writes
-    these (single-writer rule, AGENTS.md §3).
+    Tool effects use ``EffectRequest`` identity and lifecycle instead. Only
+    ``SessionService`` writes these records (single-writer rule, AGENTS.md §3).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -287,7 +320,7 @@ class IdempotencyRecord(BaseModel):
     key: str
     kind: str = Field(
         default="",
-        description="Coarse class of the deduped effect (tool/memory/repair/interaction).",
+        description="Coarse class of the deduped non-tool effect.",
     )
     claimed_at: datetime = Field(default_factory=_utc_now)
     detail: dict[str, Any] = Field(default_factory=dict)
@@ -327,8 +360,15 @@ class RuntimeSession(BaseModel):
         description=(
             "Durable, control-owned dedupe ledger (S4c). Maps an idempotency "
             "key to the record of when it was first processed, so a duplicate "
-            "queue delivery does not re-apply tool side effects, repair "
-            "reservations, or interaction turns. Only SessionService mutates it."
+            "queue delivery does not re-apply repair reservations, memory writes, "
+            "or interaction turns. Tool effects use effect_requests instead."
+        ),
+    )
+    effect_requests: dict[str, EffectRequest] = Field(
+        default_factory=dict,
+        description=(
+            "Durable Control-owned effect request identity and lifecycle truth. "
+            "Keys are opaque request ids; raw tool arguments are never stored."
         ),
     )
     durable_interactions: dict[str, DurableInteraction] = Field(

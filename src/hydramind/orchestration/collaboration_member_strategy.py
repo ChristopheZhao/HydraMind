@@ -93,7 +93,6 @@ class MemberTurnTooling:
         agent_role: str,
         tool_origin: dict[str, Any],
         round_no: int,
-        successful_results_by_fingerprint: dict[str, tuple[str, str]],
     ) -> InvocationResult:
         tool_context = self._tool_context_for(request.node_key, agent_role)
         tool_results = await self._execute_tool_round(
@@ -107,7 +106,6 @@ class MemberTurnTooling:
             agent_role=agent_role,
             tool_context=tool_context,
             origin=tool_origin,
-            successful_results_by_fingerprint=successful_results_by_fingerprint,
         )
         tool_message = Message(role=MessageRole.TOOL, tool_results=tuple(tool_results))
         await self._emit_trace(
@@ -171,7 +169,6 @@ class DefaultMemberTurnStrategy:
     ) -> tuple[InvocationResult, int]:
         current = first_result
         drained = 0
-        successful: dict[str, tuple[str, str]] = {}
         for round_no in range(1, self._tooling.max_tool_rounds + 1):
             if not current.tool_calls:
                 return current, drained
@@ -184,7 +181,6 @@ class DefaultMemberTurnStrategy:
                 agent_role=agent_role,
                 tool_origin=tool_origin,
                 round_no=round_no,
-                successful_results_by_fingerprint=successful,
             )
         return current, drained
 
@@ -220,7 +216,6 @@ class ExplicitSubmitMemberTurnStrategy:
     ) -> tuple[InvocationResult, int]:
         current = first_result
         drained = 0
-        successful: dict[str, tuple[str, str]] = {}
         for round_no in range(1, self._tooling.max_tool_rounds + 1):
             submitted = _explicit_submit(current.content)
             if submitted is not None:
@@ -237,7 +232,6 @@ class ExplicitSubmitMemberTurnStrategy:
                 agent_role=agent_role,
                 tool_origin=tool_origin,
                 round_no=round_no,
-                successful_results_by_fingerprint=successful,
             )
         submitted = _explicit_submit(current.content)
         if submitted is not None:

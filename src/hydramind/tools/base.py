@@ -145,7 +145,7 @@ class RegisteredTool:
 
 @dataclass(frozen=True)
 class ToolExecutionMetadata:
-    """Typed, redaction-safe side-effect evidence computed before a handler runs.
+    """Typed, redaction-safe effect scope computed before a handler runs.
 
     Returned by ``ToolRunner.tool_execution_metadata`` (F8). The fields are the
     stable contract; ``as_detail()`` renders a redaction-safe mapping for trace
@@ -156,7 +156,6 @@ class ToolExecutionMetadata:
     tool_name: str
     dry_run: bool
     network_access: bool
-    effect_fingerprint: str
     registered: bool
     enabled: bool
     risk_class: str
@@ -179,7 +178,6 @@ class ToolExecutionMetadata:
             "tool_name": self.tool_name,
             "dry_run": self.dry_run,
             "network_access": self.network_access,
-            "effect_fingerprint": self.effect_fingerprint,
             "registered": self.registered,
             "enabled": self.enabled,
             "risk_class": self.risk_class,

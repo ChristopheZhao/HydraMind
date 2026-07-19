@@ -1,10 +1,10 @@
 """S4c — duplicate queue delivery idempotency (PLAN-20260618-001 §6).
 
-Proves the §6 Required Regression Check: a DUPLICATE queue delivery (the same
-session_id / unit of work delivered twice — visibility-timeout re-delivery or
-crash re-delivery) is idempotent for:
+Proves the §6 Required Regression Check for durable non-tool effects, while S2B
+separately proves that queue re-delivery is not automatically the same tool
+effect request:
 
-  (a) tool side effects,
+  (a) tool effect-request lineage,
   (b) memory writes,
   (c) repair counter increments,
   (d) interaction turns.
@@ -15,11 +15,11 @@ Layering of idempotency (documented here as the test contract):
   never re-selected by ``WorkflowGraph.ready_nodes`` (QUEUED-only), and a live
   lease blocks a concurrent delivery from double-running a node. So a second
   delivery of an already-finished session is a no-op.
-* The finer concerns that survive a legitimate node retry (re-delivery after a
-  crash/lease-expiry that requeues the node) are deduped by the durable,
-  control-owned idempotency ledger on ``RuntimeSession``
-  (``processed_idempotency_keys``) plus the ``MemoryWriteAuthority``
-  idempotency key.
+* Durable non-tool effects that survive a legitimate node retry are deduped by
+  ``processed_idempotency_keys`` plus ``MemoryWriteAuthority``. Tool effects use
+  Control-owned ``effect_requests`` instead: only an explicit existing request
+  id is redelivery; a newly emitted tool call is a new request even when its
+  payload is identical.
 
 All tests use ``MockProvider`` for determinism (replay/plumbing evidence — not
 agent acceptance).
@@ -34,6 +34,7 @@ import pytest
 import hydramind.control.session_service as session_service_module
 from hydramind.control import (
     ControlPlane,
+    EffectRequestStatus,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
@@ -227,13 +228,12 @@ class _CrashAfterFirstToolProvider(MockProvider):
         return InvocationResult(content='{"done": true}', stop_reason=StopReason.END_TURN)
 
 
-async def test_tool_side_effect_not_duplicated_on_crash_redelivery(tmp_path) -> None:
-    """A re-delivery after a crash mid-node reuses the durable tool effect result.
+async def test_new_tool_call_after_crash_is_a_new_effect_request(tmp_path) -> None:
+    """A newly emitted call after crash is not implicit request redelivery.
 
-    Attempt 1 commits the tool side effect then crashes (lease expires). The
-    re-delivery recovers the expired execution, re-runs the node, and the
-    identical tool call (same effect_fingerprint) is served from the durable,
-    control-owned ledger instead of re-executing the side effect.
+    Attempt 1 durably completes its request, then the worker crashes before the
+    node completes. The next model call emits a new tool call with identical
+    payload, so Control allocates a distinct request and executes it again.
     """
 
     counter = [0]
@@ -274,23 +274,18 @@ async def test_tool_side_effect_not_duplicated_on_crash_redelivery(tmp_path) -> 
         session_service_module._now = original_now
 
     assert second.kind is RuntimeDecisionKind.COMPLETE
-    # The tool side effect was NOT executed a second time across the re-delivery.
-    assert counter[0] == 1
+    assert counter[0] == 2
     refreshed = await service.get_session(session.id)
-    effect_keys = [
-        k
-        for k, rec in refreshed.processed_idempotency_keys.items()
-        if rec.kind == "tool_effect"
-    ]
-    assert len(effect_keys) == 1
-    # The recovered re-run's tool ledger entry reused the durable prior result.
+    assert refreshed.processed_idempotency_keys == {}
+    requests = list(refreshed.effect_requests.values())
+    assert len(requests) == 2
+    assert requests[0].request_id != requests[1].request_id
+    assert requests[0].intent_digest == requests[1].intent_digest
+    assert requests[0].execution_id != requests[1].execution_id
+    assert all(item.status is EffectRequestStatus.SUCCEEDED for item in requests)
     final_attempt = refreshed.nodes["work"].attempts[-1]
-    assert final_attempt.tool_executions
-    assert final_attempt.tool_executions[-1].metadata.get("reused_result") is True
-    assert (
-        final_attempt.tool_executions[-1].metadata.get("source_tool_call_id")
-        == "tool-1"
-    )
+    assert len(final_attempt.tool_executions) == 1
+    assert "reused_result" not in final_attempt.tool_executions[0].metadata
 
 
 # --------------------------------------------------------------------------- #

@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+import hydramind.control.effect_requests as effect_request_bookkeeping
 import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
 import hydramind.control.session_durable_interactions as durable_interaction_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
@@ -27,6 +28,8 @@ from hydramind.control.interaction_turn_lease import (
 )
 from hydramind.control.models import (
     AgentReport,
+    EffectRequest,
+    EffectRequestScope,
     Gate,
     GateDecisionInput,
     GoalWorkflowProposal,
@@ -36,7 +39,6 @@ from hydramind.control.models import (
     NodeAttempt,
     NodeState,
     RuntimeSession,
-    ToolExecution,
     WorkflowBlueprint,
     WorkflowRevision,
 )
@@ -80,12 +82,6 @@ class NodeNotFoundError(LookupError):
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-def _tool_effect_key(session_id: str, effect_fingerprint: str) -> str:
-    """Durable ledger key for one session-scoped tool effect (S4c)."""
-
-    return f"tool-effect:{session_id}:{effect_fingerprint}"
 
 
 __all__ = [
@@ -525,6 +521,11 @@ class SessionService:
         if not recovered:
             return ()
 
+        effect_request_bookkeeping.mark_dispatched_requests_unknown(
+            session,
+            {item.attempt.id for item in recovered},
+            now=now,
+        )
         session.updated_at = now
         await self._sessions.put(session)
         for recovered_execution in recovered:
@@ -548,7 +549,7 @@ class SessionService:
             )
         return tuple(recovered_execution.attempt for recovered_execution in recovered)
 
-    async def record_tool_execution_started(
+    async def prepare_effect_request(
         self,
         session_id: str,
         execution_id: str,
@@ -556,55 +557,97 @@ class SessionService:
         tool_call_id: str,
         tool_name: str,
         round_no: int,
-        arguments: dict[str, Any] | None = None,
+        arguments: dict[str, Any],
+        effect_scope: EffectRequestScope,
         trace_id: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ToolExecution:
-        """Record that a tool call started inside a node execution envelope."""
+        request_id: str | None = None,
+    ) -> EffectRequest:
+        """Allocate a new opaque request id or validate explicit redelivery."""
 
         session = await self.get_session(session_id)
-        now = _now()
-        tool = execution_bookkeeping.record_tool_execution_started(
+        request = effect_request_bookkeeping.prepare_effect_request(
             session,
             execution_id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
             round_no=round_no,
             arguments=arguments,
+            effect_scope=effect_scope,
             trace_id=trace_id,
-            metadata=metadata,
-            now=now,
+            request_id=request_id,
+            now=_now(),
         )
-        await self._sessions.put(session)
-        return tool
+        if request_id is None:
+            await self._sessions.put(session)
+        return request
 
-    async def record_tool_execution_completed(
+    async def mark_effect_request_dispatched(
         self,
         session_id: str,
-        execution_id: str,
+        request_id: str,
         *,
+        execution_id: str,
         tool_call_id: str,
+        intent_digest: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> EffectRequest:
+        """Durably authorize dispatch and link its ToolExecution projection."""
+
+        session = await self.get_session(session_id)
+        request = effect_request_bookkeeping.mark_effect_request_dispatched(
+            session,
+            request_id,
+            execution_id=execution_id,
+            tool_call_id=tool_call_id,
+            intent_digest=intent_digest,
+            metadata=metadata,
+            now=_now(),
+        )
+        await self._sessions.put(session)
+        return request
+
+    async def complete_effect_request(
+        self,
+        session_id: str,
+        request_id: str,
+        *,
+        execution_id: str,
+        tool_call_id: str,
+        intent_digest: str,
         is_error: bool,
+        result_content: str,
         result_preview: dict[str, Any] | None = None,
         content_length: int | None = None,
         error: str | None = None,
-    ) -> ToolExecution:
-        """Record a tool result under the control-owned node execution."""
+    ) -> EffectRequest:
+        """Persist terminal effect state and ToolExecution evidence atomically."""
 
         session = await self.get_session(session_id)
-        now = _now()
-        tool = execution_bookkeeping.record_tool_execution_completed(
+        request = effect_request_bookkeeping.complete_effect_request(
             session,
-            execution_id,
+            request_id,
+            execution_id=execution_id,
             tool_call_id=tool_call_id,
+            intent_digest=intent_digest,
             is_error=is_error,
+            result_content=result_content,
             result_preview=result_preview,
             content_length=content_length,
             error=error,
-            now=now,
+            now=_now(),
         )
         await self._sessions.put(session)
-        return tool
+        return request
+
+    async def get_effect_request(
+        self,
+        session_id: str,
+        request_id: str,
+    ) -> EffectRequest:
+        """Read one request from this session without mutating durable state."""
+
+        session = await self.get_session(session_id)
+        return effect_request_bookkeeping.get_effect_request(session, request_id)
 
     async def record_interaction_event(
         self,
@@ -1208,61 +1251,6 @@ class SessionService:
 
         session = await self.get_session(session_id)
         return key in session.processed_idempotency_keys
-
-    async def lookup_tool_effect_result(
-        self, session_id: str, effect_fingerprint: str
-    ) -> tuple[str, str] | None:
-        """Return a prior successful ``(tool_call_id, content)`` for an effect (S4c).
-
-        Durable, session-scoped tool side-effect dedupe across deliveries: if a
-        tool with this stable ``effect_fingerprint`` already SUCCEEDED for the
-        session (recorded by ``record_tool_execution_completed``), return its
-        recorded result so a re-delivered/retried attempt reuses it instead of
-        re-executing the side effect. Returns ``None`` if not yet recorded.
-        """
-
-        if not effect_fingerprint:
-            return None
-        session = await self.get_session(session_id)
-        record = session.processed_idempotency_keys.get(
-            _tool_effect_key(session_id, effect_fingerprint)
-        )
-        if record is None:
-            return None
-        source_id = record.detail.get("tool_call_id")
-        content = record.detail.get("content")
-        if isinstance(source_id, str) and isinstance(content, str):
-            return source_id, content
-        return None
-
-    async def record_tool_effect_result(
-        self,
-        session_id: str,
-        effect_fingerprint: str,
-        *,
-        tool_call_id: str,
-        content: str,
-    ) -> None:
-        """Durably record a successful tool effect result by fingerprint (S4c).
-
-        Records the FIRST successful result for an ``effect_fingerprint`` into
-        the control-owned ledger so a later duplicate delivery can reuse it
-        (see ``lookup_tool_effect_result``). A no-op if already recorded.
-        """
-
-        if not effect_fingerprint:
-            return
-        key = _tool_effect_key(session_id, effect_fingerprint)
-        session = await self.get_session(session_id)
-        if key in session.processed_idempotency_keys:
-            return
-        session.processed_idempotency_keys[key] = IdempotencyRecord(
-            key=key,
-            kind="tool_effect",
-            detail={"tool_call_id": tool_call_id, "content": content},
-        )
-        session.updated_at = _now()
-        await self._sessions.put(session)
 
     # ---- query -------------------------------------------------------------
 

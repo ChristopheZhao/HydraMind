@@ -164,7 +164,7 @@ def test_execution_environment_derives_node_scoped_tool_context(tmp_path) -> Non
     assert context.metadata == {"run": "goal"}
 
 
-def test_tool_execution_metadata_is_redaction_safe_and_stable(tmp_path) -> None:
+def test_tool_execution_metadata_is_typed_effect_scope_not_request_identity(tmp_path) -> None:
     registry = build_default_tool_registry(
         context=ToolContext(artifact_root=tmp_path, dry_run=False)
     )
@@ -199,16 +199,13 @@ def test_tool_execution_metadata_is_redaction_safe_and_stable(tmp_path) -> None:
     assert first.risk_class == "write_artifact"
     assert first.side_effect_class == "artifact_write"
     assert first.idempotency_scope == "artifact_root"
-    assert first.effect_fingerprint.startswith("sha256:")
-    assert first.effect_fingerprint == second.effect_fingerprint
-    assert first.effect_fingerprint != different.effect_fingerprint
-    # The redaction-safe detail mapping carries the same typed values and never
-    # leaks the secret argument.
+    assert first == second == different
+    # Tool metadata describes scope only. Control owns request identity and the
+    # raw-intent digest, so arguments and secrets never enter this projection.
     detail = first.as_detail()
     assert detail["registered"] is True
-    assert detail["effect_fingerprint"] == first.effect_fingerprint
     assert "secret-value" not in json.dumps(detail)
-    assert "secret-value" not in json.dumps(first.effect_fingerprint)
+    assert "effect_fingerprint" not in detail
 
 
 def test_process_run_metadata_reports_approval_requirement(tmp_path) -> None:

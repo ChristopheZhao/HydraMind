@@ -158,7 +158,6 @@ class ExplicitSubmitExecutionHarness:
         )
         model_invocations = [_model_invocation_evidence(current, round_no=0)]
         tool_evidence: list[ToolCallEvidence] = []
-        successful_results_by_fingerprint: dict[str, tuple[str, str]] = {}
         tool_origin = (
             subagent_tool_origin(current, request.agent_role)
             if mode is NodeExecutionMode.SUBAGENT
@@ -221,7 +220,6 @@ class ExplicitSubmitExecutionHarness:
                     request.agent_role,
                 ),
                 origin=tool_origin if turn_no == 1 else None,
-                successful_results_by_fingerprint=successful_results_by_fingerprint,
             )
             tool_evidence.extend(
                 ToolCallEvidence(

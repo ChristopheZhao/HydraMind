@@ -62,7 +62,6 @@ class _ConformantRunner:
             tool_name=call.name,
             dry_run=context.dry_run,
             network_access=context.network_access,
-            effect_fingerprint=f"sha256:{call.id}",
             registered=True,
             enabled=True,
             risk_class="read_only",
@@ -130,7 +129,7 @@ async def test_agent_tool_loop_drives_conformant_runner_via_typed_calls(tmp_path
     call = ToolCall(id="c1", name="probe", arguments={})
     metadata = loop.tool_execution_metadata(call, context=context)
     assert isinstance(metadata, ToolExecutionMetadata)
-    assert metadata.effect_fingerprint == "sha256:c1"
+    assert metadata.risk_class == "read_only"
 
     results = await loop.run_tool_calls(
         (call,),
