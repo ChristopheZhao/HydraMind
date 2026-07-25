@@ -1,0 +1,148 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S3-A",
+  "title": "S3 typed propose-vs-commit acceptance",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "summary": "C-01 through C-10 are independently accepted at implementation head 5d77882. Accepted-head validation, tree/ancestry/diff evidence, both-Harness conformance, zero-pollution and SQLite evidence pass with no remaining architectural bypass or scope drift.",
+  "updated_at": "2026-07-25T11:40:34+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S3-A-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-07-24T01:31:01+08:00",
+      "finished_at": "2026-07-24T04:50:30+08:00",
+      "validation_results": [
+        {
+          "command": "pytest -q with seven exact recorded baseline deselections",
+          "exit_code": 0,
+          "passed": true,
+          "output": "962 passed, 7 deselected in 16.88s"
+        },
+        {
+          "command": "pytest -q WP4 Harness/goal/worker/SQLite/architecture matrix",
+          "exit_code": 0,
+          "passed": true,
+          "output": "205 passed in 5.67s"
+        },
+        {
+          "command": "pytest -q exact two-Harness admission/evidence conformance",
+          "exit_code": 0,
+          "passed": true,
+          "output": "4 passed in 0.63s"
+        },
+        {
+          "command": "ruff check src tests examples scripts",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "mypy --strict src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Success: no issues found in 149 source files"
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors; Git emitted only LF-to-CRLF working-copy warnings."
+        },
+        {
+          "command": "independent CHK-S3-A acceptance review",
+          "exit_code": 1,
+          "passed": false,
+          "output": "REVISE: C-01 through C-09 pass; C-10 requires explicit owner authorization to create and validate an accepted implementation head."
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": [
+        "ACCEPTED_HEAD_REQUIRED",
+        "NEEDS_USER_CONFIRMATION"
+      ]
+    },
+    {
+      "attempt": 2,
+      "started_at": "2026-07-25T11:30:00+08:00",
+      "finished_at": "2026-07-25T11:38:00+08:00",
+      "validation_results": [
+        {
+          "command": "git accepted-head/tree/parent/ancestry/diff verification",
+          "exit_code": 0,
+          "passed": true,
+          "output": "head=5d77882; tree=4326203; parent/base=d712e4c; base_is_ancestor=true; diff_sha256=cd30a24e..."
+        },
+        {
+          "command": "pytest -q with seven exact recorded baseline deselections",
+          "exit_code": 0,
+          "passed": true,
+          "output": "962 passed, 7 deselected in 146.66s"
+        },
+        {
+          "command": "pytest -q WP4 Harness/goal/worker/SQLite/architecture matrix",
+          "exit_code": 0,
+          "passed": true,
+          "output": "205 passed in 11.87s"
+        },
+        {
+          "command": "pytest -q exact two-Harness admission/evidence conformance",
+          "exit_code": 0,
+          "passed": true,
+          "output": "4 passed in 0.99s"
+        },
+        {
+          "command": "ruff check src tests examples scripts; mypy --strict src; git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "ruff pass; mypy strict pass in 149 files; diff checks pass"
+        },
+        {
+          "command": "independent C-10 accepted-head re-review",
+          "exit_code": 1,
+          "passed": false,
+          "output": "REVISE: one evidence field still described seven committed files as currently untracked"
+        }
+      ],
+      "auto_fix_rounds": [
+        {
+          "round": 1,
+          "kind": "evidence_only_consistency_fix",
+          "summary": "Renamed the stale field to formerly_untracked_candidate_paths_before_implementation_commit.",
+          "scope_changed": false,
+          "gate_standard_changed": false
+        }
+      ],
+      "matched_user_confirmation_triggers": []
+    },
+    {
+      "attempt": 3,
+      "started_at": "2026-07-25T11:38:00+08:00",
+      "finished_at": "2026-07-25T11:40:34+08:00",
+      "validation_results": [
+        {
+          "command": "independent CHK-S3-A final acceptance re-review",
+          "exit_code": 0,
+          "passed": true,
+          "output": "ACCEPT: C-01 through C-10 pass; no remaining acceptance gap"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "acceptance_target": "Close O-04 with one typed episode/session proposal -> verifier evidence -> GateResult -> Control commit chain, without bypasses or adjacent-sprint claims",
+  "acceptance_gaps": [],
+  "required_evidence": [
+    "C-01 through C-10 contract mapping",
+    "both Harness conformance and production goal/worker path evidence",
+    "zero-pollution, GateDecision, session-terminal and SQLite negative evidence",
+    "implementation base, accepted head, rollback point, diff and SHA-256",
+    "full regression, ruff, mypy and diff-check results",
+    "independent acceptance review verdict",
+    "declared S4/S5 and Class 4/5 scope boundary"
+  ],
+  "evidence_path": "docs/checkpoints/PLAN-20260718-002/CHK-S3-A-evidence.json",
+  "acceptance_review_path": "docs/checkpoints/PLAN-20260718-002/CHK-S3-A-acceptance-review.json"
+}

@@ -1,0 +1,97 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S3-3",
+  "title": "S3 control commit and bypass deletion",
+  "profile": "default",
+  "verdict": "auto_fixed_pass",
+  "summary": "WP3 converges node, GateDecision, and session-terminal commits on typed GateResult authorization and one-store commits; the initial independent-review BLOCK on dormant REPLAN-to-APPROVE authorization laundering was removed within scope, revalidated, and independently accepted.",
+  "updated_at": "2026-07-24T01:31:01+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S3-3-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-07-24T01:19:28+08:00",
+      "finished_at": "2026-07-24T01:22:00+08:00",
+      "validation_results": [
+        {
+          "command": "independent WP3 architecture review",
+          "exit_code": 1,
+          "passed": false,
+          "output": "BLOCK: dormant REPLAN-to-APPROVE branches retained an authorization-laundering capability."
+        }
+      ],
+      "auto_fix_rounds": [
+        {
+          "round": 1,
+          "kind": "owner_authorized_checkpoint_bounded_manual_fix",
+          "summary": "Deleted the approval predicate, both conversion branches, and legacy markers; added behavioral and architecture guards.",
+          "scope_changed": false,
+          "gate_standard_changed": false
+        }
+      ],
+      "matched_user_confirmation_triggers": []
+    },
+    {
+      "attempt": 2,
+      "started_at": "2026-07-24T01:22:00+08:00",
+      "finished_at": "2026-07-24T01:31:01+08:00",
+      "validation_results": [
+        {
+          "command": "pytest -q tests/orchestration/test_goal_repair_runtime.py tests/contract/test_architecture_invariants.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "86 passed in 3.07s"
+        },
+        {
+          "command": "pytest -q",
+          "exit_code": 1,
+          "passed": true,
+          "output": "962 passed, 7 failed in 18.55s; exact implementation-base failure set, no new failures"
+        },
+        {
+          "command": "pytest -q with seven exact recorded baseline deselections",
+          "exit_code": 0,
+          "passed": true,
+          "output": "962 passed, 7 deselected in 16.88s"
+        },
+        {
+          "command": "ruff check src tests examples scripts",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "mypy --strict src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Success: no issues found in 149 source files"
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors; Git emitted only LF-to-CRLF working-copy warnings."
+        },
+        {
+          "command": "independent WP3 architecture re-review",
+          "exit_code": 0,
+          "passed": true,
+          "output": "ACCEPT_FOR_WP3_CHECKPOINT"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "review_path": "docs/checkpoints/PLAN-20260718-002/CHK-S3-3-independent-review.json",
+  "implementation_base": "d712e4c594fce9541ea0cd68490fd74d2a7371ae",
+  "rollback_point": "d712e4c594fce9541ea0cd68490fd74d2a7371ae",
+  "implementation_manifest": {
+    "path_count": 102,
+    "sha256": "48ea26796f9df5f9a8f8eeb9f0e181ac916767df6b27a3bbee2ef95b45d06e92",
+    "excludes": [
+      "docs/checkpoints/PLAN-20260718-002/"
+    ]
+  }
+}
