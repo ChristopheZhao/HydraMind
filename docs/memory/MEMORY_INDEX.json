@@ -2,11 +2,11 @@
   "version": 1,
   "schema_version": "2026-02-26",
   "created_at": "2026-07-18T04:06:31Z",
-  "updated_at": "2026-07-19T06:17:08Z",
-  "event_seq": 3,
+  "updated_at": "2026-07-25T03:45:22Z",
+  "event_seq": 4,
   "snapshot_seq": 0,
-  "event_count": 3,
-  "key_event_count": 3,
-  "last_event_id": "EVT-20260719061707-0003",
+  "event_count": 4,
+  "key_event_count": 4,
+  "last_event_id": "EVT-20260725034522-0004",
   "last_snapshot_id": null
 }

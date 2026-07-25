@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "updated_at": "2026-07-19T06:17:07Z",
+  "updated_at": "2026-07-25T03:45:22Z",
   "plan_id": "PLAN-20260718-002",
   "topic_id": null,
-  "stage": "sprint_2b_gate_pass",
-  "goal": "Restore durable, recoverable, Control-owned native MAS truth boundaries",
+  "stage": "sprint_3_gate_pass",
+  "goal": "Close O-04 with one proposal-evidence-GateResult-Control commit chain without bypasses",
   "blockers": [],
-  "next_action": "Update S2B lifecycle state, then define the S3 typed propose-versus-commit local plan and execution contract without pulling in durable MAS or convergence scope",
-  "last_event_id": "EVT-20260719061707-0003",
+  "next_action": "Update S3 lifecycle state and wait for explicit owner authorization before defining or starting S4 durable MAS identity",
+  "last_event_id": "EVT-20260725034522-0004",
   "anchors": {
-    "branch": "codex/plan-20260718-002-s2b",
-    "head_sha": "2afb5c2",
-    "base_sha": "86526d0",
+    "branch": "codex/plan-20260718-002-s3",
+    "head_sha": "72db588",
+    "base_sha": "d712e4c",
     "files_fingerprint": "clean",
     "source": "git"
   }

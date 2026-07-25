@@ -1,25 +1,26 @@
 {
   "version": 1,
   "schema_version": "2026-03-07",
-  "generated_at": "2026-07-19T06:17:08Z",
+  "generated_at": "2026-07-25T03:45:43Z",
   "mode": "incremental",
   "profile": "resume",
-  "title": "HydraMind architecture correction resume context",
+  "title": "HydraMind PLAN-20260718-002 milestone summary",
   "plan_id": "PLAN-20260718-002",
   "topic_id": null,
-  "last_event_seq": 3,
-  "last_event_id": "EVT-20260719061707-0003",
-  "event_count": 3,
+  "last_event_seq": 4,
+  "last_event_id": "EVT-20260725034522-0004",
+  "event_count": 4,
   "source_event_ids": [
     "EVT-20260718040632-0001",
     "EVT-20260718155528-0002",
-    "EVT-20260719061707-0003"
+    "EVT-20260719061707-0003",
+    "EVT-20260725034522-0004"
   ],
   "state_excerpt": {
-    "stage": "sprint_2b_gate_pass",
-    "goal": "Restore durable, recoverable, Control-owned native MAS truth boundaries",
+    "stage": "sprint_3_gate_pass",
+    "goal": "Close O-04 with one proposal-evidence-GateResult-Control commit chain without bypasses",
     "blockers": [],
-    "next_action": "Update S2B lifecycle state, then define the S3 typed propose-versus-commit local plan and execution contract without pulling in durable MAS or convergence scope"
+    "next_action": "Update S3 lifecycle state and wait for explicit owner authorization before defining or starting S4 durable MAS identity"
   },
   "highlights": {
     "decisions": [],
@@ -28,13 +29,15 @@
     "milestones": [
       "[EVT-20260718040632-0001] Sprint 1 truth-surface freeze passed CHK-S1-A with independently accepted, commit-bound evidence (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S1-contract.md",
       "[EVT-20260718155528-0002] Sprint 2A canonical proposal boundary passed CHK-S2A-A on a commit-bound accepted head (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S2A-contract.md",
-      "[EVT-20260719061707-0003] Sprint 2B Control-owned effect-request identity passed CHK-S2B-A on a commit-bound accepted head (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S2B-contract.md"
+      "[EVT-20260719061707-0003] Sprint 2B Control-owned effect-request identity passed CHK-S2B-A on a commit-bound accepted head (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S2B-contract.md",
+      "[EVT-20260725034522-0004] Sprint 3 typed propose-vs-commit authority chain passed CHK-S3-A on a commit-bound accepted implementation head (milestone/success/high) | ref: dev-notes/plans/PLAN-20260718-002-S3-contract.md"
     ],
     "lessons": [],
     "next_actions": [
       "Await owner authorization before creating the Sprint 2 contract and isolated worktree",
       "Owner confirms S2A lifecycle acceptance, then define S2B tool-effect identity from the accepted branch head without reopening S2A scope",
-      "Update S2B lifecycle state, then define the S3 typed propose-versus-commit local plan and execution contract without pulling in durable MAS or convergence scope"
+      "Update S2B lifecycle state, then define the S3 typed propose-versus-commit local plan and execution contract without pulling in durable MAS or convergence scope",
+      "Update S3 lifecycle state and wait for explicit owner authorization before defining or starting S4 durable MAS identity"
     ]
   }
 }
