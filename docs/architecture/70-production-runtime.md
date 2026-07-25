@@ -22,7 +22,7 @@
 | Provider smoke | `hydramind doctor providers --env-file .env --roles planner,executor` | Verify configured LLM provider routes without logging secrets |
 | Tool smoke | `hydramind doctor tools --env-file .env --tool search.web,artifact.write_json,artifact.read_json,artifact.write_text,artifact.read_text,artifact.exists,artifact.list,time.now` | Verify registered tools and optional live tool APIs |
 | Goal run | `hydramind goal "<objective>" --quality-contract <path.json> [--enable-semantic-verifier] [--memory-store sqlite --memory-store-path var/memory.sqlite]` | Run a goal with a typed `GoalArtifactQualityContract` (length, required sections, refs, images, local-asset containment) and optional opt-in semantic rubric verification through the active `ExecutionHarness` path. The contract is persisted on the queued session and the worker `goal-once` path rebuilds the deterministic verifier composite from session metadata, with semantic verification reactivated by `--enable-semantic-verifier` on the worker. Explicit memory-store binding lets planner/executor memory-context retrieval and opt-in memory observers use a durable store across a queued worker process boundary. |
-| Production blog scenario | `bash examples/scenarios/mas-production-blog/run_scenario.sh` | Drive the `hydramind goal` main path against a published `quality_contract.json` + semantic rubric for the ~20k-char Chinese MAS production blog; pair with `examples/scenarios/mas-production-blog/evidence_collector.py` for a redaction-safe evidence package. See `docs/operations/env-and-live-smoke.md` §9. |
+| Production blog scenario (blocked) | `bash examples/scenarios/mas-production-blog/run_scenario.sh` | Exits with code 3 and `required_tools_unsupported`. The scenario requires typed proof for search/image effects and must not infer authorization from ledger rows, prompt wording, or trace text. |
 
 ## 2. SQLite Session Store
 
@@ -220,4 +220,9 @@ S7 is local-production closure, not a distributed control-plane release. Remaini
 - SQL schema migration strategy beyond JSON envelope storage.
 - Cross-harness OpenTelemetry traces.
 
-The S52d production-blog scenario (see `examples/scenarios/mas-production-blog/`) validates the quality-contract + semantic-verifier path end to end, but explicitly does NOT claim distributed-worker correctness, durable replay/recovery, OS or container sandboxing, or production broker visibility SLAs — those remain the items above.
+The former S52d production-blog scenario remains as a blocked specification. It
+does not currently validate the quality-contract + semantic-verifier path end to
+end because its required search/image effects lack a typed required-effect
+verification contract. `run_scenario.sh` stops before runtime admission; removing
+the requirement or reconstructing it from the ledger would be a bypass, not a
+valid acceptance result.

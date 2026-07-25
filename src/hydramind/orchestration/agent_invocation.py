@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from hydramind.control.models import AgentReport, RuntimeSession
+from hydramind.control.episode_contracts import (
+    AgentReport,
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+)
+from hydramind.control.models import RuntimeSession
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -25,6 +31,9 @@ from hydramind.orchestration.agent_tools import (
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
+)
+from hydramind.orchestration.collaboration_contracts import (
+    CollaborationInvocationResult,
 )
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
@@ -47,7 +56,8 @@ ReportBuilder = Callable[
 """(node_key, agent_id, invocation_result) -> AgentReport."""
 
 
-NodeInvocationHandler = Callable[..., Awaitable[InvocationResult]]
+NodeDispatchResult = InvocationResult | CollaborationInvocationResult
+NodeInvocationHandler = Callable[..., Awaitable[NodeDispatchResult]]
 """A node dispatch handler keyed on :class:`NodeExecutionMode`."""
 
 
@@ -76,6 +86,15 @@ async def default_report_builder(
 class _NoToolProvider:
     def tools_for(self, node_key: str) -> list[ToolSpec]:
         return []
+
+
+@dataclass(frozen=True)
+class AgentNodeInvocationResult:
+    """Typed report plus evidence collected without parsing report output."""
+
+    report: AgentReport
+    model_invocations: tuple[ModelInvocationEvidence, ...]
+    tool_evidence: tuple[ToolCallEvidence, ...]
 
 
 class AgentNodeInvoker:
@@ -121,7 +140,7 @@ class AgentNodeInvoker:
         execution_id: str,
         trace_id: str,
         lease_token: str | None = None,
-    ) -> AgentReport:
+    ) -> AgentNodeInvocationResult:
         system, user = await self._context_builder.compose_messages(
             session,
             node_key,
@@ -142,7 +161,7 @@ class AgentNodeInvoker:
             node_config=node_config,
         )
         handler = self.dispatch_table()[mode]
-        invocation = await handler(
+        dispatched = await handler(
             session_id=session.id,
             node_key=node_key,
             execution_id=execution_id,
@@ -153,13 +172,23 @@ class AgentNodeInvoker:
             role=agent_role,
             collaboration_request=collaboration_request,
         )
-        if tools:
+        if isinstance(dispatched, CollaborationInvocationResult):
+            invocation = dispatched.invocation
+            model_invocations = dispatched.model_invocations
+            tool_evidence = dispatched.tool_evidence
+        else:
+            invocation = dispatched
+            model_invocations = (
+                _model_invocation_evidence(invocation, round_no=0, trace_id=trace_id),
+            )
+            tool_evidence = ()
+        if tools and mode is not NodeExecutionMode.TEAM:
             tool_origin = (
                 _subagent_tool_origin(invocation, agent_role)
                 if mode is NodeExecutionMode.SUBAGENT
                 else None
             )
-            invocation = await self._tool_loop.drain_tool_calls(
+            drained = await self._tool_loop.drain_tool_calls(
                 session_id=session.id,
                 node_key=node_key,
                 execution_id=execution_id,
@@ -171,6 +200,9 @@ class AgentNodeInvoker:
                 agent_role=agent_role,
                 tool_origin=tool_origin,
             )
+            invocation = drained.invocation
+            model_invocations = drained.model_invocations
+            tool_evidence = drained.tool_evidence
         if invocation.tool_calls:
             raise RuntimeError(
                 f"unresolved tool calls: {_tool_call_names(invocation.tool_calls)}"
@@ -190,7 +222,11 @@ class AgentNodeInvoker:
                 node_config=node_config,
                 report=report,
             )
-        return report
+        return AgentNodeInvocationResult(
+            report=report,
+            model_invocations=model_invocations,
+            tool_evidence=tool_evidence,
+        )
 
     async def _dispatch_direct(
         self,
@@ -255,12 +291,29 @@ class AgentNodeInvoker:
         tools: list[ToolSpec] | None,
         role: str,
         collaboration_request: CollaborationExecutionRequest,
-    ) -> InvocationResult:
+    ) -> CollaborationInvocationResult:
         del session_id, node_key, execution_id, trace_id, messages, system, tools, role
         return await self._collaboration.invoke_team(collaboration_request)
 
 
+def _model_invocation_evidence(
+    invocation: InvocationResult,
+    *,
+    round_no: int,
+    trace_id: str,
+) -> ModelInvocationEvidence:
+    return ModelInvocationEvidence(
+        model_id=invocation.model_id,
+        round_no=round_no,
+        input_tokens=invocation.usage.input_tokens,
+        output_tokens=invocation.usage.output_tokens,
+        stop_reason=invocation.stop_reason.value,
+        trace_id=trace_id,
+    )
+
+
 __all__ = [
+    "AgentNodeInvocationResult",
     "AgentNodeInvoker",
     "NodeInvocationHandler",
     "ReportBuilder",

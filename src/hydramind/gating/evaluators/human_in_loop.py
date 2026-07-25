@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from hydramind.control.models import AgentReport, Gate, NodeState, RuntimeSession
-from hydramind.control.states import GateOutcome
+from hydramind.control import (
+    ExecutionEpisodeOutcome,
+    FeedbackRecord,
+    GateEvaluatorResult,
+    GateVerdict,
+    NodeState,
+    RuntimeSession,
+)
 from hydramind.gating.base import GateContract
 
 
@@ -16,21 +22,31 @@ class HumanInLoopEvaluator:
     """
 
     def __init__(self, contract: GateContract) -> None:
-        self.name = f"human_in_loop:{contract.name}"
+        self.name = f"human_in_loop:{contract.ref}"
         self.contract = contract
 
     async def evaluate(
         self,
         session: RuntimeSession,
         node: NodeState,
-        report: AgentReport,
-    ) -> Gate | None:
-        return Gate(
-            name=self.contract.name,
-            node_key=node.key,
-            outcome=GateOutcome.REQUIRES_DECISION,
-            detail={
-                "evaluator": self.name,
-                "prompt": self.contract.description or "review required",
-            },
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult:
+        del session
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            verdict=GateVerdict.REQUIRES_DECISION,
+            feedback=(
+                FeedbackRecord(
+                    source=self.name,
+                    message=self.contract.description or "review required",
+                    target_node_key=node.key,
+                    severity="warning",
+                    evidence_refs=outcome.trace_event_refs,
+                ),
+            ),
+            evidence_refs=outcome.trace_event_refs,
+            reason_code="human_decision_required",
         )

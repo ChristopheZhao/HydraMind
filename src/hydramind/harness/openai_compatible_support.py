@@ -98,6 +98,7 @@ def parse_completion(
     if not content and not tool_calls and message.get("reasoning_content"):
         content = reasoning
     return InvocationResult(
+        provider_id=provider,
         content=content,
         tool_calls=tool_calls,
         stop_reason=map_stop_reason(finish_reason, tool_calls),

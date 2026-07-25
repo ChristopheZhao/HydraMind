@@ -8,9 +8,11 @@ from typing import cast
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
     EffectRequestError,
     EffectRequestScope,
     EffectRequestStatus,
+    ExecutionLeaseMode,
     InMemorySessionStore,
     SessionService,
     SessionStore,
@@ -24,7 +26,13 @@ from hydramind.control import (
 def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="effect-request-test",
-        nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key="work",
+                role="writer",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
     )
 
 
@@ -32,8 +40,16 @@ def _two_node_blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="effect-request-lineage-test",
         nodes=(
-            WorkflowNodeSpec(key="work", role="writer"),
-            WorkflowNodeSpec(key="other", role="reviewer"),
+            WorkflowNodeSpec(
+                key="work",
+                role="writer",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="other",
+                role="reviewer",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
     )
 
@@ -46,13 +62,19 @@ def _scope() -> EffectRequestScope:
     )
 
 
-async def _running_execution(service: SessionService):
+async def _running_execution(
+    service: SessionService,
+    *,
+    lease_mode: ExecutionLeaseMode = ExecutionLeaseMode.NO_LEASE,
+):
     session = await service.create_session(_blueprint())
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")
     execution = await service.start_node_execution(
         session.id,
         "work",
+        harness_id="effect-request-test-harness",
+        lease_mode=lease_mode,
         trace_id="trace-1",
     )
     return session, execution
@@ -174,7 +196,12 @@ async def test_terminal_redelivery_requires_real_same_node_execution() -> None:
     session = await service.create_session(_two_node_blueprint())
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")
-    original_execution = await service.start_node_execution(session.id, "work")
+    original_execution = await service.start_node_execution(
+        session.id,
+        "work",
+        harness_id="effect-request-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
+    )
     leased = await service.grant_execution_lease(
         session.id,
         "work",
@@ -210,7 +237,12 @@ async def test_terminal_redelivery_requires_real_same_node_execution() -> None:
     )
 
     await service.start_node(session.id, "other")
-    other_execution = await service.start_node_execution(session.id, "other")
+    other_execution = await service.start_node_execution(
+        session.id,
+        "other",
+        harness_id="effect-request-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+    )
     before_rejections = await service.get_session(session.id)
     for invalid_execution_id, message in (
         (other_execution.id, "belongs to node"),
@@ -236,7 +268,12 @@ async def test_terminal_redelivery_requires_real_same_node_execution() -> None:
         as_of=leased.lease_expires_at + timedelta(seconds=1),
     )
     await service.start_node(session.id, "work")
-    replacement_execution = await service.start_node_execution(session.id, "work")
+    replacement_execution = await service.start_node_execution(
+        session.id,
+        "work",
+        harness_id="effect-request-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+    )
     redelivered = await service.prepare_effect_request(
         session.id,
         replacement_execution.id,
@@ -335,7 +372,10 @@ async def test_expired_execution_marks_dispatched_request_unknown_and_sqlite_rou
 ) -> None:
     path = tmp_path / "sessions.sqlite"
     service = SessionService(SqliteSessionStore(path))
-    session, execution = await _running_execution(service)
+    session, execution = await _running_execution(
+        service,
+        lease_mode=ExecutionLeaseMode.LEASED,
+    )
     leased = await service.grant_execution_lease(
         session.id,
         "work",

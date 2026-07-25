@@ -14,6 +14,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.verifier_contracts import gate_policy_for_task_contract
 from hydramind.control.workflow_contract import (
     RESERVED_NODE_CONFIG_FIELDS,
     validate_workflow_blueprint,
@@ -112,6 +113,7 @@ class PlanTaskSpec(BaseModel):
             description=self.description,
             requires=self.requires,
             goal_quality_target=self.goal_quality_target,
+            gate_policy=gate_policy_for_task_contract(self.contract),
             config=config,
         )
 
@@ -154,6 +156,17 @@ class PlanTaskSpec(BaseModel):
             raise ValueError(
                 f"goal workflow node {node.key!r} task_contract is invalid"
             )
+        contract = (
+            TaskContract.model_validate(raw_contract)
+            if raw_contract is not None
+            else TaskContract()
+        )
+        expected_gate_policy = gate_policy_for_task_contract(contract)
+        if node.gate_policy != expected_gate_policy:
+            raise ValueError(
+                f"goal workflow node {node.key!r} gate_policy does not match "
+                "its persisted TaskContract"
+            )
         return cls(
             key=node.key,
             role=node.role,
@@ -161,11 +174,7 @@ class PlanTaskSpec(BaseModel):
             agent=(AgentSpec.model_validate(raw_agent) if raw_agent is not None else None),
             team=(TeamSpec.model_validate(raw_team) if raw_team is not None else None),
             requires=node.requires,
-            contract=(
-                TaskContract.model_validate(raw_contract)
-                if raw_contract is not None
-                else TaskContract()
-            ),
+            contract=contract,
             tools=tuple(raw_tools),
             execution_mode=execution_mode,
             goal_quality_target=node.goal_quality_target,
@@ -313,8 +322,14 @@ def recover_goal_execution_plan(session: RuntimeSession) -> ExecutionPlan:
 def validate_goal_workflow_proposal(proposal: GoalWorkflowProposal) -> None:
     """Canonically admit the opaque goal/workflow unit received by Control."""
 
+    goal = GoalSpec.model_validate(proposal.goal)
+    if goal.required_tools:
+        raise ValueError(
+            "goal required_tools is unsupported until a typed required-effect "
+            "verification contract is available"
+        )
     ExecutionPlan.from_goal_workflow(
-        goal=GoalSpec.model_validate(proposal.goal),
+        goal=goal,
         blueprint=proposal.blueprint,
         plan_annotations=proposal.plan_annotations,
     )

@@ -33,6 +33,7 @@ import pytest
 
 import hydramind.control.session_service as session_service_module
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
     ControlPlane,
     EffectRequestStatus,
     InMemorySessionStore,
@@ -45,6 +46,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.gating import GateRegistry
 from hydramind.harness import InvocationResult
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.memory import (
@@ -83,8 +85,21 @@ pytestmark = pytest.mark.asyncio
 def _single_node_workflow() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="idempotency-demo",
-        nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key="work",
+                role="writer",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
     )
+
+
+def _no_gate_fn():
+    return GateRegistry(
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    ).to_gate_fn()
 
 
 def _write_tool_registry(tmp_path, counter: list[int]) -> ToolRegistry:
@@ -147,7 +162,7 @@ async def test_duplicate_session_delivery_does_not_rerun_completed_node(
         provider=MockProvider(
             scripted=[_write_turn(), ScriptedTurn(content='{"done": true}')]
         ),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_single_node_workflow(),
         tool_provider=tools,
         tool_runner=tools,
@@ -201,6 +216,7 @@ class _CrashAfterFirstToolProvider(MockProvider):
         self._calls += 1
         if self._calls == 1:
             return InvocationResult(
+                provider_id=self.name,
                 content="",
                 tool_calls=(
                     ToolCall(
@@ -215,6 +231,7 @@ class _CrashAfterFirstToolProvider(MockProvider):
             raise _SimulatedWorkerCrash("worker crash after tool side effect")
         if self._calls == 3:
             return InvocationResult(
+                provider_id=self.name,
                 content="",
                 tool_calls=(
                     ToolCall(
@@ -225,7 +242,11 @@ class _CrashAfterFirstToolProvider(MockProvider):
                 ),
                 stop_reason=StopReason.TOOL_USE,
             )
-        return InvocationResult(content='{"done": true}', stop_reason=StopReason.END_TURN)
+        return InvocationResult(
+            provider_id=self.name,
+            content='{"done": true}',
+            stop_reason=StopReason.END_TURN,
+        )
 
 
 async def test_new_tool_call_after_crash_is_a_new_effect_request(tmp_path) -> None:
@@ -239,7 +260,7 @@ async def test_new_tool_call_after_crash_is_a_new_effect_request(tmp_path) -> No
     counter = [0]
     tools = _write_tool_registry(tmp_path, counter)
     service = SessionService(InMemorySessionStore())
-    control = ControlPlane(service)
+    control = ControlPlane(service, gate_fn=_no_gate_fn())
     agent = OrchestratorAgent(
         provider=_CrashAfterFirstToolProvider(),
         control=control,
@@ -454,7 +475,7 @@ async def test_worker_duplicate_delivery_with_listobserver_records_once(
         provider=MockProvider(
             scripted=[_write_turn(), ScriptedTurn(content='{"done": true}')]
         ),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_single_node_workflow(),
         tool_provider=tools,
         tool_runner=tools,

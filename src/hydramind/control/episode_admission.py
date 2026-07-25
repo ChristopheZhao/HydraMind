@@ -1,0 +1,311 @@
+"""Fail-closed validation for execution-episode outcome admission."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+
+import hydramind.control.session_execution as execution_bookkeeping
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ProposedTransitionKind,
+    VerifierProofStatus,
+)
+from hydramind.control.models import NodeAttempt, RuntimeSession
+from hydramind.control.states import (
+    AttemptStatus,
+    EffectRequestStatus,
+    ExecutionLeaseMode,
+    NodeStatus,
+    ToolExecutionStatus,
+)
+
+
+class EpisodeAdmissionError(RuntimeError):
+    """Raised when an outcome cannot authorize use of its reported evidence."""
+
+
+class EpisodeAdmissionConflictError(EpisodeAdmissionError):
+    """Raised when one execution id is reused for a different outcome digest."""
+
+
+class EpisodeAdmissionStatus(StrEnum):
+    ADMITTED = "admitted"
+    DUPLICATE = "duplicate"
+
+
+@dataclass(frozen=True)
+class EpisodeAdmissionResult:
+    """Typed result carrying only a deep-isolated canonical snapshot."""
+
+    status: EpisodeAdmissionStatus
+    snapshot: ExecutionEpisodeOutcome
+    attempt_id: str
+    digest: str
+
+
+def validate_episode_outcome(
+    session: RuntimeSession,
+    outcome: ExecutionEpisodeOutcome,
+    *,
+    as_of: datetime,
+) -> EpisodeAdmissionResult:
+    """Validate one immutable occurrence without mutating ``session``."""
+
+    snapshot = ExecutionEpisodeOutcome.model_validate_json(outcome.canonical_json())
+    if snapshot.session_id != session.id:
+        raise EpisodeAdmissionError(
+            f"outcome session_id {snapshot.session_id!r} does not match {session.id!r}"
+        )
+    try:
+        attempt, node = execution_bookkeeping.find_attempt_by_id(
+            session, snapshot.execution_id
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise EpisodeAdmissionError(str(exc)) from exc
+
+    digest = snapshot.canonical_digest()
+    if attempt.admitted_outcome_digest is not None:
+        if attempt.admitted_outcome_digest != digest:
+            raise EpisodeAdmissionConflictError(
+                f"execution {snapshot.execution_id!r} already admitted a different outcome"
+            )
+        if attempt.admitted_outcome is None:
+            raise EpisodeAdmissionConflictError(
+                f"execution {snapshot.execution_id!r} has a digest without its outcome"
+            )
+        if attempt.admitted_outcome.canonical_digest() != digest:
+            raise EpisodeAdmissionConflictError(
+                f"execution {snapshot.execution_id!r} stored outcome digest is inconsistent"
+            )
+        durable_snapshot = ExecutionEpisodeOutcome.model_validate_json(
+            attempt.admitted_outcome.canonical_json()
+        )
+        return EpisodeAdmissionResult(
+            status=EpisodeAdmissionStatus.DUPLICATE,
+            snapshot=durable_snapshot,
+            attempt_id=attempt.id,
+            digest=digest,
+        )
+
+    _validate_occurrence_identity(session, node.key, attempt, snapshot)
+    _validate_proposal(snapshot)
+    _validate_lease(attempt, snapshot, as_of=as_of)
+    _validate_model_and_verifier_evidence(snapshot)
+    _validate_tool_evidence(session, attempt, snapshot)
+    return EpisodeAdmissionResult(
+        status=EpisodeAdmissionStatus.ADMITTED,
+        snapshot=snapshot,
+        attempt_id=attempt.id,
+        digest=digest,
+    )
+
+
+def _validate_occurrence_identity(
+    session: RuntimeSession,
+    located_node_key: str,
+    attempt: NodeAttempt,
+    outcome: ExecutionEpisodeOutcome,
+) -> None:
+    report = outcome.report
+    if located_node_key != outcome.node_key or attempt.node_key != outcome.node_key:
+        raise EpisodeAdmissionError(
+            f"execution {attempt.id!r} does not belong to node {outcome.node_key!r}"
+        )
+    node = session.nodes[outcome.node_key]
+    latest = node.latest_attempt()
+    if latest is None or latest.id != attempt.id:
+        raise EpisodeAdmissionError(
+            f"execution {attempt.id!r} is not the current attempt for {outcome.node_key!r}"
+        )
+    if node.status is not NodeStatus.RUNNING:
+        raise EpisodeAdmissionError(f"node {outcome.node_key!r} is not running")
+    if attempt.status is not AttemptStatus.RUNNING:
+        raise EpisodeAdmissionError(f"execution {attempt.id!r} is not running")
+    if attempt.harness_id != outcome.harness_id:
+        raise EpisodeAdmissionError(
+            f"outcome harness_id {outcome.harness_id!r} does not match "
+            f"execution harness {attempt.harness_id!r}"
+        )
+    if attempt.trace_id != outcome.trace_id:
+        raise EpisodeAdmissionError(
+            f"outcome trace_id {outcome.trace_id!r} does not match "
+            f"execution trace {attempt.trace_id!r}"
+        )
+    nested_identity = {
+        "node_key": (report.node_key, outcome.node_key),
+        "execution_id": (report.execution_id, outcome.execution_id),
+        "trace_id": (report.trace_id, outcome.trace_id),
+        "harness_id": (report.harness_id, outcome.harness_id),
+        "lease_token": (report.lease_token, outcome.lease_token),
+    }
+    mismatched = [
+        name for name, (nested, envelope) in nested_identity.items() if nested != envelope
+    ]
+    if mismatched:
+        raise EpisodeAdmissionError(
+            "report identity does not match outcome envelope: " + ", ".join(mismatched)
+        )
+
+
+def _validate_proposal(outcome: ExecutionEpisodeOutcome) -> None:
+    if len(outcome.proposed_transitions) != 1:
+        raise EpisodeAdmissionError(
+            "outcome must contain exactly one current-node transition proposal"
+        )
+    proposal = outcome.proposed_transitions[0]
+    if proposal.node_key != outcome.node_key:
+        raise EpisodeAdmissionError(
+            f"proposal targets {proposal.node_key!r}, not {outcome.node_key!r}"
+        )
+    if (
+        outcome.failure is not FailureCategory.NONE
+        and proposal.kind is ProposedTransitionKind.COMPLETE
+    ):
+        raise EpisodeAdmissionError("failed outcome cannot propose COMPLETE")
+    if outcome.failure is FailureCategory.NONE and outcome.report.error is not None:
+        raise EpisodeAdmissionError("successful outcome cannot contain report.error")
+    if outcome.failure is FailureCategory.VERIFICATION_FAILED and not any(
+        item.proof_status is VerifierProofStatus.FAILED
+        for item in outcome.verifier_evidence
+    ):
+        raise EpisodeAdmissionError(
+            "VERIFICATION_FAILED requires at least one failed verifier result"
+        )
+
+
+def _validate_lease(
+    attempt: NodeAttempt,
+    outcome: ExecutionEpisodeOutcome,
+    *,
+    as_of: datetime,
+) -> None:
+    if attempt.lease_mode is ExecutionLeaseMode.NO_LEASE:
+        if outcome.lease_token is not None:
+            raise EpisodeAdmissionError("NO_LEASE execution cannot submit a lease token")
+        if execution_bookkeeping.has_execution_lease_metadata(attempt):
+            raise EpisodeAdmissionError(
+                f"NO_LEASE execution {attempt.id!r} contains lease metadata"
+            )
+        return
+    if outcome.lease_token is None:
+        raise EpisodeAdmissionError(
+            f"LEASED execution {attempt.id!r} requires a lease token"
+        )
+    try:
+        execution_bookkeeping.assert_execution_lease(
+            attempt, outcome.lease_token, as_of=as_of
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise EpisodeAdmissionError(str(exc)) from exc
+
+
+def _validate_model_and_verifier_evidence(
+    outcome: ExecutionEpisodeOutcome,
+) -> None:
+    for item in outcome.model_invocations:
+        if item.trace_id != outcome.trace_id:
+            raise EpisodeAdmissionError(
+                f"model evidence trace_id {item.trace_id!r} does not match outcome"
+            )
+    if outcome.verifier_evidence != outcome.report.verifier_results:
+        raise EpisodeAdmissionError(
+            "outcome verifier evidence does not match report verifier results"
+        )
+
+
+def _validate_tool_evidence(
+    session: RuntimeSession,
+    attempt: NodeAttempt,
+    outcome: ExecutionEpisodeOutcome,
+) -> None:
+    evidence_request_ids: list[str] = []
+    for evidence in outcome.tool_evidence:
+        if evidence.effect_request_id is None:
+            raise EpisodeAdmissionError(
+                f"tool call {evidence.tool_call_id!r} has no effect_request_id"
+            )
+        evidence_request_ids.append(evidence.effect_request_id)
+        request = session.effect_requests.get(evidence.effect_request_id)
+        if request is None:
+            raise EpisodeAdmissionError(
+                f"effect request {evidence.effect_request_id!r} is missing"
+            )
+        request_identity_matches = (
+            request.session_id == session.id
+            and request.node_key == outcome.node_key
+            and request.execution_id == outcome.execution_id
+            and request.tool_call_id == evidence.tool_call_id
+            and request.tool_name == evidence.tool_name
+            and request.round_no == evidence.round_no
+        )
+        if not request_identity_matches:
+            raise EpisodeAdmissionError(
+                f"effect request {request.request_id!r} identity does not match evidence"
+            )
+        if request.trace_id is not None and request.trace_id != outcome.trace_id:
+            raise EpisodeAdmissionError(
+                f"effect request {request.request_id!r} trace does not match outcome"
+            )
+        required_request_status = (
+            EffectRequestStatus.FAILED
+            if evidence.is_error
+            else EffectRequestStatus.SUCCEEDED
+        )
+        if request.status is not required_request_status:
+            raise EpisodeAdmissionError(
+                f"effect request {request.request_id!r} is {request.status.value}, "
+                f"not {required_request_status.value}"
+            )
+        tools = [
+            item
+            for item in attempt.tool_executions
+            if item.effect_request_id == request.request_id
+        ]
+        if len(tools) != 1:
+            raise EpisodeAdmissionError(
+                f"effect request {request.request_id!r} must have one ToolExecution"
+            )
+        tool = tools[0]
+        required_tool_status = (
+            ToolExecutionStatus.FAILED
+            if evidence.is_error
+            else ToolExecutionStatus.SUCCEEDED
+        )
+        tool_identity_matches = (
+            tool.node_key == outcome.node_key
+            and tool.execution_id == outcome.execution_id
+            and tool.tool_call_id == evidence.tool_call_id
+            and tool.tool_name == evidence.tool_name
+            and tool.round_no == evidence.round_no
+            and tool.status is required_tool_status
+            and tool.is_error is evidence.is_error
+            and tool.metadata.get("intent_digest") == request.intent_digest
+        )
+        if not tool_identity_matches:
+            raise EpisodeAdmissionError(
+                f"ToolExecution for {request.request_id!r} does not match Control history"
+            )
+
+    if len(evidence_request_ids) != len(set(evidence_request_ids)):
+        raise EpisodeAdmissionError("one effect request cannot authorize multiple tool evidence")
+    authoritative_ids = {
+        item.request_id
+        for item in session.effect_requests.values()
+        if item.execution_id == outcome.execution_id
+    }
+    if set(evidence_request_ids) != authoritative_ids:
+        raise EpisodeAdmissionError(
+            "tool evidence does not exactly cover this execution's effect requests"
+        )
+
+
+__all__ = [
+    "EpisodeAdmissionConflictError",
+    "EpisodeAdmissionError",
+    "EpisodeAdmissionResult",
+    "EpisodeAdmissionStatus",
+    "validate_episode_outcome",
+]

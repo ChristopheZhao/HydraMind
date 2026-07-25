@@ -18,14 +18,20 @@ subagent through the control-owned tool-round seam and emits observability only.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Protocol
 
+from hydramind.control.episode_contracts import (
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+)
 from hydramind.harness.base import (
     InvocationResult,
     Message,
     MessageRole,
     ModelHint,
     ToolCall,
+    ToolResultBlock,
     ToolSpec,
 )
 from hydramind.observability import ObservationEventKind, compact_text
@@ -52,7 +58,22 @@ class MemberTurnStrategy(Protocol):
         tools: list[ToolSpec],
         agent_role: str,
         tool_origin: dict[str, Any],
-    ) -> tuple[InvocationResult, int]: ...
+    ) -> MemberTurnResult: ...
+
+
+@dataclass(frozen=True)
+class MemberToolRoundResult:
+    invocation: InvocationResult
+    model_invocation: ModelInvocationEvidence
+    tool_evidence: tuple[ToolCallEvidence, ...]
+
+
+@dataclass(frozen=True)
+class MemberTurnResult:
+    invocation: InvocationResult
+    drained_tool_calls: int
+    model_invocations: tuple[ModelInvocationEvidence, ...]
+    tool_evidence: tuple[ToolCallEvidence, ...]
 
 
 class MemberTurnTooling:
@@ -93,7 +114,7 @@ class MemberTurnTooling:
         agent_role: str,
         tool_origin: dict[str, Any],
         round_no: int,
-    ) -> InvocationResult:
+    ) -> MemberToolRoundResult:
         tool_context = self._tool_context_for(request.node_key, agent_role)
         tool_results = await self._execute_tool_round(
             session_id=request.session_id,
@@ -141,7 +162,19 @@ class MemberTurnTooling:
                 **_origin_detail(tool_origin),
             },
         )
-        return current
+        return MemberToolRoundResult(
+            invocation=current,
+            model_invocation=_model_evidence(
+                current,
+                round_no=round_no,
+                trace_id=request.trace_id,
+            ),
+            tool_evidence=_tool_evidence(
+                tool_calls,
+                tool_results,
+                round_no=round_no,
+            ),
+        )
 
 
 class DefaultMemberTurnStrategy:
@@ -166,14 +199,23 @@ class DefaultMemberTurnStrategy:
         tools: list[ToolSpec],
         agent_role: str,
         tool_origin: dict[str, Any],
-    ) -> tuple[InvocationResult, int]:
+    ) -> MemberTurnResult:
         current = first_result
         drained = 0
+        model_invocations = [
+            _model_evidence(current, round_no=0, trace_id=request.trace_id)
+        ]
+        tool_evidence: list[ToolCallEvidence] = []
         for round_no in range(1, self._tooling.max_tool_rounds + 1):
             if not current.tool_calls:
-                return current, drained
+                return MemberTurnResult(
+                    invocation=current,
+                    drained_tool_calls=drained,
+                    model_invocations=tuple(model_invocations),
+                    tool_evidence=tuple(tool_evidence),
+                )
             drained += len(current.tool_calls)
-            current = await self._tooling.run_tool_round(
+            tool_round = await self._tooling.run_tool_round(
                 subagent=subagent,
                 request=request,
                 tool_calls=current.tool_calls,
@@ -182,7 +224,15 @@ class DefaultMemberTurnStrategy:
                 tool_origin=tool_origin,
                 round_no=round_no,
             )
-        return current, drained
+            current = tool_round.invocation
+            model_invocations.append(tool_round.model_invocation)
+            tool_evidence.extend(tool_round.tool_evidence)
+        return MemberTurnResult(
+            invocation=current,
+            drained_tool_calls=drained,
+            model_invocations=tuple(model_invocations),
+            tool_evidence=tuple(tool_evidence),
+        )
 
 
 class ExplicitSubmitMemberTurnStrategy:
@@ -213,18 +263,32 @@ class ExplicitSubmitMemberTurnStrategy:
         tools: list[ToolSpec],
         agent_role: str,
         tool_origin: dict[str, Any],
-    ) -> tuple[InvocationResult, int]:
+    ) -> MemberTurnResult:
         current = first_result
         drained = 0
+        model_invocations = [
+            _model_evidence(current, round_no=0, trace_id=request.trace_id)
+        ]
+        tool_evidence: list[ToolCallEvidence] = []
         for round_no in range(1, self._tooling.max_tool_rounds + 1):
             submitted = _explicit_submit(current.content)
             if submitted is not None:
-                return _submit_result(current, submitted), drained
+                return MemberTurnResult(
+                    invocation=_submit_result(current, submitted),
+                    drained_tool_calls=drained,
+                    model_invocations=tuple(model_invocations),
+                    tool_evidence=tuple(tool_evidence),
+                )
             if not current.tool_calls:
-                return current, drained
+                return MemberTurnResult(
+                    invocation=current,
+                    drained_tool_calls=drained,
+                    model_invocations=tuple(model_invocations),
+                    tool_evidence=tuple(tool_evidence),
+                )
             action = (current.tool_calls[0],)
             drained += len(action)
-            current = await self._tooling.run_tool_round(
+            tool_round = await self._tooling.run_tool_round(
                 subagent=subagent,
                 request=request,
                 tool_calls=action,
@@ -233,13 +297,55 @@ class ExplicitSubmitMemberTurnStrategy:
                 tool_origin=tool_origin,
                 round_no=round_no,
             )
+            current = tool_round.invocation
+            model_invocations.append(tool_round.model_invocation)
+            tool_evidence.extend(tool_round.tool_evidence)
         submitted = _explicit_submit(current.content)
         if submitted is not None:
-            return _submit_result(current, submitted), drained
+            current = _submit_result(current, submitted)
         # Budget exhausted: yield the member's last content and clear pending tool
         # calls so the scheduler records a completed turn (the harness owns
         # termination, not the scheduler).
-        return current.model_copy(update={"tool_calls": ()}), drained
+        return MemberTurnResult(
+            invocation=current.model_copy(update={"tool_calls": ()}),
+            drained_tool_calls=drained,
+            model_invocations=tuple(model_invocations),
+            tool_evidence=tuple(tool_evidence),
+        )
+
+
+def _model_evidence(
+    invocation: InvocationResult,
+    *,
+    round_no: int,
+    trace_id: str,
+) -> ModelInvocationEvidence:
+    return ModelInvocationEvidence(
+        model_id=invocation.model_id,
+        round_no=round_no,
+        input_tokens=invocation.usage.input_tokens,
+        output_tokens=invocation.usage.output_tokens,
+        stop_reason=invocation.stop_reason.value,
+        trace_id=trace_id,
+    )
+
+
+def _tool_evidence(
+    tool_calls: tuple[ToolCall, ...],
+    tool_results: list[ToolResultBlock],
+    *,
+    round_no: int,
+) -> tuple[ToolCallEvidence, ...]:
+    return tuple(
+        ToolCallEvidence(
+            tool_call_id=call.id,
+            tool_name=call.name,
+            round_no=round_no,
+            is_error=tool_results[index].is_error,
+            effect_request_id=tool_results[index].effect_request_id,
+        )
+        for index, call in enumerate(tool_calls)
+    )
 
 
 def _submit_result(current: InvocationResult, submitted: str) -> InvocationResult:
@@ -270,6 +376,7 @@ def _origin_detail(origin: dict[str, Any] | None) -> dict[str, Any]:
 __all__ = [
     "DefaultMemberTurnStrategy",
     "ExplicitSubmitMemberTurnStrategy",
+    "MemberTurnResult",
     "MemberTurnStrategy",
     "MemberTurnTooling",
 ]

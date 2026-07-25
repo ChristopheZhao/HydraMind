@@ -5,9 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from hydramind.control.episode_contracts import (
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+)
 from hydramind.control.interaction_state import DurableInteraction
 from hydramind.control.models import InteractionLogRecord
 from hydramind.harness.base import (
+    InvocationResult,
     Message,
     ToolCall,
     ToolResultBlock,
@@ -165,8 +170,18 @@ class CollaborationExecutionRequest:
     node_config: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class CollaborationInvocationResult:
+    """Typed team result plus every invocation/effect occurrence it produced."""
+
+    invocation: InvocationResult
+    model_invocations: tuple[ModelInvocationEvidence, ...]
+    tool_evidence: tuple[ToolCallEvidence, ...]
+
+
 __all__ = [
     "CollaborationExecutionRequest",
+    "CollaborationInvocationResult",
     "DurableInteractionRecorder",
     "InteractionLogRecorderFn",
     "ToolContextFactoryFn",

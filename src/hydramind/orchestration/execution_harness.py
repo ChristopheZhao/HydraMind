@@ -39,12 +39,19 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hydramind.control.models import (
+from hydramind.control.episode_contracts import (
     AgentReport,
-    RuntimeSession,
-    VerifierResult,
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ModelInvocationEvidence,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    RecoverySignal,
+    RecoverySignalKind,
+    ToolCallEvidence,
+    VerifierProofStatus,
 )
-from hydramind.control.states import ApplyIntentKind
+from hydramind.control.models import RuntimeSession
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -54,18 +61,6 @@ from hydramind.harness.provider import ModelProvider
 
 if TYPE_CHECKING:
     from hydramind.orchestration.agent_invocation import AgentNodeInvoker
-
-
-class FailureCategory(StrEnum):
-    """Typed, best-effort failure classification for an execution episode."""
-
-    NONE = "none"
-    MODEL_ERROR = "model_error"
-    TOOL_ERROR = "tool_error"
-    UNRESOLVED_TOOL_CALLS = "unresolved_tool_calls"
-    VERIFICATION_FAILED = "verification_failed"
-    TIMEOUT = "timeout"
-    UNKNOWN = "unknown"
 
 
 class CompactionResult(BaseModel):
@@ -420,111 +415,6 @@ class ExecutionEpisodeRequest(BaseModel):
     resume: ResumeContext | None = None
 
 
-# --- typed episode outputs (broad harness outputs, §0.4) ----------------------
-
-
-class ModelInvocationEvidence(BaseModel):
-    """Typed evidence for one model invocation made during the episode.
-
-    Emission-only evidence the harness PROPOSES; the durable record is written by
-    control. Defaults to empty so the default harness can populate what it has.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    model_id: str | None = None
-    round_no: int = Field(default=0, ge=0)
-    input_tokens: int = Field(default=0, ge=0)
-    output_tokens: int = Field(default=0, ge=0)
-    stop_reason: str | None = None
-
-
-class ToolCallEvidence(BaseModel):
-    """Typed evidence for one tool call observed during the episode."""
-
-    model_config = ConfigDict(frozen=True)
-
-    tool_call_id: str
-    tool_name: str
-    round_no: int = Field(default=0, ge=0)
-    is_error: bool = False
-
-
-class ProposedTransitionKind(StrEnum):
-    """Typed control-transition the harness PROPOSES (control authorizes)."""
-
-    COMPLETE = "complete"
-    FAIL = "fail"
-    REQUEUE = "requeue"
-
-    def to_apply_intent_kind(self) -> ApplyIntentKind:
-        """Map to the control-plane ``ApplyIntentKind`` (authorization stays control)."""
-
-        return {
-            ProposedTransitionKind.COMPLETE: ApplyIntentKind.COMPLETE,
-            ProposedTransitionKind.FAIL: ApplyIntentKind.FAIL,
-            ProposedTransitionKind.REQUEUE: ApplyIntentKind.REQUEUE,
-        }[self]
-
-
-class ProposedStateTransition(BaseModel):
-    """A typed transition the harness PROPOSES for ``node_key``.
-
-    Advisory only: control decides whether to apply it (no authorization here).
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    node_key: str
-    kind: ProposedTransitionKind
-    reason: str = ""
-
-
-class RecoverySignalKind(StrEnum):
-    """Typed in-episode recovery signal the harness emits."""
-
-    RETRYABLE = "retryable"
-    NON_RETRYABLE = "non_retryable"
-    NEEDS_REPLAN = "needs_replan"
-
-
-class RecoverySignal(BaseModel):
-    """Typed recovery/repair signal proposed by the harness's recovery strategy."""
-
-    model_config = ConfigDict(frozen=True)
-
-    kind: RecoverySignalKind
-    failure: FailureCategory = FailureCategory.NONE
-    detail: str = ""
-
-
-class ExecutionEpisodeOutcome(BaseModel):
-    """Typed output of one execution episode (broad harness outputs, §0.4).
-
-    ``report`` carries the load-bearing final result + persisted evidence;
-    ``failure`` is the typed failure classification. The additive fields surface
-    the rest of the broad output contract as TYPED data: ``model_invocations`` /
-    ``tool_evidence`` / ``verifier_evidence`` (in-loop verifier results) /
-    ``trace_event_refs`` are EMITTED evidence; ``proposed_transitions`` /
-    ``recovery_signals`` are ADVISORY proposals (control authorizes + writes).
-    All additive fields default to empty and are populated from already-available
-    report data, so behavior is unchanged. No untyped ``dict``/``Any`` is used for
-    load-bearing data.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    report: AgentReport
-    failure: FailureCategory = FailureCategory.NONE
-    final_result: str | None = None
-    model_invocations: tuple[ModelInvocationEvidence, ...] = ()
-    tool_evidence: tuple[ToolCallEvidence, ...] = ()
-    verifier_evidence: tuple[VerifierResult, ...] = ()
-    trace_event_refs: tuple[str, ...] = ()
-    proposed_transitions: tuple[ProposedStateTransition, ...] = ()
-    recovery_signals: tuple[RecoverySignal, ...] = ()
-
-
 @runtime_checkable
 class ExecutionHarness(Protocol):
     """Replaceable BROAD single-agent execution shell around one episode.
@@ -574,7 +464,7 @@ class HydraMindExecutionHarness:
             if request.resume is not None and request.resume.lease_token is not None
             else request.lease_token
         )
-        report = await self._node_invoker.invoke(
+        invocation_outcome = await self._node_invoker.invoke(
             session=request.session,
             node_key=request.node_key,
             agent_role=request.agent_role,
@@ -583,13 +473,23 @@ class HydraMindExecutionHarness:
             trace_id=request.trace_id,
             lease_token=lease_token,
         )
+        report = invocation_outcome.report
         report = _with_harness_identity(report, self.name)
         failure = _classify_report_failure(report)
         return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=lease_token,
             report=report,
             failure=failure,
             final_result=_final_result(report),
+            model_invocations=invocation_outcome.model_invocations,
+            tool_evidence=invocation_outcome.tool_evidence,
             verifier_evidence=tuple(report.verifier_results),
+            trace_event_refs=(f"{request.trace_id}:episode:{self.name}",),
             proposed_transitions=_proposed_transitions(report, failure),
             recovery_signals=_recovery_signals(failure),
         )
@@ -605,14 +505,18 @@ def _classify_report_failure(report: AgentReport) -> FailureCategory:
     """Derive a best-effort typed failure category from a completed report.
 
     Only failures representable on the typed ``AgentReport`` are classified.
-    A verifier result with ``passed is False`` maps to ``VERIFICATION_FAILED``;
+    A verifier result with canonical ``FAILED`` proof maps to
+    ``VERIFICATION_FAILED``;
     otherwise the episode is treated as ``NONE`` (success). We intentionally do
     not invent new untyped state: model/tool/timeout errors surface as raised
     exceptions (propagated unchanged), not as a returned report, so they are not
     derivable here.
     """
 
-    if any(not result.passed for result in report.verifier_results):
+    if any(
+        result.proof_status is VerifierProofStatus.FAILED
+        for result in report.verifier_results
+    ):
         return FailureCategory.VERIFICATION_FAILED
     return FailureCategory.NONE
 

@@ -1,205 +1,150 @@
-"""Agent-report decision helpers for ``ControlPlane``."""
+"""Side-effect-free gate evaluation for one validated episode outcome."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Protocol
 
-from hydramind.control.control_apply import ApplyIntentExecutor, coerce_apply_intent
-from hydramind.control.control_decisions import RuntimeDecision
-from hydramind.control.models import (
-    AgentReport,
-    ApplyIntent,
-    Gate,
-    NodeAttempt,
-    NodeState,
-    RuntimeSession,
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    SessionTransitionProposal,
 )
-from hydramind.control.session_service import ExecutionLeaseError, SessionService
-from hydramind.control.states import AttemptStatus, GateOutcome, NodeStatus, SessionStatus
+from hydramind.control.gate_contracts import (
+    BUILTIN_SESSION_TRANSITION_POLICY,
+    SESSION_TRANSITION_CONTRACT,
+    EpisodeGateSubject,
+    GateDisposition,
+    GateEvaluatorResult,
+    GateResult,
+    GateVerdict,
+    SafetyHalt,
+    SafetyHaltKind,
+    SessionGateSubject,
+    canonical_contract_digest,
+    gate_profile_digest,
+)
+from hydramind.control.models import NodeState, RuntimeSession
 
 GateFn = Callable[
-    [RuntimeSession, NodeState, AgentReport],
-    Awaitable[Gate | None],
+    [RuntimeSession, NodeState, ExecutionEpisodeOutcome],
+    Awaitable[GateResult],
 ]
-"""Gate evaluator signature. Return ``None`` for "no gate applies"."""
+"""Every validated episode proposal produces one immutable GateResult."""
 
 
-class ApplyDeriver(Protocol):
-    """Converts an AgentReport into the ``ApplyIntent`` the node should execute.
+async def evaluate_gate_result(
+    gate_fn: GateFn | None,
+    session: RuntimeSession,
+    node: NodeState,
+    outcome: ExecutionEpisodeOutcome,
+) -> GateResult:
+    """Evaluate the configured gate without applying or persisting a transition."""
 
-    Default implementation just promotes the report's ``output`` to the
-    node's ``COMPLETED`` state. Users override to add domain logic.
-    """
-
-    async def __call__(
-        self, session: RuntimeSession, node: NodeState, report: AgentReport
-    ) -> ApplyIntent: ...
+    if gate_fn is None:
+        return _missing_gate_callable_result(session, node, outcome)
+    return await gate_fn(session, node, outcome)
 
 
-async def default_apply_deriver(
-    session: RuntimeSession, node: NodeState, report: AgentReport
-) -> ApplyIntent:
-    """Record the agent-reported NODE outcome.
+def evaluate_session_transition_gate(
+    proposal: SessionTransitionProposal,
+) -> GateResult:
+    """Authorize a prevalidated DAG-exhausted proposal with an explicit gate."""
 
-    The node ran and reported success, so its output is persisted and the node
-    is marked complete (node-level COMPLETE-on-success is mechanism). This is a
-    RECORD of what the agent reported; control never invents SESSION completion
-    (ADR-0008).
-    """
-
-    return ApplyIntent.complete(
-        node.key,
-        output=report.persisted_output(),
-        authorization={"source": "default_apply_deriver"},
+    contract_ref, contract_version = SESSION_TRANSITION_CONTRACT
+    evaluator_result = GateEvaluatorResult(
+        evaluator_ref="session_transition_integrity",
+        contract_ref=contract_ref,
+        contract_version=contract_version,
+        contract_digest=canonical_contract_digest(
+            {"ref": contract_ref, "version": contract_version}
+        ),
+        verdict=GateVerdict.PASS,
+        evidence_refs=tuple(
+            item.transition_authorization_digest
+            for item in proposal.committed_nodes
+        ),
+        reason_code="session_transition_evidence_complete",
+    )
+    proposal_digest = proposal.canonical_digest()
+    return GateResult(
+        subject=SessionGateSubject(
+            session_id=proposal.session_id,
+            proposal=proposal,
+        ),
+        proposal_digest=proposal_digest,
+        gate_policy=BUILTIN_SESSION_TRANSITION_POLICY,
+        gate_profile_ref=BUILTIN_SESSION_TRANSITION_POLICY.profile_ref,
+        gate_profile_version=BUILTIN_SESSION_TRANSITION_POLICY.profile_version,
+        gate_profile_digest=BUILTIN_SESSION_TRANSITION_POLICY.profile_digest,
+        evaluator_results=(evaluator_result,),
+        verdict=GateVerdict.PASS,
+        disposition=GateDisposition.AUTHORIZE_PROPOSAL,
+        authorized_proposal_digest=proposal_digest,
     )
 
 
-class ReportDecisionExecutor:
-    """Consumes agent reports and records their authorized control transition."""
-
-    def __init__(
-        self,
-        service: SessionService,
-        apply_executor: ApplyIntentExecutor,
-        *,
-        gate_fn: GateFn | None = None,
-        apply_deriver: ApplyDeriver | None = None,
-    ) -> None:
-        self._service = service
-        self._apply_executor = apply_executor
-        self._gate_fn = gate_fn
-        self._apply_deriver = apply_deriver or default_apply_deriver
-
-    async def open_runtime_decision(
-        self,
-        session_id: str,
-        report: AgentReport,
-    ) -> RuntimeDecision:
-        session = await self._service.get_session(session_id)
-        if session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}:
-            if session.status is SessionStatus.QUEUED:
-                await self._service.mark_session_running(session_id)
-                session = await self._service.get_session(session_id)
-            else:
-                raise RuntimeError(
-                    f"session {session_id} status {session.status} cannot accept reports"
-                )
-
-        node = session.nodes.get(report.node_key)
-        if node is None:
-            raise RuntimeError(f"unknown node {report.node_key} in session {session_id}")
-
-        # A report implies the node is being executed; auto-advance QUEUED -> RUNNING.
-        if node.status is NodeStatus.QUEUED:
-            await self._service.start_node(session_id, report.node_key)
-            session = await self._service.get_session(session_id)
-            node = session.nodes[report.node_key]
-
-        await self._assert_report_execution_lease(session_id, node, report)
-
-        if report.error:
-            return await self._apply_executor.apply_node_intent(
-                session_id,
-                ApplyIntent.fail(
-                    report.node_key,
-                    error=report.error,
-                    authorization={"source": "agent_report_error"},
-                ),
-                report=report,
-            )
-
-        latest = node.latest_attempt()
-        if latest is None or latest.status is not AttemptStatus.RUNNING:
-            await self._service.start_attempt(
-                session_id,
-                report.node_key,
-                trace_id=report.trace_id,
-            )
-        await self._service.consume_agent_report(session_id, report)
-
-        # Re-read so we see the consumed report.
-        session = await self._service.get_session(session_id)
-        node = session.nodes[report.node_key]
-
-        gate = await self._gate_fn(session, node, report) if self._gate_fn else None
-        if gate is not None and gate.outcome is GateOutcome.REQUIRES_DECISION:
-            return await self._apply_executor.apply_node_intent(
-                session_id,
-                ApplyIntent.pause(
-                    report.node_key,
-                    gate=gate,
-                    authorization={
-                        "source": "gate_result",
-                        "gate_name": gate.name,
-                        "gate_outcome": gate.outcome.value,
-                    },
-                ),
-                report=report,
-            )
-
-        if gate is not None and gate.outcome is GateOutcome.BLOCK:
-            error = f"gate {gate.name} BLOCK"
-            return await self._apply_executor.apply_node_intent(
-                session_id,
-                ApplyIntent.fail(
-                    report.node_key,
-                    error=error,
-                    gate=gate,
-                    authorization={
-                        "source": "gate_result",
-                        "gate_name": gate.name,
-                        "gate_outcome": gate.outcome.value,
-                    },
-                ),
-                report=report,
-            )
-
-        raw_intent = await self._apply_deriver(session, node, report)
-        intent = coerce_apply_intent(
-            raw_intent,
-            default_node_key=report.node_key,
-            gate=gate,
-            authorization={
-                "source": "gate_result" if gate is not None else "control_apply_deriver",
-                "gate_name": gate.name if gate is not None else None,
-                "gate_outcome": gate.outcome.value if gate is not None else None,
-            },
-        )
-        return await self._apply_executor.apply_node_intent(session_id, intent, report=report)
-
-    async def _assert_report_execution_lease(
-        self,
-        session_id: str,
-        node: NodeState,
-        report: AgentReport,
-    ) -> None:
-        latest = node.latest_attempt()
-        if latest is None or not _has_execution_lease_metadata(latest):
-            return
-        if report.execution_id != latest.id:
-            raise ExecutionLeaseError(
-                f"agent report execution_id {report.execution_id!r} does not match "
-                f"leased execution {latest.id!r}"
-            )
-        if report.lease_token is None:
-            raise ExecutionLeaseError(
-                f"agent report for execution {latest.id!r} requires a lease token"
-            )
-        await self._service.assert_execution_lease(
-            session_id,
-            latest.id,
-            report.lease_token,
-        )
+_MISSING_GATE_CONTRACT_REF = "hydramind.gate.missing_callable"
+_MISSING_GATE_CONTRACT_VERSION = "1"
+_MISSING_GATE_PROFILE_REF = "hydramind.gate-profile.missing_callable"
+_MISSING_GATE_PROFILE_VERSION = "1"
 
 
-def _has_execution_lease_metadata(attempt: NodeAttempt) -> bool:
-    return bool(attempt.lease_token or attempt.lease_owner or attempt.lease_expires_at is not None)
+def _missing_gate_callable_result(
+    session: RuntimeSession,
+    node: NodeState,
+    outcome: ExecutionEpisodeOutcome,
+) -> GateResult:
+    contract_digest = canonical_contract_digest(
+        {
+            "ref": _MISSING_GATE_CONTRACT_REF,
+            "version": _MISSING_GATE_CONTRACT_VERSION,
+        }
+    )
+    profile_digest = gate_profile_digest(
+        profile_ref=_MISSING_GATE_PROFILE_REF,
+        profile_version=_MISSING_GATE_PROFILE_VERSION,
+        contract_refs=((_MISSING_GATE_CONTRACT_REF, _MISSING_GATE_CONTRACT_VERSION),),
+    )
+    evaluator_result = GateEvaluatorResult(
+        evaluator_ref="missing_gate_callable",
+        contract_ref=_MISSING_GATE_CONTRACT_REF,
+        contract_version=_MISSING_GATE_CONTRACT_VERSION,
+        contract_digest=contract_digest,
+        verdict=GateVerdict.NOT_PROVEN,
+        reason_code="gate_callable_missing",
+    )
+    proposal = outcome.proposed_transitions[0]
+    proposal_digest = proposal.canonical_digest()
+    outcome_digest = outcome.canonical_digest()
+    return GateResult(
+        subject=EpisodeGateSubject(
+            session_id=session.id,
+            node_key=node.key,
+            execution_id=outcome.execution_id,
+            trace_id=outcome.trace_id,
+            outcome_digest=outcome_digest,
+            proposal=proposal,
+        ),
+        proposal_digest=proposal_digest,
+        gate_policy=session.workflow_blueprint.node_spec(node.key).gate_policy,
+        gate_profile_ref=_MISSING_GATE_PROFILE_REF,
+        gate_profile_version=_MISSING_GATE_PROFILE_VERSION,
+        gate_profile_digest=profile_digest,
+        evaluator_results=(evaluator_result,),
+        verdict=GateVerdict.NOT_PROVEN,
+        disposition=GateDisposition.SAFETY_HALT,
+        safety_halt=SafetyHalt(
+            kind=SafetyHaltKind.NOT_PROVEN,
+            session_id=session.id,
+            node_key=node.key,
+            execution_id=outcome.execution_id,
+            outcome_digest=outcome_digest,
+            original_proposal_digest=proposal_digest,
+        ),
+    )
 
 
 __all__ = [
-    "ApplyDeriver",
     "GateFn",
-    "ReportDecisionExecutor",
-    "default_apply_deriver",
+    "evaluate_gate_result",
+    "evaluate_session_transition_gate",
 ]

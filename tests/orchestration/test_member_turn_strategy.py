@@ -36,12 +36,19 @@ WRITE = ToolSpec(name="artifact.write_text", description="write a file")
 
 def _tool_turn(*calls: ToolCall) -> InvocationResult:
     return InvocationResult(
-        content="acting", tool_calls=tuple(calls), stop_reason=StopReason.TOOL_USE
+        provider_id="member-turn-test",
+        content="acting",
+        tool_calls=tuple(calls),
+        stop_reason=StopReason.TOOL_USE,
     )
 
 
 def _plain(content: str) -> InvocationResult:
-    return InvocationResult(content=content, stop_reason=StopReason.END_TURN)
+    return InvocationResult(
+        provider_id="member-turn-test",
+        content=content,
+        stop_reason=StopReason.END_TURN,
+    )
 
 
 def _call(name: str) -> ToolCall:
@@ -110,7 +117,7 @@ async def test_default_strategy_batches_all_tool_calls_in_one_round() -> None:
     subagent = _FakeSubagent([_plain("done")])
     first = _tool_turn(_call("a"), _call("b"))
 
-    result, drained = await strategy.drive_member(
+    turn = await strategy.drive_member(
         subagent=subagent,
         request=_request(),
         first_result=first,
@@ -119,9 +126,11 @@ async def test_default_strategy_batches_all_tool_calls_in_one_round() -> None:
         tool_origin={},
     )
 
-    assert result.content == "done"
-    assert not result.tool_calls
-    assert drained == 2
+    assert turn.invocation.content == "done"
+    assert not turn.invocation.tool_calls
+    assert turn.drained_tool_calls == 2
+    assert len(turn.model_invocations) == 2
+    assert len(turn.tool_evidence) == 2
     # Both tool calls executed in a SINGLE round (batch drain).
     assert batches == [2]
     assert strategy.name == "default-drain"
@@ -135,7 +144,7 @@ async def test_react_strategy_executes_one_action_per_turn() -> None:
     subagent = _FakeSubagent([_tool_turn(_call("b")), _plain("done")])
     first = _tool_turn(_call("a"), _call("b"))
 
-    result, drained = await strategy.drive_member(
+    turn = await strategy.drive_member(
         subagent=subagent,
         request=_request(),
         first_result=first,
@@ -144,9 +153,11 @@ async def test_react_strategy_executes_one_action_per_turn() -> None:
         tool_origin={},
     )
 
-    assert result.content == "done"
-    assert not result.tool_calls
-    assert drained == 2
+    assert turn.invocation.content == "done"
+    assert not turn.invocation.tool_calls
+    assert turn.drained_tool_calls == 2
+    assert len(turn.model_invocations) == 3
+    assert len(turn.tool_evidence) == 2
     # ONE action per turn (act/observe), not a batch — two single-action rounds.
     assert batches == [1, 1]
     assert strategy.name == "explicit-submit"
@@ -159,7 +170,7 @@ async def test_react_strategy_terminates_on_explicit_submit() -> None:
     subagent = _FakeSubagent([])
     first = _plain('{"done": true, "submit": "final answer"}')
 
-    result, drained = await strategy.drive_member(
+    turn = await strategy.drive_member(
         subagent=subagent,
         request=_request(),
         first_result=first,
@@ -168,9 +179,11 @@ async def test_react_strategy_terminates_on_explicit_submit() -> None:
         tool_origin={},
     )
 
-    assert result.content == "final answer"
-    assert not result.tool_calls
-    assert drained == 0
+    assert turn.invocation.content == "final answer"
+    assert not turn.invocation.tool_calls
+    assert turn.drained_tool_calls == 0
+    assert len(turn.model_invocations) == 1
+    assert turn.tool_evidence == ()
     assert batches == []
 
 
@@ -184,7 +197,7 @@ async def test_react_strategy_times_out_when_member_never_submits() -> None:
     subagent = _FakeSubagent([_tool_turn(_call("x")) for _ in range(5)])
     first = _tool_turn(_call("x"))
 
-    result, drained = await strategy.drive_member(
+    turn = await strategy.drive_member(
         subagent=subagent,
         request=_request(),
         first_result=first,
@@ -195,6 +208,8 @@ async def test_react_strategy_times_out_when_member_never_submits() -> None:
 
     # Budget exhausted after max_tool_rounds single actions; pending calls cleared
     # so the scheduler still records a completed turn (harness owns termination).
-    assert drained == 3
+    assert turn.drained_tool_calls == 3
     assert batches == [1, 1, 1]
-    assert not result.tool_calls
+    assert not turn.invocation.tool_calls
+    assert len(turn.model_invocations) == 4
+    assert len(turn.tool_evidence) == 3

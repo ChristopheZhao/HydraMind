@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from hydramind.control import BUILTIN_NO_GATE_POLICY
 from hydramind.control.states import SessionStatus
 from hydramind.harness import StopReason, ToolCall
 from hydramind.runtime import (
@@ -11,6 +12,18 @@ from hydramind.runtime import (
 )
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import ToolError
+
+
+def _no_gate_policy_yaml() -> str:
+    policy = BUILTIN_NO_GATE_POLICY
+    return "\n".join(
+        (
+            f"      mode: {policy.mode.value}",
+            f"      profile_ref: {policy.profile_ref}",
+            f'      profile_version: "{policy.profile_version}"',
+            f"      profile_digest: {policy.profile_digest}",
+        )
+    )
 
 
 def test_load_workflow_blueprint_normalizes_node_tools(tmp_path) -> None:
@@ -137,11 +150,13 @@ async def test_workflow_runtime_exposes_no_tools_without_node_declaration(
 ) -> None:
     workflow = tmp_path / "workflow.yaml"
     workflow.write_text(
-        """
+        f"""
 name: no_tools
 nodes:
   - key: work
     role: writer
+    gate_policy:
+{_no_gate_policy_yaml()}
 """,
         encoding="utf-8",
     )
@@ -157,15 +172,19 @@ nodes:
 async def test_workflow_runtime_exposes_only_declared_node_tools(tmp_path) -> None:
     workflow = tmp_path / "workflow.yaml"
     workflow.write_text(
-        """
+        f"""
 name: scoped_tools
 nodes:
   - key: write
     role: writer
+    gate_policy:
+{_no_gate_policy_yaml()}
     tools: [artifact.write_text]
   - key: review
     role: reviewer
     requires: [write]
+    gate_policy:
+{_no_gate_policy_yaml()}
 """,
         encoding="utf-8",
     )
@@ -203,11 +222,13 @@ nodes:
 def test_workflow_runtime_rejects_unknown_declared_tool(tmp_path) -> None:
     workflow = tmp_path / "workflow.yaml"
     workflow.write_text(
-        """
+        f"""
 name: missing_tools
 nodes:
   - key: work
     role: writer
+    gate_policy:
+{_no_gate_policy_yaml()}
     tools: [missing.tool]
 """,
         encoding="utf-8",
@@ -221,11 +242,13 @@ nodes:
 async def test_workflow_undeclared_tool_call_does_not_execute(tmp_path) -> None:
     workflow = tmp_path / "workflow.yaml"
     workflow.write_text(
-        """
+        f"""
 name: blocked_tool
 nodes:
   - key: work
     role: writer
+    gate_policy:
+{_no_gate_policy_yaml()}
 """,
         encoding="utf-8",
     )
@@ -252,9 +275,7 @@ nodes:
     session = await run_workflow_file(workflow, provider=backend, env_file=None)
 
     assert session.status is SessionStatus.FAILED
-    assert "unresolved tool calls: artifact.write_text" in (
-        session.error_message or ""
-    )
+    assert session.error_message == "unresolved tool calls: artifact.write_text"
     assert backend.invocations[0]["tools"] == []
     assert len(backend.invocations) == 1
     attempt = session.nodes["work"].latest_attempt()

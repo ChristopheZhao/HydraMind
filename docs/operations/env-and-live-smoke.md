@@ -133,11 +133,13 @@ return `reason: no_tool_call` and fail the smoke.
 
 ## 6. Goal Scenario Smoke
 
-Normal `hydramind goal` runs also accept `--required-tool`; use it when a real
-goal must prove tool use from the runtime ledger instead of relying on prompt
-wording alone. Required tools must also be listed in `--tool`, and immediate
-goal output includes `required_tool_evidence` after execution. The doctor
-command below remains the focused smoke wrapper for provider/tool validation.
+`--required-tool` is temporarily rejected with
+`reason: required_tools_unsupported`. A successful ToolExecution ledger entry
+is an execution fact, not proof that a task's required effect or quality
+contract was satisfied. The goal and goal-scenario commands remain fail-closed
+until a typed required-effect verification contract is available. Use
+`doctor tool-loop` only to validate provider/tool plumbing; it does not assert
+task-level quality.
 Normal goal runs also accept `--expected-artifact` and `--artifact-root` when
 the delivery contract is "this path must exist under the run artifact root".
 That path is enforced by the existing task-contract verifier; it does not judge
@@ -149,39 +151,27 @@ argument shapes with repeated `--allow-process-argv-prefix '<argv0> <arg>...'`
 entries. The worker path uses the same controls on `hydramind worker goal-once`;
 this is command and argv-prefix allowlisting, not OS sandboxing.
 
-Run a goal-driven scenario that validates required tools from the
-control-owned `ToolExecution` ledger and uses the JSONL trace only as detailed
-trajectory evidence:
+`doctor goal-scenario` is retained as an explicit diagnostic boundary but is
+temporarily non-runnable. Invoking it with any selected tools returns:
 
 ```bash
 .venv/bin/hydramind doctor goal-scenario \
   --env-file /mnt/d/code/agent/framework/hydramind/.env \
-  --backend env \
-  --planner auto \
-  --live-tools \
   --tool search.web,image.generate \
-  --required-tool search.web,image.generate \
-  --trace-path /tmp/hydramind-goal-scenario-trace.jsonl \
-  --timeout-seconds 120
+  --required-tool search.web,image.generate
 ```
 
-Expected pass condition:
+Expected result:
 
-- `ok` is `true`
-- `reason` is `passed`
-- `session_status` is `completed`
-- each `required_tools[*].succeeded` is `true`
-- `tool_executions` contains `search.web` and `image.generate` records from
-  `RuntimeSession`
-- `trace_path` points to a JSONL trace artifact with model/tool events
+- exit code is `1`
+- `ok` is `false`
+- `reason` is `required_tools_unsupported`
+- no goal session, tool execution, or trace artifact is created
 
-This differs from `doctor tool-loop`: the task enters through `GoalSpec` and
-the normal goal runtime, so planner/tool scope/runtime/ledger wiring are checked
-together. A provider that answers without calling a required tool should return
-`reason: missing_required_tool`. During execution, missing required tools are
-also fed through the framework's `verifier_feedback` repair loop; the doctor
-command only reports the resulting ledger/trace evidence and does not decide the
-next task itself.
+This fail-closed state prevents a successful `ToolExecution` row from being
+misrepresented as task-level required-effect proof. Re-enable the scenario only
+after a typed required-effect contract and evaluator exist; do not reconstruct
+the decision from ledger status, prompt wording, or trace text.
 
 ## 7. S7 Checkpoint
 
@@ -222,66 +212,24 @@ Full acceptance includes live provider/tool smoke and the S7 checkpoint:
 
 The wrapper prints commands, JSON diagnostics, and pass/fail status. It relies on the same doctor commands, so it may print key names and presence booleans but not secret values. Full mode stops after env preflight if required provider or live tool keys are missing; once env preflight passes, provider smoke is bounded by both provider HTTP timeout and a subprocess timeout.
 
-## 9. MAS Production Blog Scenario (S52d)
+## 9. MAS Production Blog Scenario (blocked)
 
-The `examples/scenarios/mas-production-blog/` directory bundles the
-production-blog scenario for `PLAN-20260523-001` S52d. Unlike the doctor
-smoke commands above, this is the **acceptance scenario** for the
-quality-contract path: it must produce a roughly 20,000-character Chinese
-technical blog that satisfies a published `GoalArtifactQualityContract`
-(length, required sections, reference URLs, image refs, local-asset
-containment) and a 3-check semantic rubric (`technical_depth`,
-`source_grounding`, `non_mechanical_expression`).
+The `examples/scenarios/mas-production-blog/` directory is a retained future
+contract, not a current acceptance scenario. It requires typed proof for
+`search.web` and `image.generate`; the present runtime intentionally rejects
+non-empty `required_tools` until a required-effect contract and evaluator exist.
 
-### Prerequisites
-
-- All keys from §1 present and verified by `hydramind doctor env`:
-  `DEEPSEEK_API_KEY`, `KIMI_API_KEY`, `GLM_API_KEY`,
-  `BRAVE_SEARCH_API_KEY`, `DOUBAO_API_KEY`.
-- Live tool smoke (`hydramind doctor tools --live-tools --tool
-  search.web,image.generate`) returns `ok: true`.
-- At least ~200 MB of free disk space for artifacts, images, and the JSONL
-  trace; SQLite session store path writable.
-- Outbound network reachability to Brave Search and Doubao Image APIs.
-
-### Command
+The guard can be inspected with:
 
 ```bash
 bash examples/scenarios/mas-production-blog/run_scenario.sh
 ```
 
-Environment overrides (all optional):
-
-- `HYDRAMIND_ENV_FILE` — path to the `.env` file (default `<repo>/.env`)
-- `HYDRAMIND_ARTIFACT_ROOT` — artifact root override
-  (default `artifacts/scenarios/mas-production-blog/<utc-timestamp>`)
-- `HYDRAMIND_STORE_PATH` — SQLite session store path (default `var/blog.sqlite`)
-- `HYDRAMIND_BIN` — `hydramind` binary override (default `<repo>/.venv/bin/hydramind`)
-
-After the run, collect a redaction-safe evidence package:
-
-```bash
-python examples/scenarios/mas-production-blog/evidence_collector.py \
-  --session-store sqlite --store-path var/blog.sqlite \
-  --session-id <session-id-from-run> \
-  --artifact-root artifacts/scenarios/mas-production-blog/<run-id>/ \
-  --trace-path artifacts/scenarios/mas-production-blog/<run-id>/trace.jsonl \
-  --output-dir artifacts/scenarios/mas-production-blog/<run-id>/evidence/
-```
-
-### What counts as pass
-
-- `hydramind goal` returns `session.status == completed` and no
-  deterministic verifier failure on the final attempt.
-- Every semantic-rubric check returns a typed `VerifierResult` with
-  `passed=true` (each `score >= min_score = 0.6`).
-- `evidence_collector.py` exits `0` and writes `evidence/manifest.json`
-  with `redaction_check: passed`.
-- The evidence directory contains the blog markdown copy
-  (`evidence/blog.md`), the referenced local images under
-  `evidence/assets/`, the trace copy (if a trace path was provided), and
-  the `ledger.json` / `verifier_results.json` / `planner_diagnostics.json`
-  JSON sidecars.
+Expected behavior is exit code `3` with `required_tools_unsupported`; no session,
+artifact, trace, or evidence package is produced. Deleting the requirements or
+reconstructing authorization from prompt text, trace output, or successful
+ledger rows is prohibited. Re-enable the scenario only after typed
+required-effect verification is implemented and independently accepted.
 
 A pass on this scenario validates the full quality-contract path:
 deterministic checks, semantic rubric routed through the active `ExecutionHarness`

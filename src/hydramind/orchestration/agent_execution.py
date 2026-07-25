@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hydramind.control.control_plane import ControlPlane
-from hydramind.control.models import AgentReport
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -30,7 +30,7 @@ from hydramind.orchestration.execution_harness import (
 )
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 
-NodeInvocation = Callable[[], Awaitable[AgentReport]]
+NodeInvocation = Callable[[], Awaitable[ExecutionEpisodeOutcome]]
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,7 @@ class AgentExecutionRuntime:
         lease_token: str | None,
         lease_ttl_seconds: int,
         lease_heartbeat_interval_seconds: float | None,
-    ) -> AgentReport:
+    ) -> ExecutionEpisodeOutcome:
         if lease_token is None:
             return await invoke_node()
         stop = asyncio.Event()

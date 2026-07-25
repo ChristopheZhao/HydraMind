@@ -15,11 +15,7 @@ from hydramind.cli_queue import (
     queue_config_error,
     queue_publish_payload,
 )
-from hydramind.cli_support import (
-    required_tool_evidence,
-    split_values,
-    tool_execution_ledger,
-)
+from hydramind.cli_support import split_values
 from hydramind.cli_worker_ops import handle_worker_operator
 from hydramind.cli_worker_support import (
     run_goal_worker_daemon,
@@ -66,6 +62,25 @@ def handle_goal(args: argparse.Namespace) -> int:
                     "ok": False,
                     "reason": "required_tool_not_available",
                     "missing_required_tools": missing_required,
+                    "tools": available_tools,
+                    "required_tools": required_tools,
+                    "queued_only": bool(args.enqueue_only),
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+        )
+        return 1
+    if required_tools:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "reason": "required_tools_unsupported",
+                    "message": (
+                        "required tools need a typed required-effect verification "
+                        "contract before goal admission"
+                    ),
                     "tools": available_tools,
                     "required_tools": required_tools,
                     "queued_only": bool(args.enqueue_only),
@@ -220,12 +235,6 @@ def handle_goal(args: argparse.Namespace) -> int:
         payload["memory_store_path"] = str(args.memory_store_path)
     if queue_publish is not None:
         payload["queue"] = queue_publish
-    if required_tools and not args.enqueue_only:
-        ledger = tool_execution_ledger(session)
-        payload["required_tool_evidence"] = [
-            required_tool_evidence(tool_name, ledger)
-            for tool_name in required_tools
-        ]
     print(json.dumps(payload, ensure_ascii=False, default=str))
     return 0
 

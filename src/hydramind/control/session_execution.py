@@ -14,6 +14,7 @@ from hydramind.control.models import (
 )
 from hydramind.control.states import (
     AttemptStatus,
+    ExecutionLeaseMode,
     ToolExecutionStatus,
 )
 from hydramind.observability.redaction import redact_value
@@ -130,6 +131,10 @@ def grant_execution_lease(
         )
     if attempt.status is not AttemptStatus.RUNNING:
         raise ExecutionLeaseError(f"execution {execution_id!r} is not running")
+    if attempt.lease_mode is not ExecutionLeaseMode.LEASED:
+        raise ExecutionLeaseError(
+            f"execution {execution_id!r} was registered as NO_LEASE"
+        )
     owner_value = owner.strip()
     if not owner_value:
         raise ExecutionLeaseError("execution lease owner must not be empty")

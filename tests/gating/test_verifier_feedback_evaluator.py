@@ -1,283 +1,348 @@
-"""Verifier feedback gate evaluator."""
+"""Verifier proof coverage and provenance tests."""
 
 from __future__ import annotations
 
 import pytest
 
 from hydramind.control import (
+    BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
-    ControlPlane,
-    EffectRequestScope,
-    FeedbackRecord,
-    GateOutcome,
-    InMemorySessionStore,
-    RuntimeDecisionKind,
-    SessionService,
+    ArtifactVerificationEvidence,
+    ExecutionEpisodeOutcome,
+    GoalArtifactQualityContract,
+    NodeState,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    RuntimeSession,
+    SemanticCheckEvidence,
+    SemanticInvocationEvidence,
+    SemanticInvocationPhase,
+    SemanticRubric,
+    SemanticRubricCheck,
     SessionStatus,
-    ToolExecutionStatus,
+    TaskContract,
+    VerifierProofStatus,
     VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.verifier_contracts import (
+    expected_verifier_profile,
+    persisted_contract_provenance,
+)
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
-from hydramind.orchestration import ExecutionPlan, GoalSpec, PlanTaskSpec
-from tests.goal_control import goal_session_service
 
 
-def _blueprint() -> WorkflowBlueprint:
-    return WorkflowBlueprint(
-        name="verify",
-        nodes=(WorkflowNodeSpec(key="write", role="writer"),),
-    )
-
-
-async def _record_successful_tool(
-    service: SessionService,
-    session_id: str,
-    execution_id: str,
-) -> None:
-    request = await service.prepare_effect_request(
-        session_id,
-        execution_id,
-        tool_call_id="call-search",
-        tool_name="search.web",
-        round_no=1,
-        arguments={},
-        effect_scope=EffectRequestScope(
-            risk_class="read_only",
-            side_effect_class="none",
-            idempotency_scope="request",
+def _session(contract: TaskContract) -> RuntimeSession:
+    blueprint = WorkflowBlueprint(
+        name="verifier-proof-test",
+        nodes=(
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                gate_policy=BUILTIN_REQUIRED_GATE_POLICY,
+                config={"task_contract": contract.model_dump(mode="json")},
+            ),
         ),
     )
-    await service.mark_effect_request_dispatched(
-        session_id,
-        request.request_id,
-        execution_id=execution_id,
-        tool_call_id="call-search",
-        intent_digest=request.intent_digest,
+    return RuntimeSession(
+        id="session-verifier-test",
+        workflow_name=blueprint.name,
+        workflow_blueprint=blueprint,
+        workflow_digest=workflow_blueprint_digest(blueprint),
+        nodes={"write": NodeState(key="write")},
+        status=SessionStatus.RUNNING,
     )
-    await service.complete_effect_request(
-        session_id,
-        request.request_id,
-        execution_id=execution_id,
-        tool_call_id="call-search",
-        intent_digest=request.intent_digest,
-        is_error=False,
-        result_content='{"success": true}',
+
+
+def _result(
+    session: RuntimeSession,
+    *,
+    evaluator_ref: str,
+    proof_status: VerifierProofStatus,
+    artifact_refs: tuple[str, ...] = (),
+    evidence_refs: tuple[str, ...] = (),
+    artifact_evidence: ArtifactVerificationEvidence | None = None,
+    semantic_check: SemanticCheckEvidence | None = None,
+    semantic_invocations: tuple[SemanticInvocationEvidence, ...] = (),
+    score: float | None = None,
+) -> VerifierResult:
+    provenance = persisted_contract_provenance(session=session, node_key="write")
+    assert provenance is not None
+    profile = expected_verifier_profile(evaluator_ref)
+    assert profile is not None
+    return VerifierResult(
+        evaluator_ref=evaluator_ref,
+        evaluator_profile_ref=profile[0],
+        evaluator_profile_version=profile[1],
+        evaluator_profile_digest=profile[2],
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
+        proof_status=proof_status,
+        score=score,
+        artifact_refs=artifact_refs,
+        evidence_refs=evidence_refs,
+        artifact_evidence=artifact_evidence,
+        semantic_check=semantic_check,
+        semantic_invocations=semantic_invocations,
+    )
+
+
+def _outcome(
+    session: RuntimeSession,
+    evidence: tuple[VerifierResult, ...],
+) -> ExecutionEpisodeOutcome:
+    report = AgentReport(
+        node_key="write",
+        agent_id="writer",
+        harness_id="test-harness",
+        execution_id="execution-verifier-test",
+        trace_id="trace-verifier-test",
+        verifier_results=evidence,
+    )
+    return ExecutionEpisodeOutcome(
+        session_id=session.id,
+        node_key="write",
+        execution_id="execution-verifier-test",
+        trace_id="trace-verifier-test",
+        harness_id="test-harness",
+        report=report,
+        verifier_evidence=evidence,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="write",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+
+
+def _registry() -> GateRegistry:
+    return GateRegistry(
+        (VerifierFeedbackEvaluator(),),
+        profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
     )
 
 
 @pytest.mark.asyncio
-async def test_verifier_feedback_evaluator_skips_reports_without_verifiers() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint())
-    node = session.nodes["write"]
-    evaluator = VerifierFeedbackEvaluator()
+async def test_evaluator_without_admitted_evidence_does_not_claim_proof() -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    outcome = _outcome(session, ())
 
-    gate = await evaluator.evaluate(
+    result = await VerifierFeedbackEvaluator().evaluate(
         session,
-        node,
-        AgentReport(node_key="write", agent_id="writer", output={"ok": True}),
+        session.nodes["write"],
+        outcome,
     )
 
-    assert gate is None
+    assert result is None
 
 
 @pytest.mark.asyncio
-async def test_verifier_feedback_evaluator_passes_when_all_verifiers_pass() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint())
-    node = session.nodes["write"]
-    evaluator = VerifierFeedbackEvaluator()
+async def test_exact_artifact_coverage_with_typed_facts_authorizes() -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    evidence = (
+        _result(
+            session,
+            evaluator_ref="artifact.exists",
+            proof_status=VerifierProofStatus.PROVEN,
+            artifact_refs=("report.md",),
+            evidence_refs=("report.md",),
+            artifact_evidence=ArtifactVerificationEvidence(
+                present_refs=("report.md",),
+            ),
+        ),
+    )
 
-    gate = await evaluator.evaluate(
+    result = await _registry().to_gate_fn()(
         session,
-        node,
-        AgentReport(
-            node_key="write",
-            agent_id="writer",
-            verifier_results=(VerifierResult(name="artifact", passed=True),),
-        ),
+        session.nodes["write"],
+        _outcome(session, evidence),
     )
 
-    assert gate is not None
-    assert gate.outcome is GateOutcome.PASS
-    assert gate.detail["failed_verifiers"] == []
+    assert result.verdict.value == "pass"
+    assert result.consumed_verifier_evidence == evidence
+    assert result.authorized_proposal_digest == result.proposal_digest
 
 
 @pytest.mark.asyncio
-async def test_verifier_feedback_evaluator_halts_with_failed_evidence() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint())
-    node = session.nodes["write"]
-    evaluator = VerifierFeedbackEvaluator()
-
-    gate = await evaluator.evaluate(
+async def test_missing_or_duplicate_verifier_coverage_is_not_proven() -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    proven = _result(
         session,
-        node,
-        AgentReport(
-            node_key="write",
-            agent_id="writer",
-            verifier_results=(
-                VerifierResult(
-                    name="artifact",
-                    passed=False,
-                    repair_instruction="write report artifact",
-                ),
-            ),
-            feedback=(
-                FeedbackRecord(
-                    source="artifact",
-                    message="report.md missing",
-                    target_node_key="write",
-                    severity="error",
-                ),
+        evaluator_ref="artifact.exists",
+        proof_status=VerifierProofStatus.PROVEN,
+        artifact_refs=("report.md",),
+        evidence_refs=("report.md",),
+        artifact_evidence=ArtifactVerificationEvidence(
+            present_refs=("report.md",),
+        ),
+    )
+
+    missing = await _registry().to_gate_fn()(
+        session,
+        session.nodes["write"],
+        _outcome(session, ()),
+    )
+    duplicate = await _registry().to_gate_fn()(
+        session,
+        session.nodes["write"],
+        _outcome(session, (proven, proven)),
+    )
+
+    assert missing.verdict.value == "not_proven"
+    assert missing.evaluator_results[-1].reason_code == "evaluator_returned_no_result"
+    assert duplicate.verdict.value == "not_proven"
+    assert duplicate.evaluator_results[-1].reason_code == "duplicate_verifier_result"
+
+
+@pytest.mark.asyncio
+async def test_forged_artifact_summary_cannot_override_typed_facts() -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    evidence = (
+        _result(
+            session,
+            evaluator_ref="artifact.exists",
+            proof_status=VerifierProofStatus.PROVEN,
+            artifact_refs=("report.md",),
+            evidence_refs=("report.md",),
+            artifact_evidence=ArtifactVerificationEvidence(
+                missing_refs=("report.md",),
             ),
         ),
     )
 
-    assert gate is not None
-    assert gate.outcome is GateOutcome.REQUIRES_DECISION
-    assert gate.detail["failed_verifiers"][0]["name"] == "artifact"
-    assert gate.detail["feedback"][0]["message"] == "report.md missing"
+    result = await VerifierFeedbackEvaluator().evaluate(
+        session,
+        session.nodes["write"],
+        _outcome(session, evidence),
+    )
+
+    assert result is not None
+    assert result.verdict.value == "not_proven"
+    assert result.reason_code == "artifact_evidence_conflict"
 
 
 @pytest.mark.asyncio
-async def test_control_plane_pauses_on_failed_verifier_feedback() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint())
-    registry = GateRegistry([VerifierFeedbackEvaluator()])
-    plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
-
-    decision = await plane.open_runtime_decision(
-        session.id,
-        AgentReport(
-            node_key="write",
-            agent_id="writer",
-            output={"draft": "v1"},
-            verifier_results=(
-                VerifierResult(name="quality", passed=False, score=0.2),
-            ),
-        ),
+async def test_failed_proof_requests_decision_but_degraded_proof_does_not() -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    missing_facts = ArtifactVerificationEvidence(missing_refs=("report.md",))
+    failed = _result(
+        session,
+        evaluator_ref="artifact.exists",
+        proof_status=VerifierProofStatus.FAILED,
+        artifact_refs=("report.md",),
+        artifact_evidence=missing_facts,
     )
-    stored = await service.get_session(session.id)
+    degraded = failed.model_copy(update={"proof_status": VerifierProofStatus.DEGRADED})
 
-    assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
-    assert stored.status is SessionStatus.WAITING_GATE
-    assert stored.nodes["write"].latest_gate().detail["failed_verifiers"][0]["score"] == 0.2
+    failed_gate = await VerifierFeedbackEvaluator().evaluate(
+        session,
+        session.nodes["write"],
+        _outcome(session, (failed,)),
+    )
+    degraded_gate = await VerifierFeedbackEvaluator().evaluate(
+        session,
+        session.nodes["write"],
+        _outcome(session, (degraded,)),
+    )
+
+    assert failed_gate is not None
+    assert failed_gate.verdict.value == "requires_decision"
+    assert degraded_gate is not None
+    assert degraded_gate.verdict.value == "not_proven"
 
 
 @pytest.mark.asyncio
-async def test_required_tool_feedback_halts_when_missing_tool_has_no_pending_node() -> None:
-    service = goal_session_service()
-    session = await service.create_goal_session(
-        ExecutionPlan(
-            name="required-tools",
-            goal=GoalSpec(
-                objective="Use required tools",
-                available_tools=("search.web", "image.generate"),
-                required_tools=("search.web", "image.generate"),
-            ),
-            tasks=(
-                PlanTaskSpec(
-                    key="search", role="researcher", tools=("search.web",)
-                ),
-            ),
-        ).to_goal_workflow_proposal()
+async def test_semantic_proof_requires_judge_score_agreement_and_invocation_provenance() -> None:
+    check = SemanticRubricCheck(
+        name="accuracy",
+        description="Claims are accurate",
+        min_score=0.8,
     )
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "search")
-    execution = await service.start_node_execution(session.id, "search")
-    await _record_successful_tool(service, session.id, execution.id)
-    stored = await service.get_session(session.id)
-    evaluator = VerifierFeedbackEvaluator()
-
-    gate = await evaluator.evaluate(
-        stored,
-        stored.nodes["search"],
-        AgentReport(node_key="search", agent_id="researcher", output={"ok": True}),
-    )
-
-    assert gate is not None
-    assert gate.outcome is GateOutcome.REQUIRES_DECISION
-    assert gate.detail["failed_verifiers"][0]["name"] == "required_tools.completed"
-    assert gate.detail["required_tool_progress"]["completed_tools"] == ["search.web"]
-    assert gate.detail["required_tool_progress"]["missing_tools"] == ["image.generate"]
-    assert gate.detail["feedback"][0]["suggested_action"] == "replan"
-
-
-@pytest.mark.asyncio
-async def test_required_tool_feedback_skips_when_pending_node_covers_missing_tool() -> None:
-    service = goal_session_service()
-    session = await service.create_goal_session(
-        ExecutionPlan(
-            name="required-tools",
-            goal=GoalSpec(
-                objective="Use required tools",
-                available_tools=("search.web", "image.generate"),
-                required_tools=("search.web", "image.generate"),
-            ),
-            tasks=(
-                PlanTaskSpec(
-                    key="search", role="researcher", tools=("search.web",)
-                ),
-                PlanTaskSpec(
-                    key="image",
-                    role="executor",
-                    requires=("search",),
-                    tools=("image.generate",),
-                ),
-            ),
-        ).to_goal_workflow_proposal()
-    )
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "search")
-    execution = await service.start_node_execution(session.id, "search")
-    await _record_successful_tool(service, session.id, execution.id)
-    stored = await service.get_session(session.id)
-    tool = stored.nodes["search"].latest_attempt().tool_executions[-1]
-    evaluator = VerifierFeedbackEvaluator()
-
-    gate = await evaluator.evaluate(
-        stored,
-        stored.nodes["search"],
-        AgentReport(node_key="search", agent_id="researcher", output={"ok": True}),
-    )
-
-    assert tool.status is ToolExecutionStatus.SUCCEEDED
-    assert gate is None
-
-
-@pytest.mark.asyncio
-async def test_goal_required_tool_feedback_rejects_corrupted_authoritative_plan() -> None:
-    store = InMemorySessionStore()
-    service = goal_session_service(store)
-    session = await service.create_goal_session(
-        ExecutionPlan(
-            name="required-tools",
-            goal=GoalSpec(
-                objective="Use required tools",
-                available_tools=("search.web",),
-                required_tools=("search.web",),
-            ),
-            tasks=(
-                PlanTaskSpec(
-                    key="search", role="researcher", tools=("search.web",)
-                ),
-            ),
-        ).to_goal_workflow_proposal()
-    )
-    corrupted = await store.get(session.id)
-    assert corrupted is not None
-    corrupted.workflow_blueprint = corrupted.workflow_blueprint.model_copy(
-        update={"name": "corrupted"}
-    )
-    await store.put(corrupted)
-    stored = await service.get_session(session.id)
-
-    with pytest.raises(ValueError, match="authoritative workflow digest"):
-        await VerifierFeedbackEvaluator().evaluate(
-            stored,
-            stored.nodes["search"],
-            AgentReport(node_key="search", agent_id="researcher"),
+    session = _session(
+        TaskContract(
+            quality_contract=GoalArtifactQualityContract(
+                local_asset_refs_under_artifact_root=False,
+                semantic_rubric=SemanticRubric(checks=(check,)),
+            )
         )
+    )
+    invocation = SemanticInvocationEvidence(
+        provider_id="test-provider",
+        model_id="test-model",
+        input_tokens=10,
+        output_tokens=2,
+        trace_id="trace-verifier-test",
+        invocation_ordinal=1,
+        phase=SemanticInvocationPhase.EVALUATE,
+    )
+    semantic = SemanticCheckEvidence(
+        check_ref="accuracy",
+        criterion=check.description,
+        min_score=check.min_score,
+        judge_passed=None,
+    )
+    evidence = (
+        _result(
+            session,
+            evaluator_ref="artifact.semantic.accuracy",
+            proof_status=VerifierProofStatus.PROVEN,
+            score=0.9,
+            semantic_check=semantic,
+            semantic_invocations=(invocation,),
+        ),
+    )
+
+    result = await VerifierFeedbackEvaluator().evaluate(
+        session,
+        session.nodes["write"],
+        _outcome(session, evidence),
+    )
+
+    assert result is not None
+    assert result.verdict.value == "not_proven"
+    assert result.reason_code == "semantic_status_conflict"
+
+
+@pytest.mark.asyncio
+async def test_task_with_verification_obligation_rejects_noncanonical_gate_profile() -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    foreign = GateRegistry(
+        (),
+        profile_ref="test.foreign-profile",
+        profile_version="1",
+    )
+    foreign_policy = session.workflow_blueprint.nodes[0].gate_policy.model_copy(
+        update={
+            "profile_ref": foreign.profile.ref,
+            "profile_version": foreign.profile.version,
+            "profile_digest": foreign.profile.digest,
+        }
+    )
+    blueprint = session.workflow_blueprint.model_copy(
+        update={
+            "nodes": (
+                session.workflow_blueprint.nodes[0].model_copy(
+                    update={"gate_policy": foreign_policy}
+                ),
+            )
+        }
+    )
+    session.workflow_blueprint = blueprint
+    session.workflow_digest = workflow_blueprint_digest(blueprint)
+
+    result = await foreign.to_gate_fn()(
+        session,
+        session.nodes["write"],
+        _outcome(session, ()),
+    )
+
+    assert result.verdict.value == "not_proven"
+    assert "required_verifier_gate_missing" in {
+        item.reason_code for item in result.evaluator_results
+    }

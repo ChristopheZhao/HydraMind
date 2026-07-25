@@ -265,6 +265,7 @@ class MockProvider(ModelProvider):
         if self._scripted:
             turn = self._scripted.popleft()
             result = InvocationResult(
+                provider_id=self.name,
                 content=turn.content,
                 tool_calls=turn.tool_calls,
                 stop_reason=turn.stop_reason,
@@ -290,6 +291,7 @@ class MockProvider(ModelProvider):
             "",
         )
         return InvocationResult(
+            provider_id=self.name,
             content=f"mock-echo: {last_user}",
             stop_reason=StopReason.END_TURN,
             model_id=f"mock-{model_hint.value}",

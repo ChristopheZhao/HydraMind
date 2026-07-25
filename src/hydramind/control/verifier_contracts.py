@@ -1,0 +1,229 @@
+"""Control-owned task/quality contract provenance shared with verifiers and gates."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import ValidationError
+
+from hydramind.control.gate_contracts import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
+    NodeGatePolicy,
+    canonical_contract_digest,
+)
+from hydramind.control.models import AgentReport, RuntimeSession, TaskContract
+
+
+@dataclass(frozen=True)
+class VerificationContractProvenance:
+    task_contract: TaskContract | None
+    task_contract_ref: str
+    task_contract_digest: str
+    quality_contract_ref: str | None
+    quality_contract_digest: str | None
+    issue: str | None = None
+
+
+ARTIFACT_PROFILE_REF = "hydramind.verifier.artifact-exists"
+ARTIFACT_PROFILE_VERSION = "1"
+CONTAINMENT_PROFILE_REF = "hydramind.verifier.artifact-containment"
+CONTAINMENT_PROFILE_VERSION = "1"
+SEMANTIC_PROFILE_REF = "hydramind.verifier.semantic-rubric"
+SEMANTIC_PROFILE_VERSION = "1"
+PROVENANCE_PROFILE_REF = "hydramind.verifier.contract-provenance"
+PROVENANCE_PROFILE_VERSION = "1"
+
+ARTIFACT_PROFILE_DIGEST = canonical_contract_digest(
+    {"ref": ARTIFACT_PROFILE_REF, "version": ARTIFACT_PROFILE_VERSION}
+)
+CONTAINMENT_PROFILE_DIGEST = canonical_contract_digest(
+    {"ref": CONTAINMENT_PROFILE_REF, "version": CONTAINMENT_PROFILE_VERSION}
+)
+SEMANTIC_PROFILE_DIGEST = canonical_contract_digest(
+    {"ref": SEMANTIC_PROFILE_REF, "version": SEMANTIC_PROFILE_VERSION}
+)
+PROVENANCE_PROFILE_DIGEST = canonical_contract_digest(
+    {"ref": PROVENANCE_PROFILE_REF, "version": PROVENANCE_PROFILE_VERSION}
+)
+
+
+def expected_verifier_profile(evaluator_ref: str) -> tuple[str, str, str] | None:
+    if evaluator_ref == "artifact.exists":
+        return ARTIFACT_PROFILE_REF, ARTIFACT_PROFILE_VERSION, ARTIFACT_PROFILE_DIGEST
+    if evaluator_ref == "artifact.local_assets_contained":
+        return (
+            CONTAINMENT_PROFILE_REF,
+            CONTAINMENT_PROFILE_VERSION,
+            CONTAINMENT_PROFILE_DIGEST,
+        )
+    if evaluator_ref == "artifact.semantic_rubric" or evaluator_ref.startswith(
+        "artifact.semantic."
+    ):
+        return SEMANTIC_PROFILE_REF, SEMANTIC_PROFILE_VERSION, SEMANTIC_PROFILE_DIGEST
+    if evaluator_ref == "task_contract.provenance":
+        return (
+            PROVENANCE_PROFILE_REF,
+            PROVENANCE_PROFILE_VERSION,
+            PROVENANCE_PROFILE_DIGEST,
+        )
+    return None
+
+
+def task_contract_has_verification_obligation(contract: TaskContract) -> bool:
+    return bool(
+        contract.verifier_refs
+        or contract.expected_artifacts
+        or contract.acceptance_criteria
+        or contract.negative_cases
+        or contract.quality_contract is not None
+    )
+
+
+def gate_policy_for_task_contract(contract: TaskContract) -> NodeGatePolicy:
+    """Derive the framework-owned goal-node policy before blueprint persistence."""
+
+    return (
+        BUILTIN_REQUIRED_GATE_POLICY
+        if task_contract_has_verification_obligation(contract)
+        else BUILTIN_NO_GATE_POLICY
+    )
+
+
+def contract_provenance(
+    *,
+    session: RuntimeSession,
+    node_config: dict[str, Any],
+    report: AgentReport,
+) -> VerificationContractProvenance | None:
+    """Resolve only the task contract persisted in Control's workflow snapshot."""
+
+    authoritative = persisted_contract_provenance(
+        session=session,
+        node_key=report.node_key,
+    )
+    supplied_raw = node_config.get("task_contract")
+    if authoritative is None:
+        if supplied_raw is None:
+            return None
+        return _invalid_context(
+            session=session,
+            node_key=report.node_key,
+            raw=supplied_raw,
+            issue="task_contract_not_persisted",
+        )
+
+    authoritative_raw = session.workflow_blueprint.node_spec(
+        report.node_key
+    ).config.get("task_contract")
+    if supplied_raw != authoritative_raw:
+        return VerificationContractProvenance(
+            task_contract=None,
+            task_contract_ref=authoritative.task_contract_ref,
+            task_contract_digest=authoritative.task_contract_digest,
+            quality_contract_ref=None,
+            quality_contract_digest=None,
+            issue="task_contract_source_conflict",
+        )
+    return authoritative
+
+
+def persisted_contract_provenance(
+    *,
+    session: RuntimeSession,
+    node_key: str,
+) -> VerificationContractProvenance | None:
+    spec = session.workflow_blueprint.node_spec(node_key)
+    authoritative_raw = spec.config.get("task_contract")
+    if authoritative_raw is None:
+        return None
+    task_ref = _task_contract_ref(session, node_key)
+    task_digest = canonical_contract_digest(authoritative_raw)
+    if not isinstance(authoritative_raw, dict):
+        return VerificationContractProvenance(
+            task_contract=None,
+            task_contract_ref=task_ref,
+            task_contract_digest=task_digest,
+            quality_contract_ref=None,
+            quality_contract_digest=None,
+            issue="task_contract_not_an_object",
+        )
+    try:
+        contract = TaskContract.model_validate(authoritative_raw)
+    except ValidationError:
+        return VerificationContractProvenance(
+            task_contract=None,
+            task_contract_ref=task_ref,
+            task_contract_digest=task_digest,
+            quality_contract_ref=None,
+            quality_contract_digest=None,
+            issue="task_contract_invalid",
+        )
+    quality = contract.quality_contract
+    quality_ref = f"{task_ref}/quality-contract" if quality is not None else None
+    quality_digest = (
+        canonical_contract_digest(quality.model_dump(mode="json"))
+        if quality is not None
+        else None
+    )
+    return VerificationContractProvenance(
+        task_contract=contract,
+        task_contract_ref=task_ref,
+        task_contract_digest=canonical_contract_digest(
+            contract.model_dump(mode="json")
+        ),
+        quality_contract_ref=quality_ref,
+        quality_contract_digest=quality_digest,
+    )
+
+
+def evaluator_profile_digest(*, ref: str, version: str) -> str:
+    return canonical_contract_digest({"ref": ref, "version": version})
+
+
+def _invalid_context(
+    *,
+    session: RuntimeSession,
+    node_key: str,
+    raw: Any,
+    issue: str,
+) -> VerificationContractProvenance:
+    return VerificationContractProvenance(
+        task_contract=None,
+        task_contract_ref=_task_contract_ref(session, node_key),
+        task_contract_digest=canonical_contract_digest(raw),
+        quality_contract_ref=None,
+        quality_contract_digest=None,
+        issue=issue,
+    )
+
+
+def _task_contract_ref(session: RuntimeSession, node_key: str) -> str:
+    return (
+        f"workflow://{session.workflow_name}@{session.workflow_version}"
+        f"/nodes/{node_key}/task-contract"
+    )
+
+
+__all__ = [
+    "ARTIFACT_PROFILE_DIGEST",
+    "ARTIFACT_PROFILE_REF",
+    "ARTIFACT_PROFILE_VERSION",
+    "CONTAINMENT_PROFILE_DIGEST",
+    "CONTAINMENT_PROFILE_REF",
+    "CONTAINMENT_PROFILE_VERSION",
+    "PROVENANCE_PROFILE_DIGEST",
+    "PROVENANCE_PROFILE_REF",
+    "PROVENANCE_PROFILE_VERSION",
+    "SEMANTIC_PROFILE_DIGEST",
+    "SEMANTIC_PROFILE_REF",
+    "SEMANTIC_PROFILE_VERSION",
+    "VerificationContractProvenance",
+    "contract_provenance",
+    "evaluator_profile_digest",
+    "expected_verifier_profile",
+    "gate_policy_for_task_contract",
+    "persisted_contract_provenance",
+    "task_contract_has_verification_obligation",
+]

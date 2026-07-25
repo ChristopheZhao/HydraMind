@@ -136,6 +136,7 @@ def team_invocation_result(
     payload = {"collaboration": collaboration}
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return InvocationResult(
+        provider_id="hydramind-native-team",
         content=content,
         stop_reason=StopReason.END_TURN,
         model_id="team",

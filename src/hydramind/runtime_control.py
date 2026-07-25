@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hydramind.control import ControlPlane, SessionService, SessionStore
+from hydramind.control.gate_contracts import (
+    BUILTIN_REQUIRED_PROFILE_REF,
+    BUILTIN_REQUIRED_PROFILE_VERSION,
+)
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
 from hydramind.observability import Emitter
 from hydramind.orchestration.planning_contracts import (
@@ -38,7 +42,11 @@ def build_goal_control_runtime(
         emitter=emitter,
         goal_workflow_admission=validate_goal_workflow_proposal,
     )
-    gate_registry = GateRegistry([VerifierFeedbackEvaluator()])
+    gate_registry = GateRegistry(
+        [VerifierFeedbackEvaluator()],
+        profile_ref=BUILTIN_REQUIRED_PROFILE_REF,
+        profile_version=BUILTIN_REQUIRED_PROFILE_VERSION,
+    )
     control = ControlPlane(service, gate_fn=gate_registry.to_gate_fn())
     return ControlRuntime(store=store, service=service, control=control)
 
@@ -57,8 +65,14 @@ def build_workflow_control_runtime(
     store = session_store or create_session_store(session_store_kind, store_path)
     service = SessionService(store, emitter=emitter)
     gate_registry = load_gate_registry(path.with_name("gates.py"))
+    if gate_registry is None:
+        gate_registry = GateRegistry(
+            [VerifierFeedbackEvaluator()],
+            profile_ref=BUILTIN_REQUIRED_PROFILE_REF,
+            profile_version=BUILTIN_REQUIRED_PROFILE_VERSION,
+        )
     control = ControlPlane(
         service,
-        gate_fn=gate_registry.to_gate_fn() if gate_registry is not None else None,
+        gate_fn=gate_registry.to_gate_fn(),
     )
     return ControlRuntime(store=store, service=service, control=control)

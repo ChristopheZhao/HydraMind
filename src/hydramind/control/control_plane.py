@@ -1,31 +1,31 @@
 """ControlPlane — gate/apply loop facade.
 
-The orchestrator calls ``open_runtime_decision`` once per agent report; the
-public control plane delegates report ingestion to an internal report executor
-and applies authorized transitions via ``SessionService``.
+The orchestrator submits one complete ``ExecutionEpisodeOutcome``. Control
+admits its canonical snapshot before the temporary gate/apply phase.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from hydramind.control.control_apply import ApplyIntentExecutor
 from hydramind.control.control_decisions import (
     RuntimeDecision,
     RuntimeDecisionKind,
 )
 from hydramind.control.control_gate_decisions import GateDecisionExecutor
 from hydramind.control.control_reports import (
-    ApplyDeriver,
     GateFn,
-    ReportDecisionExecutor,
-    default_apply_deriver,
+    evaluate_gate_result,
+    evaluate_session_transition_gate,
+)
+from hydramind.control.episode_admission import EpisodeAdmissionStatus
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    SessionTransitionProposal,
 )
 from hydramind.control.interaction_state import DurableInteraction
 from hydramind.control.interaction_turn_lease import RecoveredDurableTurn
 from hydramind.control.models import (
-    AgentReport,
-    ApplyIntent,
     EffectRequest,
     EffectRequestScope,
     GateDecisionInput,
@@ -38,6 +38,7 @@ from hydramind.control.models import (
 )
 from hydramind.control.session_service import SessionService
 from hydramind.control.states import (
+    ExecutionLeaseMode,
     NodeStatus,
     SessionStatus,
 )
@@ -49,12 +50,10 @@ from hydramind.kernel.contracts import (
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
 
 __all__ = [
-    "ApplyDeriver",
     "ControlPlane",
     "GateFn",
     "RuntimeDecision",
     "RuntimeDecisionKind",
-    "default_apply_deriver",
 ]
 
 
@@ -66,20 +65,10 @@ class ControlPlane:
         service: SessionService,
         *,
         gate_fn: GateFn | None = None,
-        apply_deriver: ApplyDeriver | None = None,
     ) -> None:
         self._service = service
-        self._apply_executor = ApplyIntentExecutor(service)
-        self._report_executor = ReportDecisionExecutor(
-            service,
-            self._apply_executor,
-            gate_fn=gate_fn,
-            apply_deriver=apply_deriver,
-        )
-        self._gate_decision_executor = GateDecisionExecutor(
-            service,
-            self._apply_executor,
-        )
+        self._gate_fn = gate_fn
+        self._gate_decision_executor = GateDecisionExecutor(service)
 
     @property
     def service(self) -> SessionService:
@@ -106,6 +95,8 @@ class ControlPlane:
         session_id: str,
         node_key: str,
         *,
+        harness_id: str,
+        lease_mode: ExecutionLeaseMode,
         trace_id: str | None = None,
     ) -> NodeAttempt:
         """Open the control-owned execution envelope before runtime work starts."""
@@ -127,6 +118,8 @@ class ControlPlane:
         return await self._service.start_node_execution(
             session_id,
             node_key,
+            harness_id=harness_id,
+            lease_mode=lease_mode,
             trace_id=trace_id,
         )
 
@@ -518,27 +511,82 @@ class ControlPlane:
 
         return await self._service.auto_repair_attempts_used(session_id)
 
-    async def open_runtime_decision(self, session_id: str, report: AgentReport) -> RuntimeDecision:
-        return await self._report_executor.open_runtime_decision(session_id, report)
-
-    async def record_session_complete(
+    async def consume_execution_outcome(
         self,
         session_id: str,
-        *,
-        summary: dict[str, Any] | None = None,
+        outcome: ExecutionEpisodeOutcome,
     ) -> RuntimeDecision:
-        """Record that the orchestrator decided no work remains (ADR-0008).
+        """Evaluate and atomically commit one complete execution occurrence."""
 
-        Decision authority for completion is the orchestrator agent's; control
-        merely RECORDS the decision. This is the only path that transitions the
-        session to ``COMPLETED`` — node-apply (``apply_node_intent`` COMPLETE)
-        never scans node statuses to decide the session is done.
+        preview = await self._service.validate_execution_outcome(
+            session_id,
+            outcome,
+        )
+        admission = preview.admission
+        session = preview.session
+        node = session.nodes[admission.snapshot.node_key]
+        if admission.status is EpisodeAdmissionStatus.DUPLICATE:
+            attempt = node.latest_attempt()
+            if attempt is None or attempt.committed_gate_result is None:
+                raise RuntimeError(
+                    "execution outcome was admitted without an atomic transition commit"
+                )
+            gate_result = attempt.committed_gate_result
+        else:
+            gate_result = await evaluate_gate_result(
+                self._gate_fn,
+                session,
+                node,
+                admission.snapshot,
+            )
+        committed = await self._service.commit_execution_outcome(
+            session_id,
+            admission.snapshot,
+            gate_result,
+            expected_session_version=session.version,
+        )
+        if committed.session.status is SessionStatus.FAILED:
+            kind = RuntimeDecisionKind.FAIL
+        elif committed.node.status is NodeStatus.PENDING_GATE:
+            kind = RuntimeDecisionKind.AWAIT_GATE
+        else:
+            kind = RuntimeDecisionKind.CONTINUE
+        return RuntimeDecision(
+            kind=kind,
+            session_id=session_id,
+            node_key=committed.node.key,
+            node_status=committed.node.status,
+            gate=committed.gate,
+            error=committed.session.error_message,
+            execution_id=committed.attempt.id,
+        )
+
+    async def consume_session_transition_proposal(
+        self,
+        session_id: str,
+        proposal: SessionTransitionProposal,
+    ) -> RuntimeDecision:
+        """Gate and atomically commit an Orchestrator-owned terminal proposal.
+
+        Control validates the proposal against the current workflow and all
+        committed node transitions before the single durable write.
         """
-        session = await self._service.get_session(session_id)
-        if session.status is SessionStatus.RESUMING:
-            await self._service.mark_session_running(session_id)
-        await self._service.complete_session(session_id, summary=summary)
-        completed = await self._service.get_session(session_id)
+        preview = await self._service.validate_session_transition(
+            session_id,
+            proposal,
+        )
+        prior = preview.session.committed_session_transition
+        gate_result = (
+            prior.gate_result
+            if prior is not None
+            else evaluate_session_transition_gate(preview.proposal)
+        )
+        completed = await self._service.commit_session_transition(
+            session_id,
+            preview.proposal,
+            gate_result,
+            expected_session_version=preview.session.version,
+        )
         node_status = (
             next(iter(completed.nodes.values())).status if completed.nodes else NodeStatus.COMPLETED
         )
@@ -550,14 +598,7 @@ class ControlPlane:
         )
 
     async def apply_decision(self, session_id: str, decision: GateDecisionInput) -> RuntimeDecision:
-        """Apply an external gate decision (human or system) to a pending gate.
-
-        Approving the FINAL gate here does NOT auto-complete the session: control
-        records the node-level approval/completion only. Decision authority for
-        session completion is the orchestrator (ADR-0008), which records it via
-        ``record_session_complete``. The normal resume path (``resume_session``)
-        chains ``run_session`` so the orchestrator still records completion.
-        """
+        """Atomically apply an external decision to its immutable GateResult."""
         return await self._gate_decision_executor.apply_decision(session_id, decision)
 
     async def apply_workflow_revision(
@@ -567,13 +608,7 @@ class ControlPlane:
     ) -> RuntimeSession:
         """Apply a dynamic workflow revision through the control layer."""
 
-        return await self._apply_workflow_revision_intent(
-            session_id,
-            ApplyIntent.graph_update(
-                revision,
-                authorization={"source": "control_api", "api": "apply_workflow_revision"},
-            ),
-        )
+        return await self._service.apply_workflow_revision(session_id, revision)
 
     async def apply_goal_workflow_revision(
         self,
@@ -585,27 +620,4 @@ class ControlPlane:
         return await self._service.apply_goal_workflow_revision(
             session_id,
             revision,
-        )
-
-    async def _apply_node_intent(
-        self,
-        session_id: str,
-        intent: ApplyIntent,
-        *,
-        report: AgentReport | None = None,
-    ) -> RuntimeDecision:
-        return await self._apply_executor.apply_node_intent(
-            session_id,
-            intent,
-            report=report,
-        )
-
-    async def _apply_workflow_revision_intent(
-        self,
-        session_id: str,
-        intent: ApplyIntent,
-    ) -> RuntimeSession:
-        return await self._apply_executor.apply_workflow_revision_intent(
-            session_id,
-            intent,
         )

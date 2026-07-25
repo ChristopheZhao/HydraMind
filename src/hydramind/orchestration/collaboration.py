@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from hydramind.harness.base import (
-    InvocationResult,
     ModelHint,
 )
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
+    CollaborationInvocationResult,
     DurableInteractionRecorder,
     InteractionLogRecorderFn,
     ToolContextFactoryFn,
@@ -89,7 +89,7 @@ class CollaborationExecutor:
         request: CollaborationExecutionRequest,
         *,
         member_strategy: MemberTurnStrategy | None = None,
-    ) -> InvocationResult:
+    ) -> CollaborationInvocationResult:
         return await self._native_team.invoke(
             request,
             member_strategy=member_strategy or self._default_member_strategy,

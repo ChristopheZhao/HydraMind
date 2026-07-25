@@ -13,7 +13,10 @@ import pytest
 from hydramind.control import (
     AgentReport,
     NodeState,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     RuntimeSession,
+    VerifierProofStatus,
     VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
@@ -76,12 +79,22 @@ def _episode_outcome(
 ) -> ExecutionEpisodeOutcome:
     evidence = (
         VerifierResult(
-            name="fixed-evaluator",
-            passed=True,
+            evaluator_ref="fixed-evaluator",
+            evaluator_profile_ref="test.fixed-evaluator",
+            evaluator_profile_version="1",
+            evaluator_profile_digest="sha256:" + "1" * 64,
+            task_contract_ref="workflow://acceptance/fixed-task-1/task-contract",
+            task_contract_digest="sha256:" + "2" * 64,
+            proof_status=VerifierProofStatus.PROVEN,
             evidence_refs=("evidence://fixed/evaluator",),
         ),
     ) if verifier_evidence is None else verifier_evidence
     return ExecutionEpisodeOutcome(
+        session_id="acceptance-session",
+        node_key="fixed-task-1",
+        execution_id="exec-1",
+        trace_id="trace-fixed-task-1",
+        harness_id=HydraMindExecutionHarness.name,
         report=AgentReport(
             node_key="fixed-task-1",
             agent_id="executor",
@@ -102,6 +115,12 @@ def _episode_outcome(
         ),
         verifier_evidence=evidence,
         trace_event_refs=trace_event_refs,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="fixed-task-1",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
     )
 
 

@@ -28,10 +28,10 @@ class RuntimeDecisionKind(StrEnum):
 class RuntimeDecision(BaseModel):
     """Append-only RECORD of one agent-driven outcome (a recorder's record).
 
-    Returned by ``ControlPlane.open_runtime_decision`` /
-    ``record_session_complete``. It does NOT represent a business-flow decision
-    control made — control records what the orchestrator/agent decided
-    (ADR-0008). The name is kept for now; the rename is deferred to S102.
+    Returned by ``ControlPlane.consume_execution_outcome`` or
+    ``consume_session_transition_proposal``. It does NOT represent a
+    business-flow decision Control invented: it reports the result of committing
+    the Harness/Orchestrator proposal through the authorization boundary.
     """
 
     model_config = ConfigDict(frozen=True)

@@ -11,7 +11,9 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 
 from hydramind.control import (
+    GatePolicyMode,
     InMemorySessionStore,
+    NodeGatePolicy,
     SessionStore,
     SqliteSessionStore,
 )
@@ -222,6 +224,11 @@ def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
     if not isinstance(config, dict):
         raise TypeError(f"node {raw.get('key')!r} config must be a mapping")
     normalized_config = dict(config)
+    if "gate_policy" in normalized_config:
+        raise ValueError(
+            f"node {node_key!r} gate_policy must be a top-level typed field"
+        )
+    gate_policy = _node_gate_policy(raw.get("gate_policy"), node_key=node_key)
     declared_tools = _workflow_node_declared_tools(
         raw=raw,
         config=normalized_config,
@@ -243,7 +250,38 @@ def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
         role=role,
         description=description,
         requires=required_keys,
+        gate_policy=gate_policy,
         config=normalized_config,
+    )
+
+
+def _node_gate_policy(raw: Any, *, node_key: str) -> NodeGatePolicy | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TypeError(f"node {node_key!r} gate_policy must be a mapping")
+    expected = {"mode", "profile_ref", "profile_version", "profile_digest"}
+    unknown = set(raw).difference(expected)
+    missing = expected.difference(raw)
+    if unknown or missing:
+        raise ValueError(
+            f"node {node_key!r} gate_policy fields invalid; "
+            f"missing={sorted(missing)}, unknown={sorted(unknown)}"
+        )
+    values = {name: raw[name] for name in expected}
+    if not all(isinstance(values[name], str) for name in expected):
+        raise TypeError(f"node {node_key!r} gate_policy fields must be strings")
+    try:
+        mode = GatePolicyMode(values["mode"])
+    except ValueError as exc:
+        raise ValueError(
+            f"node {node_key!r} gate_policy mode must be required|no_gate_required"
+        ) from exc
+    return NodeGatePolicy(
+        mode=mode,
+        profile_ref=values["profile_ref"],
+        profile_version=values["profile_version"],
+        profile_digest=values["profile_digest"],
     )
 
 

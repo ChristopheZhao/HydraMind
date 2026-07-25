@@ -10,13 +10,22 @@ import hydramind.orchestration as orchestration_api
 import hydramind.orchestration.agent as agent_module
 import hydramind.orchestration.agent_invocation as agent_invocation_module
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
     ControlPlane,
     DecisionAction,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    FailureCategory,
     GateDecisionInput,
+    GatePolicyMode,
     InMemorySessionStore,
     InteractionLogEventKind,
+    NodeGatePolicy,
     NodeStatus,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     RuntimeDecisionKind,
     SessionService,
     SessionStatus,
@@ -58,8 +67,69 @@ def _linear_blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="linear",
         nodes=(
-            WorkflowNodeSpec(key="plan", role="planner"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("plan",)),
+            WorkflowNodeSpec(
+                key="plan", role="planner", gate_policy=BUILTIN_NO_GATE_POLICY
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("plan",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
+    )
+
+
+def _default_gate_fn():
+    return GateRegistry(
+        (),
+        profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+    ).to_gate_fn()
+
+
+def _control(service: SessionService) -> ControlPlane:
+    return ControlPlane(service, gate_fn=_default_gate_fn())
+
+
+async def _complete_node_via_control(
+    plane: ControlPlane,
+    session_id: str,
+    node_key: str,
+    output: dict[str, object],
+) -> None:
+    trace_id = f"trace-manual-{node_key}"
+    execution = await plane.open_node_execution(
+        session_id,
+        node_key,
+        harness_id="test-manual-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id=trace_id,
+    )
+    report = AgentReport(
+        node_key=node_key,
+        agent_id="test-manual-agent",
+        harness_id="test-manual-harness",
+        execution_id=execution.id,
+        trace_id=trace_id,
+        output=output,
+    )
+    await plane.consume_execution_outcome(
+        session_id,
+        ExecutionEpisodeOutcome(
+            session_id=session_id,
+            node_key=node_key,
+            execution_id=execution.id,
+            trace_id=trace_id,
+            harness_id="test-manual-harness",
+            report=report,
+            final_result=json.dumps(output, sort_keys=True),
+            proposed_transitions=(
+                ProposedStateTransition(
+                    node_key=node_key,
+                    kind=ProposedTransitionKind.COMPLETE,
+                ),
+            ),
         ),
     )
 
@@ -73,7 +143,7 @@ def _wire(
 ) -> tuple[OrchestratorAgent, SessionService]:
     store = InMemorySessionStore()
     service = SessionService(store)
-    plane = ControlPlane(service, gate_fn=gate_fn)
+    plane = ControlPlane(service, gate_fn=gate_fn or _default_gate_fn())
     agent = OrchestratorAgent(
         provider=provider or MockProvider(),
         control=plane,
@@ -165,7 +235,8 @@ async def test_orchestrator_records_completion_when_dag_exhausted() -> None:
 
     Drive every node to COMPLETED via control (which never auto-completes the
     session), then prove ``run_session`` detects empty-ready-while-RUNNING and
-    records session completion through ``ControlPlane.record_session_complete``.
+    proposes session completion through
+    ``ControlPlane.consume_session_transition_proposal``.
     This pins the equivalence: ready_nodes empty while RUNNING ⟺ all remaining
     nodes terminal → orchestrator records completion.
     """
@@ -180,12 +251,8 @@ async def test_orchestrator_records_completion_when_dag_exhausted() -> None:
 
     # Manually drive both nodes to COMPLETED through the control plane only.
     plane = agent._control
-    await plane.open_runtime_decision(
-        session.id, AgentReport(node_key="plan", agent_id="planner", output={"a": 1})
-    )
-    await plane.open_runtime_decision(
-        session.id, AgentReport(node_key="write", agent_id="writer", output={"b": 2})
-    )
+    await _complete_node_via_control(plane, session.id, "plan", {"a": 1})
+    await _complete_node_via_control(plane, session.id, "write", {"b": 2})
     # Control recorded both node completions but left the session RUNNING.
     mid = await service.get_session(session.id)
     assert mid.status is SessionStatus.RUNNING
@@ -204,7 +271,7 @@ async def test_orchestrator_records_completion_when_dag_exhausted() -> None:
 
 @pytest.mark.asyncio
 async def test_run_session_returns_clean_fail_for_terminal_session_without_nodes() -> None:
-    """A FAILED session with no nodes returns a FAIL decision, not a crash.
+    """A cancelled terminal session with no nodes returns FAIL, not a crash.
 
     Regression for PLAN-20260612-001 D1: the terminal-status branch in
     ``run_session`` dereferenced ``session.nodes.get("", None).status`` when
@@ -218,13 +285,13 @@ async def test_run_session_returns_clean_fail_for_terminal_session_without_nodes
     agent = OrchestratorAgent(provider=MockProvider(), control=plane, workflow=blueprint)
     session = await service.create_session(blueprint)
     await service.mark_session_running(session.id)
-    await service.fail_session(session.id, error="failed before any node existed")
+    await service.cancel_session(session.id)
 
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.FAIL
     assert decision.node_status is NodeStatus.FAILED
-    assert decision.error == "failed before any node existed"
+    assert decision.error is None
 
 
 @pytest.mark.asyncio
@@ -236,7 +303,6 @@ async def test_run_session_returns_clean_complete_for_terminal_session_without_n
     agent = OrchestratorAgent(provider=MockProvider(), control=plane, workflow=blueprint)
     session = await service.create_session(blueprint)
     await service.mark_session_running(session.id)
-    await service.complete_session(session.id)
 
     decision = await agent.run_session(session.id)
 
@@ -253,11 +319,41 @@ async def test_gate_halts_run_and_resume_continues() -> None:
             ScriptedTurn(content='{"draft": "..."}'),
         ]
     )
-    registry = GateRegistry()
-    registry.register(
-        HumanInLoopEvaluator(GateContract(name="review", applies_to_nodes=("write",)))
+    registry = GateRegistry(
+        (
+            HumanInLoopEvaluator(
+                GateContract(ref="review", applies_to_nodes=("write",))
+            ),
+        ),
+        profile_ref="test.review-profile",
     )
-    agent, service = _wire(provider=backend, gate_fn=registry.to_gate_fn())
+    review_policy = NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=registry.profile.ref,
+        profile_version=registry.profile.version,
+        profile_digest=registry.profile.digest,
+    )
+    service = SessionService(InMemorySessionStore())
+    agent = OrchestratorAgent(
+        provider=backend,
+        control=ControlPlane(service, gate_fn=registry.to_gate_fn()),
+        workflow=WorkflowBlueprint(
+            name="review-flow",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="plan",
+                    role="planner",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+                WorkflowNodeSpec(
+                    key="write",
+                    role="writer",
+                    requires=("plan",),
+                    gate_policy=review_policy,
+                ),
+            ),
+        ),
+    )
 
     session = await agent.start_session()
     halted = await agent.run_session(session.id)
@@ -410,7 +506,7 @@ async def test_executor_prompt_requires_memory_policy_opt_in() -> None:
 async def test_missing_prompt_uses_builtin_prompt_fallback() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"ok": true}')])
     service = SessionService(InMemorySessionStore())
-    plane = ControlPlane(service)
+    plane = _control(service)
     agent = OrchestratorAgent(
         provider=backend,
         control=plane,
@@ -445,10 +541,12 @@ async def test_unresolved_tool_calls_fail_session() -> None:
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.FAIL
-    assert "unresolved tool calls: search" in (decision.error or "")
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.FAILED
-    assert "unresolved tool calls: search" in (s.error_message or "")
+    admitted = s.nodes["plan"].latest_attempt().admitted_outcome
+    assert admitted is not None
+    assert admitted.failure is FailureCategory.UNKNOWN
+    assert "unresolved tool calls: search" in (admitted.report.error or "")
 
 
 @pytest.mark.asyncio
@@ -472,7 +570,7 @@ async def test_tool_runner_executes_calls_and_feeds_results_back(tmp_path) -> No
     )
     tools = build_default_tool_registry(context=ToolContext(artifact_root=tmp_path, dry_run=True))
     service = SessionService(InMemorySessionStore())
-    plane = ControlPlane(service)
+    plane = _control(service)
     agent = OrchestratorAgent(
         provider=backend,
         control=plane,
@@ -553,10 +651,16 @@ async def test_tool_drain_executes_identical_new_calls_with_distinct_request_ids
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=WorkflowBlueprint(
             name="reuse-flow",
-            nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="writer",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
         ),
         tool_provider=tools,
         tool_runner=tools,
@@ -637,10 +741,16 @@ async def test_tool_drain_keeps_distinct_intents_separate(tmp_path) -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=WorkflowBlueprint(
             name="distinct-flow",
-            nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="writer",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
         ),
         tool_provider=tools,
         tool_runner=tools,
@@ -707,10 +817,16 @@ async def test_tool_drain_does_not_reuse_failed_result(tmp_path) -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=WorkflowBlueprint(
             name="failed-reuse-flow",
-            nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="writer",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
         ),
         tool_provider=tools,
         tool_runner=tools,
@@ -775,7 +891,7 @@ async def test_tool_result_trace_is_redacted_without_changing_model_input(tmp_pa
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=_linear_blueprint(),
         tool_provider=tools,
         tool_runner=tools,
@@ -861,7 +977,7 @@ async def test_tool_runner_records_failed_tool_execution_in_ledger(tmp_path) -> 
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=_linear_blueprint(),
         tool_provider=tools,
         tool_runner=tools,
@@ -912,7 +1028,7 @@ async def test_unknown_execution_mode_fails_closed() -> None:
     service = SessionService(store)
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=WorkflowBlueprint(
             name="bogus-mode-flow",
             nodes=(
@@ -976,13 +1092,14 @@ async def test_subagent_tool_call_records_child_origin(tmp_path) -> None:
     )
     agent = OrchestratorAgent(
         provider=provider,
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=WorkflowBlueprint(
             name="subagent-tool-flow",
             nodes=(
                 WorkflowNodeSpec(
                     key="delegate",
                     role="tool_child",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
                     config={"execution_mode": "subagent"},
                 ),
             ),
@@ -1058,7 +1175,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
     ).to_workflow_node()
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=_control(service),
         workflow=WorkflowBlueprint(name="native-team-flow", nodes=(node,)),
         emitter=Emitter([observer]),
     )
@@ -1170,7 +1287,7 @@ class _TurnLeaseRecoverySpyControl(ControlPlane):
     """
 
     def __init__(self, service: SessionService) -> None:
-        super().__init__(service)
+        super().__init__(service, gate_fn=_default_gate_fn())
         self.turn_recovery_calls = 0
 
     async def recover_expired_turn_leases(self, session_id: str):  # type: ignore[override]

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
+from hydramind.control.episode_contracts import (
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+)
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -48,7 +53,7 @@ class NativeTeamMemberRunner:
         available_tools: list[ToolSpec] | None,
         seed_messages: tuple[Message, ...] = (),
         member_strategy: MemberTurnStrategy,
-    ) -> dict[str, Any]:
+    ) -> NativeTeamMemberResult:
         tools = tools_for_agent(available_tools, member)
         instructions = member.instructions or request.system
         subagent = await self._subagent_spawner.spawn(
@@ -73,7 +78,7 @@ class NativeTeamMemberRunner:
                 "team member tool calls require a configured tool runner: "
                 f"{team.id}/{member.id}"
             )
-        result, drained_tool_calls = await member_strategy.drive_member(
+        turn_result = await member_strategy.drive_member(
             subagent=subagent,
             request=request,
             first_result=result,
@@ -81,20 +86,32 @@ class NativeTeamMemberRunner:
             agent_role=member.role,
             tool_origin=origin,
         )
+        result = turn_result.invocation
         if result.tool_calls:
             raise RuntimeError(
                 "unresolved team member tool calls: "
                 f"{team.id}/{member.id}: {tool_call_names(result.tool_calls)}"
             )
         summary = await subagent.close()
-        return member_result_payload(
-            member=member,
-            subagent_id=subagent.id,
-            result=result,
-            summary=summary,
-            drained_tool_calls=drained_tool_calls,
-            member_strategy=member_strategy.name,
+        return NativeTeamMemberResult(
+            payload=member_result_payload(
+                member=member,
+                subagent_id=subagent.id,
+                result=result,
+                summary=summary,
+                drained_tool_calls=turn_result.drained_tool_calls,
+                member_strategy=member_strategy.name,
+            ),
+            model_invocations=turn_result.model_invocations,
+            tool_evidence=turn_result.tool_evidence,
         )
+
+
+@dataclass(frozen=True)
+class NativeTeamMemberResult:
+    payload: dict[str, Any]
+    model_invocations: tuple[ModelInvocationEvidence, ...]
+    tool_evidence: tuple[ToolCallEvidence, ...]
 
 
 def member_parent_metadata(
@@ -161,4 +178,4 @@ def tool_call_names(tool_calls: tuple[ToolCall, ...]) -> str:
     return ", ".join(call.name for call in tool_calls) or "<unknown>"
 
 
-__all__ = ["NativeTeamMemberRunner"]
+__all__ = ["NativeTeamMemberResult", "NativeTeamMemberRunner"]

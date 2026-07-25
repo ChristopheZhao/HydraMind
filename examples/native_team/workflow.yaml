@@ -27,6 +27,11 @@ nodes:
     description: >-
       Run a research -> analysis -> writing pipeline that produces a verified
       one-page brief artifact.
+    gate_policy:
+      mode: required
+      profile_ref: hydramind.gate-profile.required-verifier
+      profile_version: "1"
+      profile_digest: sha256:a13219289df12aea266ad678f113d200fa9f478ad73e30a9ea9e4ec01bf6f52b
     # Tools available to this node's members. `artifact.write_text` lets the
     # writer persist the deliverable under the artifact root.
     tools:

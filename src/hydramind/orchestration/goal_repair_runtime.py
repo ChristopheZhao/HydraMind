@@ -16,7 +16,6 @@ from hydramind.control import (
 from hydramind.orchestration.goal_repair import (
     feedback_for_replan,
     gate_has_failed_verifiers,
-    should_approve_current_after_replan,
 )
 from hydramind.orchestration.planning import PlanDelta
 
@@ -60,19 +59,7 @@ class GoalRepairRuntime:
             return decision
         gate = await self._gate_for_decision(session_id, decision)
         feedback = feedback_for_replan(gate, decision.payload)
-        delta = await self._revise_goal_session(session_id, feedback)
-        if should_approve_current_after_replan(decision, gate, delta):
-            payload = {
-                **decision.payload,
-                "original_action": decision.action.value,
-                "replan_applied_before_approval": True,
-            }
-            return decision.model_copy(
-                update={
-                    "action": DecisionAction.APPROVE,
-                    "payload": payload,
-                }
-            )
+        await self._revise_goal_session(session_id, feedback)
         return decision
 
     async def maybe_auto_repair(
@@ -123,26 +110,6 @@ def repair_decision_for_delta(
 ) -> GateDecisionInput:
     """Build the gate decision that records an agent-applied repair."""
 
-    if should_approve_current_after_replan(
-        GateDecisionInput(
-            gate_id=gate.id,
-            action=DecisionAction.REPLAN,
-            actor="orchestrator",
-            payload={"approve_current_after_replan": True},
-        ),
-        gate,
-        delta,
-    ):
-        return GateDecisionInput(
-            gate_id=gate.id,
-            action=DecisionAction.APPROVE,
-            actor="orchestrator",
-            rationale="agent-driven verifier feedback repair",
-            payload={
-                "original_action": DecisionAction.REPLAN.value,
-                "replan_applied_before_approval": True,
-            },
-        )
     return GateDecisionInput(
         gate_id=gate.id,
         action=DecisionAction.REPLAN,

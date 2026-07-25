@@ -308,8 +308,11 @@ codebase, the invariants, and the docs agree.
 
 **Decision (what was realized).**
 - **S92 control-as-recorder** — control records agent-driven outcomes; it no longer scans
-  `all_terminal` or completes the session itself. `ControlPlane.record_session_complete` is
-  the only session-terminal path; the orchestrator decides completion.
+  `all_terminal` or invents session completion itself. S3 later replaced the
+  direct terminal recorder with
+  `ControlPlane.consume_session_transition_proposal`: the orchestrator decides
+  that the DAG is exhausted, while Control validates the typed proposal,
+  session-scoped `GateResult`, and committed-node evidence in one atomic write.
 - **S93 harness interaction primitive** — the `parent_context.seed_messages` seam is honest
   across all backends; input-keyed `MockBackend` record/replay is the offline-determinism
   backbone; backend capability declarations are honest.

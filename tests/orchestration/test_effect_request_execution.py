@@ -9,6 +9,7 @@ from hydramind.control import (
     ControlPlane,
     EffectRequestScope,
     EffectRequestStatus,
+    ExecutionLeaseMode,
     InMemorySessionStore,
     SessionService,
     SessionStore,
@@ -38,10 +39,19 @@ async def _noop_emit(
 
 
 async def _unused_invoke(**_kwargs: Any) -> InvocationResult:
-    return InvocationResult(content="", stop_reason=StopReason.END_TURN)
+    return InvocationResult(
+        provider_id="effect-test",
+        content="",
+        stop_reason=StopReason.END_TURN,
+    )
 
 
-async def _runtime(handler, *, store: SessionStore | None = None):
+async def _runtime(
+    handler,
+    *,
+    store: SessionStore | None = None,
+    lease_mode: ExecutionLeaseMode = ExecutionLeaseMode.NO_LEASE,
+):
     service = SessionService(store or InMemorySessionStore())
     control = ControlPlane(service)
     session = await service.create_session(
@@ -55,6 +65,8 @@ async def _runtime(handler, *, store: SessionStore | None = None):
     execution = await service.start_node_execution(
         session.id,
         "work",
+        harness_id="effect-loop-test",
+        lease_mode=lease_mode,
         trace_id="trace-effect",
     )
     registry = ToolRegistry(
@@ -141,6 +153,9 @@ async def test_identical_new_calls_and_url_secret_variants_all_execute() -> None
     stored = await service.get_session(session.id)
     requests = list(stored.effect_requests.values())
     assert len({item.request_id for item in requests}) == 3
+    assert {item.effect_request_id for item in results} == {
+        item.request_id for item in requests
+    }
     assert requests[0].intent_digest == requests[1].intent_digest
     assert requests[0].intent_digest != requests[2].intent_digest
     assert all(item.status is EffectRequestStatus.SUCCEEDED for item in requests)
@@ -209,6 +224,7 @@ async def test_redelivery_refs_are_occurrence_and_round_scoped() -> None:
         await _execute(loop, registry, session.id, execution.id, (original,))
     )[0]
     request = next(iter((await service.get_session(session.id)).effect_requests.values()))
+    assert original_result.effect_request_id == request.request_id
     redeliveries = (
         EffectRequestRedeliveryRef(
             round_no=2,
@@ -240,6 +256,12 @@ async def test_redelivery_refs_are_occurrence_and_round_scoped() -> None:
 
     assert count == 3
     assert mixed_results[0].content == original_result.content
+    assert mixed_results[0].effect_request_id == request.request_id
+    assert mixed_results[1].effect_request_id != request.request_id
+    assert stale_round_result[0].effect_request_id not in {
+        request.request_id,
+        mixed_results[1].effect_request_id,
+    }
     assert mixed_results[1].content != original_result.content
     assert stale_round_result[0].content not in {
         original_result.content,
@@ -293,6 +315,8 @@ async def test_explicit_same_request_id_reuses_only_its_success() -> None:
     assert second_result.tool_call_id == "call-redelivery"
     assert second_result.content == first_result.content
     assert second_result.is_error is False
+    assert first_result.effect_request_id == request.request_id
+    assert second_result.effect_request_id == request.request_id
     stored = await service.get_session(session.id)
     assert len(stored.effect_requests) == 1
     assert len(stored.nodes["work"].latest_attempt().tool_executions) == 1
@@ -336,6 +360,8 @@ async def test_explicit_failed_and_unknown_requests_fail_closed_without_handler(
     )[0]
     assert first_failed.is_error is True
     assert second_failed.is_error is True
+    assert first_failed.effect_request_id == failed_request.request_id
+    assert second_failed.effect_request_id == failed_request.request_id
     assert failed_count == 1
 
     unknown_count = 0
@@ -345,7 +371,10 @@ async def test_explicit_failed_and_unknown_requests_fail_closed_without_handler(
         unknown_count += 1
         return ToolExecutionResult.ok({"unexpected": True})
 
-    service, control, registry, loop, session, execution = await _runtime(unknown_handler)
+    service, control, registry, loop, session, execution = await _runtime(
+        unknown_handler,
+        lease_mode=ExecutionLeaseMode.LEASED,
+    )
     leased = await service.grant_execution_lease(
         session.id,
         "work",
@@ -408,6 +437,7 @@ async def test_explicit_failed_and_unknown_requests_fail_closed_without_handler(
     )[0]
     assert unknown_result.is_error is True
     assert "unknown" in unknown_result.content
+    assert unknown_result.effect_request_id == request.request_id
     assert unknown_count == 0
 
 

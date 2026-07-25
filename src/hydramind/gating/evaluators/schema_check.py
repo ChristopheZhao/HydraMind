@@ -6,8 +6,14 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ValidationError
 
-from hydramind.control.models import AgentReport, Gate, NodeState, RuntimeSession
-from hydramind.control.states import GateOutcome
+from hydramind.control import (
+    ExecutionEpisodeOutcome,
+    FeedbackRecord,
+    GateEvaluatorResult,
+    GateVerdict,
+    NodeState,
+    RuntimeSession,
+)
 from hydramind.gating.base import GateContract
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -23,7 +29,7 @@ class SchemaCheckEvaluator:
     """
 
     def __init__(self, contract: GateContract, schema: type[BaseModel]) -> None:
-        self.name = f"schema_check:{contract.name}"
+        self.name = f"schema_check:{contract.ref}"
         self.contract = contract
         self._schema = schema
 
@@ -31,24 +37,32 @@ class SchemaCheckEvaluator:
         self,
         session: RuntimeSession,
         node: NodeState,
-        report: AgentReport,
-    ) -> Gate | None:
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult:
+        del session, node
         try:
-            self._schema.model_validate(report.output)
-        except ValidationError as e:
-            return Gate(
-                name=self.contract.name,
-                node_key=node.key,
-                outcome=GateOutcome.REQUIRES_DECISION,
-                detail={
-                    "evaluator": self.name,
-                    "schema": self._schema.__name__,
-                    "errors": e.errors(),
-                },
+            self._schema.model_validate(outcome.report.output)
+        except ValidationError:
+            return GateEvaluatorResult(
+                evaluator_ref=self.name,
+                contract_ref=self.contract.ref,
+                contract_version=self.contract.version,
+                contract_digest=self.contract.digest,
+                verdict=GateVerdict.REQUIRES_DECISION,
+                feedback=(
+                    FeedbackRecord(
+                        source=self.name,
+                        message=f"{self._schema.__name__} validation failed",
+                        severity="error",
+                    ),
+                ),
+                reason_code="schema_validation_failed",
             )
-        return Gate(
-            name=self.contract.name,
-            node_key=node.key,
-            outcome=GateOutcome.PASS,
-            detail={"evaluator": self.name, "schema": self._schema.__name__},
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            verdict=GateVerdict.PASS,
+            reason_code="schema_validation_proven",
         )

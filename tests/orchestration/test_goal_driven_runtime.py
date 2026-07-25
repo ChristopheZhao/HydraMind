@@ -7,11 +7,13 @@ import json
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
     ControlPlane,
     DecisionAction,
-    Gate,
+    FailureCategory,
     GateDecisionInput,
-    GateOutcome,
+    GateVerdict,
     InMemorySessionStore,
     NodeStatus,
     RuntimeDecisionKind,
@@ -49,6 +51,14 @@ from hydramind.orchestration.planning_payloads import plan_name
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import ToolContext, build_default_tool_registry
 from tests.goal_control import goal_session_service
+
+
+def _verifier_gate_fn():
+    return GateRegistry(
+        [VerifierFeedbackEvaluator()],
+        profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+    ).to_gate_fn()
 
 
 class StubGoalPlanner:
@@ -275,7 +285,7 @@ async def test_goal_driven_run_completes_without_workflow_yaml() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
     )
 
@@ -304,7 +314,7 @@ async def test_goal_driven_executor_receives_opted_in_memory_context() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
         memory_retriever=StoreMemoryContextRetriever(store),
         prompts=PromptLibrary(
@@ -351,7 +361,7 @@ async def test_goal_without_available_tools_exposes_no_default_tools(tmp_path) -
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
         tool_provider=tools,
         tool_runner=tools,
@@ -387,7 +397,7 @@ async def test_goal_tools_are_limited_to_declared_task_scope(tmp_path) -> None:
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
         tool_provider=tools,
         tool_runner=tools,
@@ -434,7 +444,7 @@ async def test_goal_verifier_runner_passes_expected_artifact(tmp_path) -> None:
         provider=backend,
         control=ControlPlane(
             service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+            gate_fn=_verifier_gate_fn(),
         ),
         planner=StubGoalPlanner(),
         tool_provider=tools,
@@ -461,7 +471,7 @@ async def test_goal_verifier_runner_passes_expected_artifact(tmp_path) -> None:
 
     output = session.nodes["work"].latest_attempt().output
     assert session.status is SessionStatus.COMPLETED
-    assert output["_verifier_results"][0]["passed"] is True
+    assert output["_verifier_results"][0]["proof_status"] == "proven"
     assert output["_verifier_results"][0]["evidence_refs"] == ["reports/done.txt"]
 
 
@@ -476,7 +486,7 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
         provider=backend,
         control=ControlPlane(
             service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+            gate_fn=_verifier_gate_fn(),
         ),
         planner=StubGoalPlanner(),
         tool_provider=tools,
@@ -504,8 +514,8 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
     assert session.status is SessionStatus.WAITING_GATE
     assert gate is not None
     assert gate.name == "verifier_feedback"
-    assert gate.outcome is GateOutcome.REQUIRES_DECISION
-    assert output["_verifier_results"][0]["passed"] is False
+    assert gate.result.verdict is GateVerdict.REQUIRES_DECISION
+    assert output["_verifier_results"][0]["proof_status"] == "failed"
     assert output["_feedback"][0]["suggested_action"] == "revise"
 
 
@@ -538,7 +548,7 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
         provider=backend,
         control=ControlPlane(
             service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+            gate_fn=_verifier_gate_fn(),
         ),
         planner=planner,
         tool_provider=tools,
@@ -616,7 +626,7 @@ async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
         provider=backend,
         control=ControlPlane(
             service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+            gate_fn=_verifier_gate_fn(),
         ),
         planner=planner,
         tool_provider=tools,
@@ -650,97 +660,37 @@ async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
     assert first_gate.decision.actor == "orchestrator"
     assert "missing expected artifact" in planner.feedback_seen[0]
     assert (tmp_path / "reports" / "done.txt").exists()
-    assert work.latest_attempt().output["_verifier_results"][0]["passed"] is True
+    assert (
+        work.latest_attempt().output["_verifier_results"][0]["proof_status"]
+        == "proven"
+    )
 
 
 @pytest.mark.asyncio
-async def test_required_tool_feedback_routes_to_missing_tool_node(tmp_path) -> None:
+async def test_goal_admission_rejects_required_tools_until_typed_contract() -> None:
     service = goal_session_service()
-    planner = RequiredToolRoutingPlanner()
-    backend = MockProvider(
-        scripted=[
-            ScriptedTurn(
-                content="",
-                tool_calls=(
-                    ToolCall(
-                        id="search-1",
-                        name="search.web",
-                        arguments={"query": "HydraMind", "count": 1},
-                    ),
-                ),
-                stop_reason=StopReason.TOOL_USE,
-            ),
-            ScriptedTurn(content='{"search_done": true}'),
-            ScriptedTurn(
-                content="",
-                tool_calls=(
-                    ToolCall(
-                        id="image-1",
-                        name="image.generate",
-                        arguments={"prompt": "HydraMind architecture diagram"},
-                    ),
-                ),
-                stop_reason=StopReason.TOOL_USE,
-            ),
-            ScriptedTurn(content='{"image_done": true}'),
-        ]
+    goal = GoalSpec(
+        objective="Search, then generate an image.",
+        available_tools=("search.web", "image.generate"),
+        required_tools=("search.web", "image.generate"),
     )
-    tools = build_default_tool_registry(
-        context=ToolContext(artifact_root=tmp_path, dry_run=True)
-    )
-    agent = GoalDrivenOrchestratorAgent(
-        provider=backend,
-        control=ControlPlane(
-            service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+    proposal = ExecutionPlan(
+        name="required-tool-admission",
+        goal=goal,
+        tasks=(
+            PlanTaskSpec(
+                key="search",
+                role="researcher",
+                tools=("search.web",),
+            ),
         ),
-        planner=planner,
-        tool_provider=tools,
-        tool_runner=tools,
-        max_repair_attempts=1,
-    )
+    ).to_goal_workflow_proposal()
 
-    session = await agent.run_goal(
-        GoalSpec(
-            objective="Search, then generate an image.",
-            available_tools=("search.web", "image.generate"),
-            required_tools=("search.web", "image.generate"),
-        )
-    )
-
-    search = session.nodes["search"]
-    image = session.nodes["use_image_generate"]
-    search_tools = [
-        tool.tool_name
-        for attempt in search.attempts
-        for tool in attempt.tool_executions
-    ]
-    image_tools = [
-        tool.tool_name
-        for attempt in image.attempts
-        for tool in attempt.tool_executions
-    ]
-
-    assert session.status is SessionStatus.COMPLETED
-    assert search_tools == ["search.web"]
-    assert image_tools == ["image.generate"]
-    assert any("image.generate" in item for item in planner.feedback_seen)
-    assert search.gates[0].decision is not None
-    assert search.gates[0].decision.action is DecisionAction.APPROVE
-    assert search.gates[0].decision.payload["original_action"] == "replan"
-    assert recover_goal_execution_plan(session).tasks[1].key == "use_image_generate"
-    assert session.metadata["workflow_revisions"][-1]["added_node_keys"] == [
-        "use_image_generate"
-    ]
-    assert [
-        [tool.name for tool in invocation["tools"]]
-        for invocation in backend.invocations
-    ] == [
-        ["search.web"],
-        ["search.web"],
-        ["image.generate"],
-        ["image.generate"],
-    ]
+    with pytest.raises(
+        ValueError,
+        match="required_tools is unsupported until a typed required-effect",
+    ):
+        await service.create_goal_session(proposal)
 
 
 @pytest.mark.asyncio
@@ -758,7 +708,7 @@ async def test_agent_declines_repair_surfaces_gate(tmp_path) -> None:
         provider=backend,
         control=ControlPlane(
             service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+            gate_fn=_verifier_gate_fn(),
         ),
         planner=StubGoalPlanner(),
         verifier_runner=TaskContractVerifierRunner(tmp_path),
@@ -803,7 +753,7 @@ async def test_repair_disabled_when_max_attempts_zero(tmp_path) -> None:
         provider=backend,
         control=ControlPlane(
             service,
-            gate_fn=GateRegistry([VerifierFeedbackEvaluator()]).to_gate_fn(),
+            gate_fn=_verifier_gate_fn(),
         ),
         planner=planner,
         verifier_runner=TaskContractVerifierRunner(tmp_path),
@@ -856,7 +806,7 @@ async def test_undeclared_tool_call_fails_goal_node(tmp_path) -> None:
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
         tool_provider=tools,
         tool_runner=tools,
@@ -870,7 +820,12 @@ async def test_undeclared_tool_call_fails_goal_node(tmp_path) -> None:
     )
 
     assert session.status is SessionStatus.FAILED
-    assert "unauthorized tool calls: image.generate" in (session.error_message or "")
+    attempt = session.nodes["work"].latest_attempt()
+    assert attempt.admitted_outcome is not None
+    assert attempt.admitted_outcome.failure is FailureCategory.UNKNOWN
+    assert "unauthorized tool calls: image.generate" in (
+        attempt.admitted_outcome.report.error or ""
+    )
 
 
 def test_execution_plan_applies_delta_with_dependency_validation() -> None:
@@ -917,7 +872,7 @@ async def test_custom_planner_tool_scope_is_rejected_before_session_persistence(
     service = goal_session_service(store)
     agent = GoalDrivenOrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=HostileToolPlanner(),
     )
 
@@ -936,7 +891,7 @@ async def test_custom_planner_tool_scope_is_rejected_before_session_persistence(
 async def test_restarted_goal_agent_rejects_corrupted_authoritative_digest() -> None:
     store = InMemorySessionStore()
     service = goal_session_service(store)
-    control = ControlPlane(service)
+    control = ControlPlane(service, gate_fn=_verifier_gate_fn())
     creator = GoalDrivenOrchestratorAgent(
         provider=MockProvider(),
         control=control,
@@ -970,7 +925,7 @@ async def test_goal_session_applies_plan_delta_and_runs_added_task() -> None:
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
     )
 
@@ -1011,7 +966,7 @@ async def test_goal_plan_delta_removes_task_without_losing_node_history() -> Non
     backend = MockProvider(scripted=[ScriptedTurn(content='{"report": "done"}')])
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
     )
     session = await agent.start_goal(
@@ -1046,24 +1001,8 @@ async def test_goal_plan_delta_removes_task_without_losing_node_history() -> Non
 
 
 @pytest.mark.asyncio
-async def test_goal_plan_delta_update_requeues_changed_node_after_gate() -> None:
+async def test_goal_plan_delta_update_requeues_changed_node_after_gate(tmp_path) -> None:
     service = goal_session_service()
-    gate_count = 0
-
-    async def gate_once(session, node, report):
-        nonlocal gate_count
-        del session, report
-        if node.key == "research" and gate_count == 0:
-            gate_count += 1
-            return GateOutcome.REQUIRES_DECISION
-        return None
-
-    async def gate_fn(session, node, report):
-        outcome = await gate_once(session, node, report)
-        if outcome is None:
-            return None
-        return Gate(name="research_review", node_key=node.key, outcome=outcome)
-
     backend = MockProvider(
         scripted=[
             ScriptedTurn(content='{"research": "v1"}'),
@@ -1073,14 +1012,22 @@ async def test_goal_plan_delta_update_requeues_changed_node_after_gate() -> None
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service, gate_fn=gate_fn),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=UpdateResearchPlanner(),
+        verifier_runner=TaskContractVerifierRunner(tmp_path),
+        max_repair_attempts=0,
     )
     session = await agent.start_goal(
         GoalSpec(
             objective="Research then write",
             suggested_tasks=(
-                PlanTaskSpec(key="research", role="researcher"),
+                PlanTaskSpec(
+                    key="research",
+                    role="researcher",
+                    contract=TaskContract(
+                        expected_artifacts=("research-v1-proof.txt",),
+                    ),
+                ),
                 PlanTaskSpec(key="write", role="writer", requires=("research",)),
             ),
         )
@@ -1101,10 +1048,9 @@ async def test_goal_plan_delta_update_requeues_changed_node_after_gate() -> None
     stored = await service.get_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
-    assert [attempt.output for attempt in stored.nodes["research"].attempts] == [
-        {"research": "v1"},
-        {"research": "v2"},
-    ]
+    assert [
+        attempt.output["research"] for attempt in stored.nodes["research"].attempts
+    ] == ["v1", "v2"]
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
 
 
@@ -1119,12 +1065,21 @@ async def test_downstream_prompt_receives_upstream_context() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         workflow=WorkflowBlueprint(
             name="context-flow",
             nodes=(
-                WorkflowNodeSpec(key="plan", role="planner"),
-                WorkflowNodeSpec(key="write", role="writer", requires=("plan",)),
+                WorkflowNodeSpec(
+                    key="plan",
+                    role="planner",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+                WorkflowNodeSpec(
+                    key="write",
+                    role="writer",
+                    requires=("plan",),
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
             ),
         ),
         prompts=PromptLibrary(
@@ -1158,13 +1113,14 @@ async def test_subagent_execution_mode_reports_through_control() -> None:
     backend = MockProvider()
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         workflow=WorkflowBlueprint(
             name="subagent-flow",
             nodes=(
                 WorkflowNodeSpec(
                     key="research",
                     role="researcher",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
                     config={"execution_mode": "subagent"},
                 ),
             ),

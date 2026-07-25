@@ -82,6 +82,7 @@ async def test_invocation_events_preserve_team_runtime_detail(
         request=team_request,
         team=team,
         invocation=InvocationResult(
+            provider_id="team-test",
             content="final team response",
             stop_reason=StopReason.END_TURN,
             model_id="team",

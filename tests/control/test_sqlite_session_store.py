@@ -5,19 +5,43 @@ from __future__ import annotations
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    AgentReport,
+    CommittedNodeTransitionRef,
+    ControlPlane,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     SessionService,
     SessionStatus,
     SessionStoreConflictError,
+    SessionTransitionKind,
+    SessionTransitionProposal,
     SqliteSessionStore,
+    TransitionAuthorizationScope,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.gating import GateRegistry
 
 
 def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="sqlite-demo",
         nodes=(WorkflowNodeSpec(key="plan", role="planner"),),
+    )
+
+
+def _halt_blueprint() -> WorkflowBlueprint:
+    return WorkflowBlueprint(
+        name="sqlite-gate-result",
+        nodes=(
+            WorkflowNodeSpec(
+                key="plan",
+                role="planner",
+            ),
+        ),
     )
 
 
@@ -28,14 +52,14 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
 
     created = await service.create_session(_blueprint(), input_payload={"topic": "x"})
     await service.mark_session_running(created.id)
-    await service.complete_session(created.id, summary={"ok": True})
+    await service.cancel_session(created.id)
 
     reloaded_service = SessionService(SqliteSessionStore(db_path))
     reloaded = await reloaded_service.get_session(created.id)
 
-    assert reloaded.status is SessionStatus.COMPLETED
+    assert reloaded.status is SessionStatus.CANCELLED
     assert reloaded.input_payload == {"topic": "x"}
-    assert reloaded.summary_output == {"ok": True}
+    assert reloaded.summary_output == {}
     assert await store.all_ids() == [created.id]
 
 
@@ -83,3 +107,140 @@ async def test_sqlite_session_store_supports_memory_database() -> None:
 
     assert reloaded is not None
     assert reloaded.id == created.id
+
+
+async def test_sqlite_round_trip_preserves_gate_result_identity(tmp_path) -> None:
+    db_path = tmp_path / "gate-results.sqlite"
+    service = SessionService(SqliteSessionStore(db_path))
+    session = await service.create_session(_halt_blueprint())
+    plane = ControlPlane(service)
+    execution = await plane.open_node_execution(
+        session.id,
+        "plan",
+        harness_id="test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-sqlite-gate",
+    )
+    report = AgentReport(
+        node_key="plan",
+        agent_id="planner",
+        harness_id="test-harness",
+        execution_id=execution.id,
+        trace_id="trace-sqlite-gate",
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session.id,
+        node_key="plan",
+        execution_id=execution.id,
+        trace_id="trace-sqlite-gate",
+        harness_id="test-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="plan",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    decision = await plane.consume_execution_outcome(session.id, outcome)
+    assert decision.gate is not None
+    gate = decision.gate
+    result = gate.result
+    assert result.verdict.value == "not_proven"
+    reloaded = await SessionService(SqliteSessionStore(db_path)).get_session(session.id)
+    persisted_gate = reloaded.nodes["plan"].latest_gate()
+
+    assert persisted_gate is not None
+    assert persisted_gate.id == gate.id == result.id
+    assert persisted_gate.result == result
+    assert "id" not in persisted_gate.result.model_dump(mode="json")
+
+
+async def test_sqlite_round_trip_preserves_session_transition_evidence(
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "session-transition.sqlite"
+    service = SessionService(SqliteSessionStore(db_path))
+    session = await service.create_session(
+        WorkflowBlueprint(
+            name="sqlite-session-transition",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="plan",
+                    role="planner",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
+        )
+    )
+    registry = GateRegistry(
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    )
+    plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
+    execution = await plane.open_node_execution(
+        session.id,
+        "plan",
+        harness_id="test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-sqlite-session-transition",
+    )
+    report = AgentReport(
+        node_key="plan",
+        agent_id="planner",
+        harness_id="test-harness",
+        execution_id=execution.id,
+        trace_id="trace-sqlite-session-transition",
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session.id,
+        node_key="plan",
+        execution_id=execution.id,
+        trace_id="trace-sqlite-session-transition",
+        harness_id="test-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="plan",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    await plane.consume_execution_outcome(session.id, outcome)
+    running = await service.get_session(session.id)
+    attempt = running.nodes["plan"].latest_attempt()
+    assert attempt is not None
+    assert attempt.admitted_outcome_digest is not None
+    assert attempt.committed_gate_result is not None
+    assert attempt.transition_authorizations
+    proposal = SessionTransitionProposal(
+        session_id=session.id,
+        kind=SessionTransitionKind.COMPLETE,
+        workflow_version=running.workflow_version,
+        workflow_digest=running.workflow_digest,
+        committed_nodes=(
+            CommittedNodeTransitionRef(
+                node_key="plan",
+                execution_id=attempt.id,
+                outcome_digest=attempt.admitted_outcome_digest,
+                gate_result_id=attempt.committed_gate_result.id,
+                transition_authorization_digest=(
+                    attempt.transition_authorizations[-1].digest
+                ),
+            ),
+        ),
+        summary={"result": "persisted"},
+    )
+    await plane.consume_session_transition_proposal(session.id, proposal)
+
+    reloaded = await SessionService(SqliteSessionStore(db_path)).get_session(
+        session.id
+    )
+    commit = reloaded.committed_session_transition
+    assert reloaded.status is SessionStatus.COMPLETED
+    assert reloaded.summary_output == {"result": "persisted"}
+    assert commit is not None
+    assert commit.proposal == proposal
+    assert commit.gate_result.id == commit.authorization.gate_result_id
+    assert commit.authorization.scope is TransitionAuthorizationScope.SESSION
+    assert commit.authorization.proposal_digest == proposal.canonical_digest()

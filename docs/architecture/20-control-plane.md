@@ -28,8 +28,10 @@ RuntimeSession            (session-level SoT)
 ├── NodeState[*]          (per workflow node)
 │   ├── NodeExecution[*]  (control-owned execution records; `attempt_no` is retry metadata)
 │   │   └── ToolExecution[*] (durable redacted tool-call ledger for this execution)
-│   └── Gate[*]           (latest gate result(s) for the node)
-└── GateDecision[*]       (decisions applied to gates)
+│   │   ├── GateResult     (immutable proposal-bound authorization fact)
+│   │   └── TransitionAuthorization[*] (binding used by the committed transition)
+│   └── Gate[*]           (durable safety halts and optional external decision)
+└── SessionTransitionCommit (typed terminal proposal + GateResult + authorization)
 ```
 
 This mirrors the reference project's proven schema, with the video-specific
@@ -86,14 +88,14 @@ Valid transitions are enforced by `states.is_valid_transition(from_, to_)`. The 
 
 | Category | Methods | Notes |
 |---|---|---|
-| Lifecycle | `create_session`, `mark_session_running`, `mark_session_waiting_gate`, `mark_session_resuming`, `complete_session`, `fail_session`, `cancel_session` | Each validates state-machine legality |
-| Node | `start_node`, `mark_node_pending_gate`, `approve_node`, `mark_node_needs_revision`, `complete_node`, `fail_node`, `revise_back_to_queued` | Direct state transitions only |
+| Lifecycle | `create_session`, `mark_session_running`, `mark_session_waiting_gate`, `mark_session_resuming`, `cancel_session` | Terminal success enters only through `commit_session_transition`; terminal execution failure enters through `commit_execution_outcome` |
+| Node episode | `start_node`, `start_node_execution`, `validate_execution_outcome`, `commit_execution_outcome` | The commit writes admitted outcome, `GateResult`, authorization, attempt/node/session transition in one versioned put |
 | Workflow revision | `apply_workflow_revision` | Applies dynamic graph changes, preserves history, marks removed nodes `STALE`, and requeues changed/downstream nodes |
-| Execution | `start_node_execution` (`start_attempt` remains a compatibility alias), close via `complete_node` / `fail_node` | Opened before harness/tool runtime work; `attempt_no` is retry metadata |
-| Tool execution ledger | `record_tool_execution_started`, `record_tool_execution_completed` | Durable redacted record of tool calls under the active `NodeExecution`; observability remains evidence, not SoT |
+| Session transition | `validate_session_transition`, `commit_session_transition` | Validates the Orchestrator-owned proposal against the exact workflow and every committed node authorization, then commits once |
+| External gate decision | `commit_gate_decision` | Binds one stable decision identity to one halted `GateResult` and executes that result's original proposal in one put |
+| Effect/tool ledger | `prepare_effect_request`, `mark_effect_request_dispatched`, `complete_effect_request` | Durable redacted side-effect identity and result facts under the active execution |
 | Execution recovery | `recover_expired_node_executions` | Aborts expired leased `RUNNING` executions and requeues their nodes before worker redelivery scheduling |
 | Execution lease | `grant_execution_lease`, `assert_execution_lease`, `heartbeat_execution_lease`, `release_execution_lease` | Durable control-owned lease metadata for worker/runtime hosts; queue transports do not own lease authority |
-| Gate | `record_gate`, `apply_gate_decision` | Validated against `GateContract` (S3) |
 | Query | `get_session`, `get_node`, `get_latest_gate` | Read-only, returns deep-copied models |
 
 **Concurrency model (P0)**: single-writer per session. Node executions can now
@@ -117,14 +119,22 @@ reports. On redelivery, the orchestrator asks control to recover expired
 2. Optionally grants a worker execution lease for runtime-hosted work.
 3. Recovers expired leased executions before worker redelivery scheduling.
 4. Records tool-call started/completed facts under the active `NodeExecution`.
-5. Rejects reports for leased executions unless they carry the matching live lease token.
-6. Calls injected `GateFn`(s) (S3 will formalize as `GateEvaluator`).
-7. Converts gate outcomes, gate decisions, report errors, deriver output, or
-   explicit workflow-revision calls into typed `ApplyIntent` requests.
-8. Applies the intent through `SessionService`: complete, pause for gate, fail,
-   requeue/retry, or graph update. Unsupported transitions fail closed through
-   `ApplyIntent` validation or the state-transition matrix.
-9. Emits control transition events; detailed model/tool trajectory is emitted by orchestration/runtime observers under the same `execution_id`.
+5. Admits the complete frozen `ExecutionEpisodeOutcome` only when its execution,
+   Harness, trace, lease and effect evidence match Control-owned facts.
+6. Calls the injected `GateFn`; a missing callable produces a typed
+   `NOT_PROVEN` result rather than implicit completion.
+7. Commits the admitted outcome, `GateResult`, `TransitionAuthorization`, and
+   attempt/node/session transition through one `SessionService` put bound to the
+   exact session version evaluated by the gate.
+8. Applies a stable external `GateDecisionInput` through one atomic commit.
+   `APPROVE` executes the halted result's original COMPLETE, FAIL, or REQUEUE
+   proposal; it never substitutes unconditional completion.
+9. Accepts terminal success only as a typed `SessionTransitionProposal` emitted
+   by Orchestration after DAG exhaustion. Control validates exact workflow and
+   committed-node evidence, produces the session-scoped `GateResult`, and writes
+   the terminal session commit once.
+10. Emits transition events only after the durable write; observers remain
+    projections rather than an alternate state path.
 
 ```python
 class ControlPlane:
@@ -138,13 +148,17 @@ class ControlPlane:
         self, session_id: str, node_key: str, *, trace_id: str | None = None
     ) -> NodeExecution: ...
 
-    async def open_runtime_decision(
-        self, session_id: str, report: AgentReport
+    async def consume_execution_outcome(
+        self, session_id: str, outcome: ExecutionEpisodeOutcome
     ) -> RuntimeDecision: ...
 
     async def apply_decision(
         self, session_id: str, decision: GateDecisionInput
-    ) -> NodeState: ...
+    ) -> RuntimeDecision: ...
+
+    async def consume_session_transition_proposal(
+        self, session_id: str, proposal: SessionTransitionProposal
+    ) -> RuntimeDecision: ...
 
     async def apply_workflow_revision(
         self, session_id: str, revision: WorkflowRevision
@@ -159,14 +173,13 @@ class ControlPlane:
     async def record_tool_execution_completed(...) -> ToolExecution: ...
 ```
 
-`ApplyIntent` is the control facade's auditable transition request. It is a
-closed enum over `complete`, `pause`, `fail`, `requeue`, and
-`workflow_revision`. Report-derived transitions carry authorization metadata
-from the gate result or explicit control deriver; gate-resume transitions carry
-the applied `GateDecision`; graph updates must enter through
-`ControlPlane.apply_workflow_revision()`. Legacy `ApplyPayload` remains a
-deriver input shape for completed-node output and is normalized into
-`ApplyIntent` before mutation.
+`TransitionAuthorization` is an audit binding, not a second state machine.
+Callers cannot provide it. `SessionService` creates it only after matching an
+immutable node-episode or session `GateResult` (and, for a resumed node, the
+stable external gate decision) to the exact proposal and durable identities.
+There is no generic apply payload, coercion/defaulting layer, or direct terminal
+mutator. Workflow revision remains its own typed control operation; it is not
+smuggled through the transition authorization contract.
 
 `ToolExecution` stores the durable execution facts needed for post-crash
 diagnosis: `tool_call_id`, `tool_name`, round, redacted arguments, status,
@@ -183,7 +196,10 @@ When orchestration suppresses a duplicate successful tool call inside the same
 marked with `metadata.reused_result=true` plus the source tool-call id. That is
 runtime evidence for this execution only, not cross-node/session replay state.
 
-`GateFn` is a callable typed `(session: RuntimeSession, node: NodeState, report: AgentReport) -> GateResult | None`. S3 will introduce `GateEvaluator` as a richer Protocol over this.
+`GateFn` is typed `(session: RuntimeSession, node: NodeState,
+outcome: ExecutionEpisodeOutcome) -> Awaitable[GateResult]`. `GateEvaluator`
+implementations are side-effect free; only Control consumes the immutable,
+proposal-bound aggregate result.
 
 `WorkflowRevision` is the control-layer contract for dynamic planning. It takes
 old and revised `WorkflowBlueprint` values plus changed node keys, computes
@@ -198,8 +214,11 @@ These are checked by tests and enforced by code review:
 
 1. Only `SessionService` mutates `RuntimeSession` (or its sub-objects).
 2. `ControlPlane` calls `SessionService`; it never reaches into the store directly.
-3. `OrchestratorAgent` (S4) calls `ControlPlane.open_node_execution()` and `ControlPlane.open_runtime_decision()`; it never mutates `RuntimeSession` directly.
-4. `Harness` knows nothing about any of these types.
+3. `OrchestratorAgent` calls `ControlPlane.open_node_execution()` and
+   `ControlPlane.consume_execution_outcome()`; it never mutates
+   `RuntimeSession` directly or reduces an outcome back to a report.
+4. `ExecutionHarness` produces immutable episode contracts but never mutates
+   `RuntimeSession`, evaluates gates, or creates transition authorization.
 5. Workflow-specific node blueprints live in `WorkflowBlueprint` config, never hardcoded in this module.
 
 ## 6. What's Explicitly Out of P0

@@ -7,11 +7,15 @@ import json
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar
 
+from hydramind.control.gate_contracts import GatePolicyMode
 from hydramind.control.models import (
     GoalWorkflowProposal,
     TaskContract,
     WorkflowBlueprint,
     WorkflowNodeSpec,
+)
+from hydramind.control.verifier_contracts import (
+    task_contract_has_verification_obligation,
 )
 from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
 
@@ -33,7 +37,14 @@ class NodeExecutionMode(StrEnum):
 
 
 RESERVED_NODE_CONFIG_FIELDS = frozenset(
-    {"mas_agent", "mas_team", "tools", "execution_mode", "task_contract"}
+    {
+        "mas_agent",
+        "mas_team",
+        "tools",
+        "execution_mode",
+        "task_contract",
+        "gate_policy",
+    }
 )
 CONTROL_OWNED_PLAN_METADATA_KEYS = frozenset(
     {"goal", "execution_plan", "goal_plan_annotations"}
@@ -116,13 +127,22 @@ def _validate_node_config(node: WorkflowNodeSpec) -> None:
             raise ValueError(f"node {node.key!r} task_contract must be an object")
         _validate_task_contract_payload(raw_contract, node_key=node.key)
         try:
-            TaskContract.model_validate_json(
+            contract = TaskContract.model_validate_json(
                 json.dumps(raw_contract, ensure_ascii=False), strict=True
             )
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 f"node {node.key!r} has invalid task_contract: {exc}"
             ) from exc
+        if (
+            task_contract_has_verification_obligation(contract)
+            and node.gate_policy is not None
+            and node.gate_policy.mode is GatePolicyMode.NO_GATE_REQUIRED
+        ):
+            raise ValueError(
+                f"node {node.key!r} cannot declare NO_GATE_REQUIRED while its "
+                "TaskContract contains verification obligations"
+            )
 
 
 def _model_from_config(

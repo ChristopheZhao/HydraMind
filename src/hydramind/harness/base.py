@@ -69,6 +69,7 @@ class ToolResultBlock(BaseModel):
     tool_call_id: str
     content: str
     is_error: bool = False
+    effect_request_id: str | None = None
 
 
 class Message(BaseModel):
@@ -107,6 +108,7 @@ class InvocationResult(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    provider_id: str = Field(min_length=1)
     content: str
     tool_calls: tuple[ToolCall, ...] = ()
     stop_reason: StopReason

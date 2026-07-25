@@ -13,22 +13,24 @@ import pytest
 import hydramind.control.session_service as session_service_module
 import hydramind.runtime as runtime_module
 from hydramind.control import (
-    AgentReport,
+    BUILTIN_NO_GATE_POLICY,
     AttemptStatus,
     ControlPlane,
-    Gate,
-    GateOutcome,
+    ExecutionLeaseMode,
+    GatePolicyMode,
     GoalArtifactQualityContract,
     InMemorySessionStore,
-    NodeState,
+    NodeGatePolicy,
     NodeStatus,
     RuntimeSession,
     SessionService,
     SessionStatus,
     SqliteSessionStore,
+    VerifierProofStatus,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
 from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
@@ -99,10 +101,35 @@ class SlowMockProvider(MockProvider):
         return await super().complete(*args, **kwargs)
 
 
-def _workflow() -> WorkflowBlueprint:
+def _workflow(
+    gate_policy: NodeGatePolicy = BUILTIN_NO_GATE_POLICY,
+) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="worker-demo",
-        nodes=(WorkflowNodeSpec(key="plan", role="planner"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key="plan",
+                role="planner",
+                gate_policy=gate_policy,
+            ),
+        ),
+    )
+
+
+def _no_gate_fn():
+    return GateRegistry(
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    ).to_gate_fn()
+
+
+def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
+    profile = registry.profile
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=profile.ref,
+        profile_version=profile.version,
+        profile_digest=profile.digest,
     )
 
 
@@ -195,7 +222,7 @@ async def test_worker_host_runs_one_queued_session_and_acks() -> None:
     service = SessionService(InMemorySessionStore(), emitter=Emitter([observer]))
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"ok": true}')]),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     session = await agent.start_session()
@@ -241,7 +268,7 @@ async def test_worker_host_runs_with_redis_stream_queue_adapter() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"ok": true}')]),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     session = await agent.start_session()
@@ -276,7 +303,7 @@ async def test_worker_host_loop_drains_until_idle_limit() -> None:
                 ScriptedTurn(content='{"session": 2}'),
             ]
         ),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     first = await agent.start_session()
@@ -324,7 +351,7 @@ async def test_worker_host_loop_stops_when_requested_before_polling() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"unused": true}')]),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = InMemoryQueueAdapter()
@@ -355,7 +382,7 @@ async def test_worker_host_loop_stops_when_requested_after_delivery() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"ok": true}')]),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     session = await agent.start_session()
@@ -413,7 +440,7 @@ async def test_worker_host_loop_stops_at_max_iterations_with_work_remaining() ->
                 ScriptedTurn(content='{"session": 2}'),
             ]
         ),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     first = await agent.start_session()
@@ -447,7 +474,7 @@ async def test_worker_host_loop_counts_delivery_errors_and_preserves_retry() -> 
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = InMemoryQueueAdapter()
@@ -482,7 +509,7 @@ async def test_worker_host_loop_counts_dropped_delivery_errors() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = InMemoryQueueAdapter()
@@ -514,7 +541,7 @@ async def test_worker_host_loop_rejects_non_positive_limits() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     host = QueueExecutionHost(queue=InMemoryQueueAdapter(), orchestrator=agent)
@@ -533,7 +560,7 @@ async def test_worker_host_heartbeats_during_long_node_execution() -> None:
             delay_seconds=0.05,
             scripted=[ScriptedTurn(content='{"ok": true}')],
         ),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     session = await agent.start_session()
@@ -568,7 +595,7 @@ async def test_worker_host_recovers_expired_running_execution_on_redelivery(
 ) -> None:
     observer = ListObserver()
     service = SessionService(InMemorySessionStore(), emitter=Emitter([observer]))
-    control = ControlPlane(service)
+    control = ControlPlane(service, gate_fn=_no_gate_fn())
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"ok": true}')]),
         control=control,
@@ -580,6 +607,8 @@ async def test_worker_host_recovers_expired_running_execution_on_redelivery(
     execution = await control.open_node_execution(
         session.id,
         "plan",
+        harness_id="worker-host-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
         trace_id="trace-expired-worker",
     )
     await control.grant_node_execution_lease(
@@ -623,7 +652,7 @@ async def test_worker_host_redelivery_from_different_worker_recovers_expired_lea
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = SessionService(InMemorySessionStore())
-    control = ControlPlane(service)
+    control = ControlPlane(service, gate_fn=_no_gate_fn())
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"ok": true}')]),
         control=control,
@@ -635,6 +664,8 @@ async def test_worker_host_redelivery_from_different_worker_recovers_expired_lea
     execution = await control.open_node_execution(
         session.id,
         "plan",
+        harness_id="worker-host-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
         trace_id="trace-multi-worker",
     )
     await control.grant_node_execution_lease(
@@ -688,21 +719,15 @@ async def test_worker_host_redelivery_from_different_worker_recovers_expired_lea
 async def test_worker_host_releases_lease_when_gate_waits() -> None:
     observer = ListObserver()
     service = SessionService(InMemorySessionStore(), emitter=Emitter([observer]))
-
-    async def gate_fn(
-        session: RuntimeSession, node: NodeState, report: AgentReport
-    ) -> Gate | None:
-        del session, report
-        return Gate(
-            name="manual_review",
-            node_key=node.key,
-            outcome=GateOutcome.REQUIRES_DECISION,
-        )
+    gate_registry = GateRegistry(
+        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        profile_ref="test.gate-profile.manual-review",
+    )
 
     agent = OrchestratorAgent(
         provider=MockProvider(scripted=[ScriptedTurn(content='{"needs_review": true}')]),
-        control=ControlPlane(service, gate_fn=gate_fn),
-        workflow=_workflow(),
+        control=ControlPlane(service, gate_fn=gate_registry.to_gate_fn()),
+        workflow=_workflow(_policy_for(gate_registry)),
     )
     session = await agent.start_session()
     queue = InMemoryQueueAdapter()
@@ -739,7 +764,7 @@ async def test_worker_host_nacks_delivery_errors_for_retry() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = InMemoryQueueAdapter()
@@ -770,7 +795,7 @@ async def test_worker_host_can_drop_delivery_errors_without_retry() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = InMemoryQueueAdapter()
@@ -792,7 +817,7 @@ async def test_worker_host_reports_idle_when_queue_is_empty() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
 
@@ -815,7 +840,7 @@ async def test_worker_host_rejects_enqueue_only_queue_before_polling() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = CeleryQueueAdapter(celery_app=object())
@@ -832,7 +857,7 @@ async def test_worker_host_health_snapshot_reports_queue_liveness() -> None:
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(
         provider=MockProvider(),
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
     queue = InMemoryQueueAdapter(max_delivery_attempts=1)
@@ -897,7 +922,7 @@ async def test_runtime_queue_dead_letter_replay_fails_closed_without_support() -
         await replay_queue_dead_letters(queue_adapter=queue, limit=1)
 
 
-async def test_worker_goal_once_completes_when_artifact_satisfies_quality_contract(
+async def test_worker_goal_once_halts_when_typed_quality_evidence_is_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "goal.sqlite"
@@ -965,11 +990,19 @@ async def test_worker_goal_once_completes_when_artifact_satisfies_quality_contra
         planner_name="model",
     )
 
-    assert result.status == "completed", result
+    assert result.status == "waiting_gate", result
     refreshed = await SqliteSessionStore(store_path).get(session.id)
     assert refreshed is not None
-    assert refreshed.status is SessionStatus.COMPLETED
+    assert refreshed.status is SessionStatus.WAITING_GATE
     assert (artifact_root / "report.md").read_text(encoding="utf-8") == body
+    gate = refreshed.nodes["work"].latest_gate()
+    assert gate is not None
+    verifier_gate = next(
+        item
+        for item in gate.result.evaluator_results
+        if item.evaluator_ref == "verifier_feedback"
+    )
+    assert verifier_gate.reason_code == "verifier_coverage_mismatch"
 
 
 async def test_create_queued_goal_session_persists_runtime_overrides(
@@ -1323,8 +1356,8 @@ async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(
     assert gate is not None
     assert gate.name == "verifier_feedback"
     failed_names = {
-        item.get("name")
-        for item in gate.detail.get("failed_verifiers", [])
-        if isinstance(item, dict)
+        item.evaluator_ref
+        for item in gate.result.consumed_verifier_evidence
+        if item.proof_status is VerifierProofStatus.FAILED
     }
     assert "artifact.local_assets_contained" in failed_names

@@ -28,6 +28,8 @@ from typing import Any
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    ExecutionLeaseMode,
     GoalArtifactQualityContract,
     InMemorySessionStore,
     NodeAttempt,
@@ -141,16 +143,15 @@ def test_goal_spec_json_is_well_formed_object() -> None:
     assert any("不要只在" in item for item in payload["constraints"])
 
 
-def test_run_scenario_forwards_trace_and_budget_flags() -> None:
-    """The scenario wrapper must produce trace evidence and enough repair budget."""
+def test_run_scenario_fails_closed_until_required_effect_contract_exists() -> None:
+    """The scenario must not bypass its unimplemented required-effect contract."""
 
     script = RUN_SCENARIO_PATH.read_text(encoding="utf-8")
 
-    assert "TRACE_PATH=" in script
-    assert 'CLI_ARGS+=("--trace-path" "${TRACE_PATH}")' in script
-    assert 'CLI_ARGS+=("--max-tool-rounds" "${MAX_TOOL_ROUNDS}")' in script
-    assert 'CLI_ARGS+=("--max-auto-repairs" "${MAX_AUTO_REPAIRS}")' in script
-    assert "currently has no `--trace-path` flag" not in script
+    assert "reason: required_tools_unsupported" in script
+    assert "exit 3" in script
+    assert "CLI_ARGS" not in script
+    assert "exec " not in script
 
 
 def test_evidence_collector_module_exposes_main() -> None:
@@ -199,6 +200,8 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
     )
     attempt = NodeAttempt(
         node_key="writer",
+        harness_id="scenario-fixture-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         attempt_no=1,
         status=AttemptStatus.SUCCEEDED,
         tool_executions=[tool],
@@ -214,7 +217,13 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
     )
     blueprint = WorkflowBlueprint(
         name="goal_driven_session",
-        nodes=(WorkflowNodeSpec(key="writer", role="writer"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key="writer",
+                role="writer",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
     )
     return RuntimeSession(
         id="sess-fixture",

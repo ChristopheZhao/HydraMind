@@ -14,12 +14,33 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from hydramind.control.episode_contracts import (
+    AgentReport as AgentReport,
+)
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    SessionTransitionProposal,
+)
+from hydramind.control.episode_contracts import (
+    FeedbackRecord as FeedbackRecord,
+)
+from hydramind.control.episode_contracts import (
+    VerifierResult as VerifierResult,
+)
+from hydramind.control.gate_contracts import (
+    EpisodeGateSubject,
+    GateDisposition,
+    GateResult,
+    GateVerdict,
+    NodeGatePolicy,
+    canonical_contract_digest,
+)
 from hydramind.control.interaction_state import DurableInteraction
 from hydramind.control.states import (
-    ApplyIntentKind,
     AttemptStatus,
     DecisionAction,
     EffectRequestStatus,
+    ExecutionLeaseMode,
     GateOutcome,
     NodeStatus,
     SessionStatus,
@@ -48,6 +69,7 @@ class WorkflowNodeSpec(BaseModel):
         description="Other node keys that must complete before this one.",
     )
     goal_quality_target: bool = False
+    gate_policy: NodeGatePolicy | None = None
     config: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -78,7 +100,7 @@ class SemanticRubricCheck(BaseModel):
 
     name: str
     description: str = ""
-    min_score: float = 0.6
+    min_score: float = Field(default=0.6, ge=0.0, le=1.0)
 
 
 class SemanticRubric(BaseModel):
@@ -120,33 +142,6 @@ class TaskContract(BaseModel):
     verifier_refs: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
     quality_contract: GoalArtifactQualityContract | None = None
-
-
-class VerifierResult(BaseModel):
-    """Typed verifier feedback attached to an agent report."""
-
-    model_config = ConfigDict(frozen=True)
-
-    name: str
-    passed: bool
-    score: float | None = None
-    evidence_refs: tuple[str, ...] = ()
-    detail: dict[str, Any] = Field(default_factory=dict)
-    repair_instruction: str | None = None
-
-
-class FeedbackRecord(BaseModel):
-    """Task-level feedback that can drive revise/replan decisions."""
-
-    model_config = ConfigDict(frozen=True)
-
-    source: str
-    message: str
-    target_node_key: str | None = None
-    severity: str = "info"
-    suggested_action: DecisionAction | None = None
-    evidence_refs: tuple[str, ...] = ()
-    detail: dict[str, Any] = Field(default_factory=dict)
 
 
 class EffectRequestScope(BaseModel):
@@ -247,6 +242,8 @@ class NodeAttempt(BaseModel):
 
     id: str = Field(default_factory=lambda: _new_id("att"))
     node_key: str
+    harness_id: str = Field(min_length=1)
+    lease_mode: ExecutionLeaseMode
     attempt_no: int = 1
     trace_id: str | None = None
     status: AttemptStatus = AttemptStatus.RUNNING
@@ -259,6 +256,12 @@ class NodeAttempt(BaseModel):
     lease_owner: str | None = None
     last_heartbeat_at: datetime | None = None
     lease_expires_at: datetime | None = None
+    admitted_outcome_digest: str | None = None
+    admitted_outcome: ExecutionEpisodeOutcome | None = None
+    committed_gate_result: GateResult | None = None
+    transition_authorizations: list[TransitionAuthorization] = Field(
+        default_factory=list
+    )
 
     @property
     def execution_id(self) -> str:
@@ -269,27 +272,158 @@ NodeExecution = NodeAttempt
 
 
 class Gate(BaseModel):
-    """A recorded gate evaluation result attached to a node."""
+    """Durable wait/decision record around one immutable GateResult."""
 
-    id: str = Field(default_factory=lambda: _new_id("gate"))
-    name: str
-    node_key: str
-    outcome: GateOutcome
-    detail: dict[str, Any] = Field(default_factory=dict)
+    model_config = ConfigDict(extra="forbid")
+
+    result: GateResult
     created_at: datetime = Field(default_factory=_utc_now)
     decision: GateDecision | None = None
 
+    @model_validator(mode="after")
+    def _require_halt_result(self) -> Gate:
+        if self.result.disposition is not GateDisposition.SAFETY_HALT:
+            raise ValueError("durable Gate records require a safety-halt GateResult")
+        return self
+
+    @property
+    def id(self) -> str:
+        return self.result.id
+
+    @property
+    def node_key(self) -> str:
+        if not isinstance(self.result.subject, EpisodeGateSubject):
+            raise ValueError("durable node Gate cannot contain a session subject")
+        return self.result.subject.node_key
+
+    @property
+    def name(self) -> str:
+        halted = next(
+            (
+                item
+                for item in self.result.evaluator_results
+                if item.verdict is self.result.verdict
+            ),
+            self.result.evaluator_results[-1],
+        )
+        return halted.evaluator_ref
+
+    @property
+    def outcome(self) -> GateOutcome:
+        return (
+            GateOutcome.BLOCK
+            if self.result.verdict is GateVerdict.BLOCK
+            else GateOutcome.REQUIRES_DECISION
+        )
+
 
 class GateDecision(BaseModel):
-    """Authoritative decision applied to a gate."""
+    """Immutable external decision bound to one gate result and proposal."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(default_factory=lambda: _new_id("dec"))
-    gate_id: str
+    gate_result_id: str = Field(min_length=1)
+    original_proposal_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     action: DecisionAction
     actor: str = Field(..., description="who decided: agent id, human id, or 'system'")
     rationale: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=_utc_now)
+
+
+class TransitionAuthorizationSource(StrEnum):
+    """The immutable Control fact that authorized one durable transition."""
+
+    GATE_RESULT = "gate_result"
+    GATE_DECISION = "gate_decision"
+
+
+class TransitionAuthorizationScope(StrEnum):
+    NODE = "node"
+    SESSION = "session"
+
+
+class TransitionAuthorization(BaseModel):
+    """Typed binding from one gate fact to one committed transition.
+
+    Callers never provide this value. ``SessionService`` creates it only after
+    validating the referenced immutable result or decision against durable
+    session, node, execution, outcome, and proposal identity.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: TransitionAuthorizationScope = TransitionAuthorizationScope.NODE
+    source: TransitionAuthorizationSource
+    session_id: str = Field(min_length=1)
+    proposal_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    gate_result_id: str = Field(min_length=1)
+    node_key: str | None = None
+    execution_id: str | None = None
+    outcome_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+    workflow_version: str | None = None
+    workflow_digest: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+    )
+    gate_decision_id: str | None = None
+
+    @property
+    def digest(self) -> str:
+        return canonical_contract_digest(self.model_dump(mode="json"))
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> TransitionAuthorization:
+        if self.source is TransitionAuthorizationSource.GATE_RESULT:
+            if self.gate_decision_id is not None:
+                raise ValueError(
+                    "gate-result authorization cannot reference a gate decision"
+                )
+        elif self.gate_decision_id is None:
+            raise ValueError(
+                "gate-decision authorization requires gate_decision_id"
+            )
+        if self.scope is TransitionAuthorizationScope.NODE:
+            if not self.node_key or not self.execution_id or not self.outcome_digest:
+                raise ValueError(
+                    "node authorization requires node/execution/outcome identity"
+                )
+            if self.workflow_version is not None or self.workflow_digest is not None:
+                raise ValueError(
+                    "node authorization cannot carry workflow identity"
+                )
+        else:
+            if self.source is not TransitionAuthorizationSource.GATE_RESULT:
+                raise ValueError(
+                    "session authorization must reference a GateResult"
+                )
+            if not self.workflow_version or not self.workflow_digest:
+                raise ValueError(
+                    "session authorization requires workflow identity"
+                )
+            if (
+                self.node_key is not None
+                or self.execution_id is not None
+                or self.outcome_digest is not None
+            ):
+                raise ValueError(
+                    "session authorization cannot carry node episode identity"
+                )
+        return self
+
+
+class SessionTransitionCommit(BaseModel):
+    """Durable evidence for one authorized terminal session transition."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    proposal: SessionTransitionProposal
+    gate_result: GateResult
+    authorization: TransitionAuthorization
 
 
 class NodeState(BaseModel):
@@ -382,54 +516,7 @@ class RuntimeSession(BaseModel):
             "preview projection. Only SessionService mutates this."
         ),
     )
-
-
-# --- agent → control-plane wire types ----------------------------------------
-
-
-class AgentReport(BaseModel):
-    """What an orchestrator/agent reports after a turn.
-
-    The control plane consumes this to decide whether to apply, gate, or fail.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    node_key: str
-    agent_id: str
-    harness_id: str | None = Field(
-        default=None,
-        description="ExecutionHarness identity that produced this report.",
-    )
-    execution_id: str | None = None
-    trace_id: str | None = None
-    lease_token: str | None = None
-    output: dict[str, Any] = Field(default_factory=dict)
-    boundary_event: str | None = Field(
-        default=None,
-        description="Named lifecycle marker the agent emits (used by gates in S3).",
-    )
-    gate_triggers: tuple[str, ...] = Field(
-        default=(),
-        description="Gate names the agent thinks should fire. Advisory only.",
-    )
-    verifier_results: tuple[VerifierResult, ...] = ()
-    feedback: tuple[FeedbackRecord, ...] = ()
-    error: str | None = None
-
-    def persisted_output(self) -> dict[str, Any]:
-        """Return output plus typed feedback evidence for node execution storage."""
-
-        persisted = dict(self.output)
-        if self.verifier_results:
-            persisted["_verifier_results"] = [
-                item.model_dump(mode="json") for item in self.verifier_results
-            ]
-        if self.feedback:
-            persisted["_feedback"] = [
-                item.model_dump(mode="json") for item in self.feedback
-            ]
-        return persisted
+    committed_session_transition: SessionTransitionCommit | None = None
 
 
 class GateDecisionInput(BaseModel):
@@ -437,11 +524,13 @@ class GateDecisionInput(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    decision_id: str = Field(default_factory=lambda: _new_id("dec"))
     gate_id: str
     action: DecisionAction
     actor: str = "system"
     rationale: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=_utc_now)
 
 
 class WorkflowRevision(BaseModel):
@@ -481,133 +570,6 @@ class GoalWorkflowRevision(BaseModel):
     feedback_refs: tuple[str, ...] = ()
 
 
-class ApplyIntent(BaseModel):
-    """Typed control-plane transition request.
-
-    ``ControlPlane`` derives these from reports, gate outcomes, gate decisions,
-    or explicit control APIs, then applies them through ``SessionService``.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    kind: ApplyIntentKind
-    node_key: str | None = None
-    output: dict[str, Any] = Field(default_factory=dict)
-    error: str | None = None
-    gate: Gate | None = None
-    workflow_revision: WorkflowRevision | None = None
-    reason: str = ""
-    authorization: dict[str, Any] = Field(default_factory=dict)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @classmethod
-    def complete(
-        cls,
-        node_key: str,
-        *,
-        output: dict[str, Any] | None = None,
-        gate: Gate | None = None,
-        authorization: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ApplyIntent:
-        return cls(
-            kind=ApplyIntentKind.COMPLETE,
-            node_key=node_key,
-            output=output or {},
-            gate=gate,
-            authorization=authorization or {},
-            metadata=metadata or {},
-        )
-
-    @classmethod
-    def pause(
-        cls,
-        node_key: str,
-        *,
-        gate: Gate,
-        authorization: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ApplyIntent:
-        return cls(
-            kind=ApplyIntentKind.PAUSE,
-            node_key=node_key,
-            gate=gate,
-            authorization=authorization or {},
-            metadata=metadata or {},
-        )
-
-    @classmethod
-    def fail(
-        cls,
-        node_key: str,
-        *,
-        error: str,
-        gate: Gate | None = None,
-        authorization: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ApplyIntent:
-        return cls(
-            kind=ApplyIntentKind.FAIL,
-            node_key=node_key,
-            error=error,
-            gate=gate,
-            authorization=authorization or {},
-            metadata=metadata or {},
-        )
-
-    @classmethod
-    def requeue(
-        cls,
-        node_key: str,
-        *,
-        reason: str = "",
-        gate: Gate | None = None,
-        authorization: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ApplyIntent:
-        return cls(
-            kind=ApplyIntentKind.REQUEUE,
-            node_key=node_key,
-            reason=reason,
-            gate=gate,
-            authorization=authorization or {},
-            metadata=metadata or {},
-        )
-
-    @classmethod
-    def graph_update(
-        cls,
-        revision: WorkflowRevision,
-        *,
-        authorization: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ApplyIntent:
-        return cls(
-            kind=ApplyIntentKind.WORKFLOW_REVISION,
-            workflow_revision=revision,
-            authorization=authorization or {},
-            metadata=metadata or {},
-        )
-
-    @model_validator(mode="after")
-    def _validate_shape(self) -> ApplyIntent:
-        if self.kind is ApplyIntentKind.WORKFLOW_REVISION:
-            if self.workflow_revision is None:
-                raise ValueError("workflow revision intent requires workflow_revision")
-            if self.node_key is not None:
-                raise ValueError("workflow revision intent must not target a node")
-            return self
-
-        if self.node_key is None:
-            raise ValueError(f"{self.kind.value} intent requires node_key")
-        if self.kind is ApplyIntentKind.PAUSE and self.gate is None:
-            raise ValueError("pause intent requires gate")
-        if self.kind is ApplyIntentKind.FAIL and not self.error:
-            raise ValueError("fail intent requires error")
-        if self.workflow_revision is not None:
-            raise ValueError(f"{self.kind.value} intent must not carry workflow_revision")
-        return self
-
-
 # Resolve forward references between Gate and GateDecision.
 Gate.model_rebuild()
+NodeAttempt.model_rebuild()

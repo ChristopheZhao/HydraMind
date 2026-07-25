@@ -20,6 +20,7 @@ from hydramind.cli_support import (
     split_values,
 )
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
     ControlPlane,
     InMemorySessionStore,
     RuntimeSession,
@@ -27,6 +28,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.gating import GateRegistry
 from hydramind.harness import (
     Message,
     MessageRole,
@@ -158,7 +160,7 @@ def register_doctor_commands(subparsers: Any) -> None:
     )
     goal_scenario = doctor_sub.add_parser(
         "goal-scenario",
-        help="run a goal-driven scenario and validate required tool evidence",
+        help="report required-effect verification as temporarily unsupported",
     )
     goal_scenario.add_argument(
         "--env-file",
@@ -175,7 +177,7 @@ def register_doctor_commands(subparsers: Any) -> None:
     goal_scenario.add_argument(
         "--objective",
         default=None,
-        help="scenario objective; defaults to a required-tool exercise",
+        help="reserved scenario objective",
     )
     goal_scenario.add_argument(
         "--tool",
@@ -187,7 +189,7 @@ def register_doctor_commands(subparsers: Any) -> None:
         "--required-tool",
         action="append",
         default=[],
-        help="tool name or comma-separated tool names that must succeed",
+        help="required effect names; currently rejected fail-closed",
     )
     goal_scenario.add_argument(
         "--artifact-root",
@@ -366,7 +368,13 @@ async def _doctor_tool_loop(
         observer = ListObserver()
         emitter = Emitter([JsonlObserver(trace_path), observer])
         service = SessionService(InMemorySessionStore(), emitter=emitter)
-        control = ControlPlane(service)
+        control = ControlPlane(
+            service,
+            gate_fn=GateRegistry(
+                (),
+                profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+            ).to_gate_fn(),
+        )
         agent = OrchestratorAgent(
             provider=provider,
             control=control,
@@ -377,6 +385,7 @@ async def _doctor_tool_loop(
                         key="tool_loop",
                         role="executor",
                         description=f"Call {tool_name} and finalize.",
+                        gate_policy=BUILTIN_NO_GATE_POLICY,
                     ),
                 ),
             ),

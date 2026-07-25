@@ -220,7 +220,13 @@ async def test_replay_miss_falls_through_to_echo() -> None:
     known = [Message(role=MessageRole.USER, content="known")]
     key = invocation_fingerprint(known)
     replay = MockProvider(
-        replay={key: InvocationResult(content="hit", stop_reason=StopReason.END_TURN)}
+        replay={
+            key: InvocationResult(
+                provider_id="replay-test",
+                content="hit",
+                stop_reason=StopReason.END_TURN,
+            )
+        }
     )
     assert (await replay.complete(known)).content == "hit"
     miss = await replay.complete([Message(role=MessageRole.USER, content="unknown")])

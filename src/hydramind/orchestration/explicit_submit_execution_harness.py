@@ -14,7 +14,18 @@ from __future__ import annotations
 
 import json
 
-from hydramind.control.models import AgentReport
+from hydramind.control.episode_contracts import (
+    AgentReport,
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ModelInvocationEvidence,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    RecoverySignal,
+    RecoverySignalKind,
+    ToolCallEvidence,
+    VerifierProofStatus,
+)
 from hydramind.harness.base import InvocationResult, Message, MessageRole, ToolSpec
 from hydramind.orchestration.agent_context import AgentPromptContextBuilder
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
@@ -29,15 +40,7 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutor,
 )
 from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeOutcome,
     ExecutionEpisodeRequest,
-    FailureCategory,
-    ModelInvocationEvidence,
-    ProposedStateTransition,
-    ProposedTransitionKind,
-    RecoverySignal,
-    RecoverySignalKind,
-    ToolCallEvidence,
 )
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
@@ -101,7 +104,7 @@ class ExplicitSubmitExecutionHarness:
             request.agent_role,
         )
         tools = self._tools.tools_for(request.node_key) if self._tools else []
-        invocation = await self._collaboration.invoke_team(
+        collaboration_result = await self._collaboration.invoke_team(
             CollaborationExecutionRequest(
                 session_id=request.session.id,
                 node_key=request.node_key,
@@ -117,18 +120,24 @@ class ExplicitSubmitExecutionHarness:
             # through the explicit-submit strategy, not the default batch drain (M1).
             member_strategy=self._collaboration.explicit_submit_member_strategy,
         )
+        invocation = collaboration_result.invocation
         report = await self._build_report(
             request=request,
             invocation=invocation,
         )
         failure = _classify_report_failure(report)
         return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=report.lease_token,
             report=report,
             failure=failure,
             final_result=_final_result(report),
-            model_invocations=(
-                _model_invocation_evidence(invocation, round_no=0),
-            ),
+            model_invocations=collaboration_result.model_invocations,
+            tool_evidence=collaboration_result.tool_evidence,
             verifier_evidence=tuple(report.verifier_results),
             trace_event_refs=(f"{request.trace_id}:team:{self.name}",),
             proposed_transitions=_proposed_transitions(report, failure),
@@ -156,7 +165,13 @@ class ExplicitSubmitExecutionHarness:
             system=system,
             tools=tools or None,
         )
-        model_invocations = [_model_invocation_evidence(current, round_no=0)]
+        model_invocations = [
+            _model_invocation_evidence(
+                current,
+                round_no=0,
+                trace_id=request.trace_id,
+            )
+        ]
         tool_evidence: list[ToolCallEvidence] = []
         tool_origin = (
             subagent_tool_origin(current, request.agent_role)
@@ -192,7 +207,11 @@ class ExplicitSubmitExecutionHarness:
                     round_no=turn_no,
                 )
                 model_invocations.append(
-                    _model_invocation_evidence(current, round_no=turn_no)
+                    _model_invocation_evidence(
+                        current,
+                        round_no=turn_no,
+                        trace_id=request.trace_id,
+                    )
                 )
                 continue
             if not tools:
@@ -227,6 +246,7 @@ class ExplicitSubmitExecutionHarness:
                     tool_name=call.name,
                     round_no=turn_no,
                     is_error=tool_results[index].is_error,
+                    effect_request_id=tool_results[index].effect_request_id,
                 )
                 for index, call in enumerate(action)
             )
@@ -245,7 +265,11 @@ class ExplicitSubmitExecutionHarness:
                 round_no=turn_no,
             )
             model_invocations.append(
-                _model_invocation_evidence(current, round_no=turn_no)
+                _model_invocation_evidence(
+                    current,
+                    round_no=turn_no,
+                    trace_id=request.trace_id,
+                )
             )
         submitted = await self._submitted_outcome(
             request=request,
@@ -313,6 +337,12 @@ class ExplicitSubmitExecutionHarness:
         report = await self._build_report(request=request, invocation=final)
         failure = _classify_report_failure(report)
         return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=report.lease_token,
             report=report,
             failure=failure,
             final_result=_final_result(report),
@@ -374,6 +404,7 @@ def _model_invocation_evidence(
     invocation: InvocationResult,
     *,
     round_no: int,
+    trace_id: str,
 ) -> ModelInvocationEvidence:
     return ModelInvocationEvidence(
         model_id=invocation.model_id,
@@ -381,11 +412,15 @@ def _model_invocation_evidence(
         input_tokens=invocation.usage.input_tokens,
         output_tokens=invocation.usage.output_tokens,
         stop_reason=invocation.stop_reason.value,
+        trace_id=trace_id,
     )
 
 
 def _classify_report_failure(report: AgentReport) -> FailureCategory:
-    if any(not result.passed for result in report.verifier_results):
+    if any(
+        result.proof_status is VerifierProofStatus.FAILED
+        for result in report.verifier_results
+    ):
         return FailureCategory.VERIFICATION_FAILED
     return FailureCategory.NONE
 
@@ -443,6 +478,12 @@ def _failure_outcome(
         error=detail,
     )
     return ExecutionEpisodeOutcome(
+        session_id=request.session.id,
+        node_key=request.node_key,
+        execution_id=request.execution_id,
+        trace_id=request.trace_id,
+        harness_id=ExplicitSubmitExecutionHarness.name,
+        lease_token=report.lease_token,
         report=report,
         failure=failure,
         model_invocations=model_invocations,

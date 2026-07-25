@@ -60,6 +60,7 @@ class _RecordingHarness(ModelProvider):
         role = role or "unknown"
         self.spawned_tools[role] = tuple(tool.name for tool in tools or ())
         return InvocationResult(
+            provider_id=self.name,
             content=f"done-{role}",
             stop_reason=StopReason.END_TURN,
             model_id=f"model-{role}",
@@ -104,6 +105,7 @@ class _SeedRecordingHarness(ModelProvider):
         role = role or "unknown"
         self.seed_by_role[role] = tuple(messages[:-1])
         return InvocationResult(
+            provider_id=self.name,
             content=f"done-{role}",
             stop_reason=StopReason.END_TURN,
             model_id=f"model-{role}",
@@ -596,7 +598,7 @@ async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> N
     assert {m.content for m in lead_seed} == {"done-writer", "done-reviewer"}
 
     # COORDINATOR_SUMMARY reduces the team result to the coordinator's output.
-    aggregation = result.raw["mas_team"]["aggregation"]
+    aggregation = result.invocation.raw["mas_team"]["aggregation"]
     assert aggregation["strategy"] == "coordinator_summary"
     assert aggregation["coordinator_id"] == "lead"
     assert aggregation["summary"] == "done-lead"
@@ -607,10 +609,10 @@ async def test_broadcast_aggregation_is_collect() -> None:
     # COLLECT keeps every member's result; aggregation marks the strategy as collect
     # (distinct from the coordinator-summary reduction).
     _, result = await _run_team_topology("broadcast")
-    aggregation = result.raw["mas_team"]["aggregation"]
+    aggregation = result.invocation.raw["mas_team"]["aggregation"]
     assert aggregation["strategy"] == "collect"
     assert "summary" not in aggregation
-    assert len(result.raw["mas_team"]["results"]) == 2
+    assert len(result.invocation.raw["mas_team"]["results"]) == 2
 
 
 async def _run_team(
@@ -671,7 +673,7 @@ async def test_debate_runs_rounds_with_every_member_reading_transcript() -> None
         ),
         protocol={"mode": "debate", "topology": "broadcast"},
     )
-    results = result.raw["mas_team"]["results"]
+    results = result.invocation.raw["mas_team"]["results"]
     # 2 members x 2 default rounds = 4 turns.
     assert [r["agent_id"] for r in results] == ["pro", "con", "pro", "con"]
     # The last member to act read the full prior transcript (3 prior messages).
@@ -689,7 +691,7 @@ async def test_debate_honors_explicit_rounds_metadata() -> None:
         ),
         protocol={"mode": "debate", "topology": "broadcast", "metadata": {"rounds": 1}},
     )
-    results = result.raw["mas_team"]["results"]
+    results = result.invocation.raw["mas_team"]["results"]
     # 2 members x 1 round = 2 turns (NOT the multi-round default).
     assert [r["agent_id"] for r in results] == ["pro", "con"]
 
@@ -732,7 +734,7 @@ async def test_vote_tallies_and_majority_picks_plurality_and_emits_agent_vote() 
         },
     )
     del backend
-    aggregation = result.raw["mas_team"]["aggregation"]
+    aggregation = result.invocation.raw["mas_team"]["aggregation"]
     assert aggregation["strategy"] == "vote"
     # Tally keys are CANONICAL vote values (not raw content.strip()).
     assert aggregation["tally"] == {"done-yes": 2, "done-no": 1}
@@ -761,7 +763,7 @@ async def test_vote_majority_tie_breaks_deterministically() -> None:
             "arbitration": "majority",
         },
     )
-    aggregation = result.raw["mas_team"]["aggregation"]
+    aggregation = result.invocation.raw["mas_team"]["aggregation"]
     assert aggregation["tally"] == {"done-bbb": 1, "done-aaa": 1}
     assert aggregation["winner"] == "done-aaa"
     # S3b: the tie is represented EXPLICITLY, not hidden behind the winner.
@@ -785,7 +787,7 @@ async def test_delegation_runs_delegator_first_then_delegates() -> None:
             "coordinator_id": "boss",
         },
     )
-    results = result.raw["mas_team"]["results"]
+    results = result.invocation.raw["mas_team"]["results"]
     assert [r["agent_id"] for r in results] == ["boss", "delegate"]
     # The delegator acts on the task with no peer context.
     assert backend.seed_by_role["boss"] == ()
@@ -902,7 +904,7 @@ async def test_team_execution_filters_tools_per_member() -> None:
         "researcher": ("search.web",),
         "designer": ("image.generate",),
     }
-    assert result.raw["mas_team"]["team_id"] == "tool-team"
+    assert result.invocation.raw["mas_team"]["team_id"] == "tool-team"
     assert [
         detail["execution_mode"]
         for kind, detail in events

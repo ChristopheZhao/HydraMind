@@ -8,6 +8,10 @@ from typing import Any, Protocol, runtime_checkable
 
 from hydramind.control.control_plane import ControlPlane
 from hydramind.control.effect_requests import EffectRequestError
+from hydramind.control.episode_contracts import (
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+)
 from hydramind.control.models import EffectRequest, EffectRequestScope
 from hydramind.control.states import EffectRequestStatus
 from hydramind.harness.base import (
@@ -104,6 +108,15 @@ class EffectRequestRedeliveryRef:
 
 
 @dataclass(frozen=True)
+class ToolDrainResult:
+    """Typed execution evidence returned to the episode Harness."""
+
+    invocation: InvocationResult
+    model_invocations: tuple[ModelInvocationEvidence, ...]
+    tool_evidence: tuple[ToolCallEvidence, ...]
+
+
+@dataclass(frozen=True)
 class AgentToolLoop:
     """Owns tool-call drain rounds, ledger writes, and tool trace evidence."""
 
@@ -127,13 +140,23 @@ class AgentToolLoop:
         agent_role: str,
         tool_origin: dict[str, Any] | None = None,
         effect_request_redeliveries: tuple[EffectRequestRedeliveryRef, ...] = (),
-    ) -> InvocationResult:
+    ) -> ToolDrainResult:
+        model_invocations = [_model_evidence(invocation, round_no=0, trace_id=trace_id)]
+        tool_evidence: list[ToolCallEvidence] = []
         if self.tool_runner is None:
-            return invocation
+            return ToolDrainResult(
+                invocation=invocation,
+                model_invocations=tuple(model_invocations),
+                tool_evidence=(),
+            )
         current = invocation
         for round_no in range(1, self.max_tool_rounds + 1):
             if not current.tool_calls:
-                return current
+                return ToolDrainResult(
+                    invocation=current,
+                    model_invocations=tuple(model_invocations),
+                    tool_evidence=tuple(tool_evidence),
+                )
             round_origin = tool_origin if round_no == 1 else None
             tool_context = self.tool_context_for(node_key, agent_role)
             tool_results = await self.execute_tool_round(
@@ -148,6 +171,16 @@ class AgentToolLoop:
                 tool_context=tool_context,
                 origin=round_origin,
                 effect_request_redeliveries=effect_request_redeliveries,
+            )
+            tool_evidence.extend(
+                ToolCallEvidence(
+                    tool_call_id=call.id,
+                    tool_name=call.name,
+                    round_no=round_no,
+                    is_error=tool_results[index].is_error,
+                    effect_request_id=tool_results[index].effect_request_id,
+                )
+                for index, call in enumerate(current.tool_calls)
             )
             messages.append(
                 Message(
@@ -171,7 +204,14 @@ class AgentToolLoop:
                 role=agent_role,
                 round_no=round_no,
             )
-        return current
+            model_invocations.append(
+                _model_evidence(current, round_no=round_no, trace_id=trace_id)
+            )
+        return ToolDrainResult(
+            invocation=current,
+            model_invocations=tuple(model_invocations),
+            tool_evidence=tuple(tool_evidence),
+        )
 
     async def execute_tool_round(
         self,
@@ -294,6 +334,9 @@ class AgentToolLoop:
                         else None
                     ),
                 )
+            result = result.model_copy(
+                update={"effect_request_id": request.request_id}
+            )
             tool_results.append(result)
             result_preview = redacted_tool_result_preview(result.content)
             await self.emit_trace(
@@ -346,6 +389,22 @@ class AgentToolLoop:
 
 def tool_call_names(tool_calls: tuple[ToolCall, ...]) -> str:
     return ", ".join(call.name for call in tool_calls) or "<unknown>"
+
+
+def _model_evidence(
+    invocation: InvocationResult,
+    *,
+    round_no: int,
+    trace_id: str,
+) -> ModelInvocationEvidence:
+    return ModelInvocationEvidence(
+        model_id=invocation.model_id,
+        round_no=round_no,
+        input_tokens=invocation.usage.input_tokens,
+        output_tokens=invocation.usage.output_tokens,
+        stop_reason=invocation.stop_reason.value,
+        trace_id=trace_id,
+    )
 
 
 def subagent_tool_origin(

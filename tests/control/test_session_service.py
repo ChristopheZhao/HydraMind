@@ -14,22 +14,32 @@ import hydramind.control.session_persistence as session_persistence_module
 import hydramind.control.session_service as session_service_module
 import hydramind.control.session_workflow as session_workflow_module
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    AgentReport,
     AttemptStatus,
     ControlPlane,
     DecisionAction,
     EffectRequestScope,
+    ExecutionEpisodeOutcome,
     ExecutionLeaseError,
+    ExecutionLeaseMode,
+    FailureCategory,
     GateDecisionInput,
-    GateOutcome,
+    GatePolicyMode,
     GoalWorkflowProposal,
     GoalWorkflowRevision,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
+    NodeGatePolicy,
     NodeStatus,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     SessionService,
     SessionStatus,
     SessionStoreConflictError,
+    SessionTransitionKind,
+    SessionTransitionProposal,
     SqliteSessionStore,
     ToolExecutionStatus,
     WorkflowBlueprint,
@@ -41,6 +51,7 @@ from hydramind.control.session_service import (
     NodeNotFoundError,
     SessionNotFoundError,
 )
+from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
 from hydramind.observability import Emitter, ListObserver
 from tests.goal_control import goal_session_service
 
@@ -71,25 +82,9 @@ def test_session_workflow_and_gate_boundaries_are_internal() -> None:
     assert hasattr(session_workflow_module, "apply_workflow_revision")
     assert not hasattr(session_workflow_module, "validate_blueprint")
     assert hasattr(session_gates_module, "record_gate")
-    assert hasattr(session_gates_module, "apply_gate_decision")
+    assert not hasattr(session_gates_module, "apply_gate_decision")
     assert "session_workflow" not in control_api.__all__
     assert "session_gates" not in control_api.__all__
-
-
-def test_target_status_for_decision_records_external_decision_deterministically() -> None:
-    """``target_status_for_decision`` records the EXTERNAL decision authorization.
-
-    It deterministically maps the human/system ``DecisionAction`` to a node
-    status; control does not synthesize the decision itself (ADR-0008).
-    """
-    target_status = session_gates_module.target_status_for_decision
-    assert target_status(DecisionAction.APPROVE) is NodeStatus.APPROVED
-    assert target_status(DecisionAction.REVISE) is NodeStatus.NEEDS_REVISION
-    assert target_status(DecisionAction.REPLAN) is NodeStatus.NEEDS_REVISION
-    assert target_status(DecisionAction.REJECT) is NodeStatus.FAILED
-    # Total over the external action surface: every DecisionAction is recorded.
-    for action in DecisionAction:
-        assert isinstance(target_status(action), NodeStatus)
 
 
 def test_session_node_lifecycle_boundary_is_internal() -> None:
@@ -138,14 +133,136 @@ def test_session_persistence_boundary_is_internal() -> None:
     assert "session_persistence" not in control_api.__all__
 
 
-def _blueprint() -> WorkflowBlueprint:
+def _blueprint(
+    gate_policy: NodeGatePolicy = BUILTIN_NO_GATE_POLICY,
+) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="demo",
         nodes=(
-            WorkflowNodeSpec(key="plan", role="planner"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("plan",)),
+            WorkflowNodeSpec(
+                key="plan",
+                role="planner",
+                gate_policy=gate_policy,
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("plan",),
+                gate_policy=gate_policy,
+            ),
         ),
     )
+
+
+def _manual_review_registry() -> GateRegistry:
+    return GateRegistry(
+        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        profile_ref="test.gate-profile.manual-review",
+    )
+
+
+def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
+    profile = registry.profile
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=profile.ref,
+        profile_version=profile.version,
+        profile_digest=profile.digest,
+    )
+
+
+def _no_gate_control(service: SessionService) -> ControlPlane:
+    registry = GateRegistry(
+        (),
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    )
+    return ControlPlane(service, gate_fn=registry.to_gate_fn())
+
+
+async def _commit_node(
+    service: SessionService,
+    session_id: str,
+    node_key: str,
+    *,
+    output: dict | None = None,
+    failure: str | None = None,
+) -> None:
+    plane = _no_gate_control(service)
+    node = await service.get_node(session_id, node_key)
+    execution = node.latest_attempt()
+    if execution is None:
+        execution = await plane.open_node_execution(
+            session_id,
+            node_key,
+            harness_id="session-service-test-harness",
+            lease_mode=ExecutionLeaseMode.NO_LEASE,
+            trace_id=f"trace-{node_key}",
+        )
+    trace_id = execution.trace_id or f"trace-{node_key}"
+    report = AgentReport(
+        node_key=node_key,
+        agent_id="session-service-test-agent",
+        harness_id=execution.harness_id,
+        execution_id=execution.id,
+        trace_id=trace_id,
+        lease_token=execution.lease_token,
+        output=output or {},
+        error=failure,
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session_id,
+        node_key=node_key,
+        execution_id=execution.id,
+        trace_id=trace_id,
+        harness_id=execution.harness_id,
+        lease_token=execution.lease_token,
+        report=report,
+        failure=FailureCategory.UNKNOWN if failure else FailureCategory.NONE,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=node_key,
+                kind=(
+                    ProposedTransitionKind.FAIL
+                    if failure
+                    else ProposedTransitionKind.COMPLETE
+                ),
+                reason=failure or "",
+            ),
+        ),
+    )
+    await plane.consume_execution_outcome(session_id, outcome)
+
+
+def _manual_gate_outcome(
+    *,
+    session_id: str,
+    node_key: str,
+    execution_id: str,
+    trace_id: str,
+):
+    report = AgentReport(
+        node_key=node_key,
+        agent_id="session-service-test-agent",
+        harness_id="session-service-test-harness",
+        execution_id=execution_id,
+        trace_id=trace_id,
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session_id,
+        node_key=node_key,
+        execution_id=execution_id,
+        trace_id=trace_id,
+        harness_id="session-service-test-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=node_key,
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    return outcome
 
 
 @pytest.fixture
@@ -165,10 +282,7 @@ async def test_create_session_seeds_all_nodes(service: SessionService) -> None:
 async def test_session_lifecycle_happy_path(service: SessionService) -> None:
     session = await service.create_session(_blueprint())
     sid = session.id
-    await service.mark_session_running(sid)
-    await service.start_node(sid, "plan")
-    await service.start_attempt(sid, "plan")
-    await service.complete_node(sid, "plan", output={"outline": "..."})
+    await _commit_node(service, sid, "plan", output={"outline": "..."})
     s = await service.get_session(sid)
     assert s.nodes["plan"].status is NodeStatus.COMPLETED
     assert s.nodes["plan"].attempts[-1].status is AttemptStatus.SUCCEEDED
@@ -179,7 +293,16 @@ async def test_session_lifecycle_happy_path(service: SessionService) -> None:
 async def test_invalid_session_transition_raises(service: SessionService) -> None:
     session = await service.create_session(_blueprint())
     with pytest.raises(InvalidTransitionError):
-        await service.complete_session(session.id)  # not RUNNING yet
+        await service.validate_session_transition(
+            session.id,
+            SessionTransitionProposal(
+                session_id=session.id,
+                kind=SessionTransitionKind.COMPLETE,
+                workflow_version=session.workflow_version,
+                workflow_digest=session.workflow_digest,
+                committed_nodes=(),
+            ),
+        )
 
 
 @pytest.mark.asyncio
@@ -197,19 +320,34 @@ async def test_unknown_node_raises(service: SessionService) -> None:
 
 @pytest.mark.asyncio
 async def test_gate_recorded_and_decision_revises(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "plan")
-    await service.mark_node_pending_gate(session.id, "plan")
-    gate = await service.record_gate(
-        session.id, "plan", name="schema_check", outcome=GateOutcome.REQUIRES_DECISION
-    )
-    await service.apply_gate_decision(
+    registry = _manual_review_registry()
+    session = await service.create_session(_blueprint(_policy_for(registry)))
+    plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
+    execution = await plane.open_node_execution(
         session.id,
-        GateDecisionInput(gate_id=gate.id, action=DecisionAction.REVISE, actor="reviewer"),
+        "plan",
+        harness_id="session-service-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-manual-gate",
+    )
+    outcome = _manual_gate_outcome(
+        session_id=session.id,
+        node_key="plan",
+        execution_id=execution.id,
+        trace_id="trace-manual-gate",
+    )
+    pending = await plane.consume_execution_outcome(session.id, outcome)
+    assert pending.gate is not None
+    await plane.apply_decision(
+        session.id,
+        GateDecisionInput(
+            gate_id=pending.gate.id,
+            action=DecisionAction.REVISE,
+            actor="reviewer",
+        ),
     )
     node = await service.get_node(session.id, "plan")
-    assert node.status is NodeStatus.NEEDS_REVISION
+    assert node.status is NodeStatus.QUEUED
     assert node.gates[-1].decision is not None
     assert node.gates[-1].decision.action is DecisionAction.REVISE
 
@@ -217,10 +355,7 @@ async def test_gate_recorded_and_decision_revises(service: SessionService) -> No
 @pytest.mark.asyncio
 async def test_fail_node_marks_attempt_failed(service: SessionService) -> None:
     session = await service.create_session(_blueprint())
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "plan")
-    await service.start_attempt(session.id, "plan")
-    await service.fail_node(session.id, "plan", error="boom")
+    await _commit_node(service, session.id, "plan", failure="boom")
     node = await service.get_node(session.id, "plan")
     assert node.status is NodeStatus.FAILED
     assert node.attempts[-1].status is AttemptStatus.FAILED
@@ -234,7 +369,13 @@ async def test_execution_lease_grant_heartbeat_release(
     session = await service.create_session(_blueprint())
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "plan")
-    execution = await service.start_node_execution(session.id, "plan", trace_id="trace-plan")
+    execution = await service.start_node_execution(
+        session.id,
+        "plan",
+        harness_id="session-service-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id="trace-plan",
+    )
 
     leased = await service.grant_execution_lease(
         session.id,
@@ -279,7 +420,13 @@ async def test_execution_lease_fails_closed_and_clears_on_completion(
     session = await service.create_session(_blueprint())
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "plan")
-    execution = await service.start_node_execution(session.id, "plan")
+    execution = await service.start_node_execution(
+        session.id,
+        "plan",
+        harness_id="session-service-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id="trace-plan",
+    )
 
     with pytest.raises(ExecutionLeaseError, match="owner"):
         await service.grant_execution_lease(
@@ -299,7 +446,7 @@ async def test_execution_lease_fails_closed_and_clears_on_completion(
     with pytest.raises(ExecutionLeaseError, match="mismatch"):
         await service.assert_execution_lease(session.id, execution.id, "wrong")
 
-    await service.complete_node(session.id, "plan", output={"ok": True})
+    await _commit_node(service, session.id, "plan", output={"ok": True})
     node = await service.get_node(session.id, "plan")
     completed = node.latest_attempt()
     assert completed is not None
@@ -321,6 +468,8 @@ async def test_effect_request_projects_linked_tool_execution_ledger(
     execution = await service.start_node_execution(
         session.id,
         "plan",
+        harness_id="session-service-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-tool",
     )
 
@@ -625,6 +774,7 @@ def _goal_proposal_variant(kind: str) -> GoalWorkflowProposal:
             WorkflowNodeSpec(
                 key="work",
                 role="writer",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
                 config={"tools": ["safe.tool"], "execution_mode": "direct"},
             ),
         ),
@@ -641,6 +791,7 @@ def _goal_proposal_variant(kind: str) -> GoalWorkflowProposal:
                     WorkflowNodeSpec(
                         key="work",
                         role="writer",
+                        gate_policy=BUILTIN_NO_GATE_POLICY,
                         config={
                             "tools": ["evil.tool"],
                             "execution_mode": "direct",
@@ -778,26 +929,50 @@ async def test_apply_workflow_revision_requeues_changed_node_and_downstream(
     current = WorkflowBlueprint(
         name="dynamic",
         nodes=(
-            WorkflowNodeSpec(key="research", role="researcher"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
-            WorkflowNodeSpec(key="review", role="reviewer", requires=("write",)),
+            WorkflowNodeSpec(
+                key="research",
+                role="researcher",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("research",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="review",
+                role="reviewer",
+                requires=("write",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
     )
     session = await service.create_session(current)
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "research")
-    await service.start_attempt(session.id, "research")
-    await service.complete_node(session.id, "research", output={"v": 1})
-    await service.start_node(session.id, "write")
-    await service.start_attempt(session.id, "write")
-    await service.complete_node(session.id, "write", output={"draft": 1})
+    await _commit_node(service, session.id, "research", output={"v": 1})
+    await _commit_node(service, session.id, "write", output={"draft": 1})
 
     revised = WorkflowBlueprint(
         name="dynamic",
         nodes=(
-            WorkflowNodeSpec(key="research", role="researcher", description="v2"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
-            WorkflowNodeSpec(key="review", role="reviewer", requires=("write",)),
+            WorkflowNodeSpec(
+                key="research",
+                role="researcher",
+                description="v2",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("research",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="review",
+                role="reviewer",
+                requires=("write",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
     )
     updated = await service.apply_workflow_revision(
@@ -830,15 +1005,21 @@ async def test_apply_workflow_revision_marks_removed_node_stale(
     current = WorkflowBlueprint(
         name="dynamic",
         nodes=(
-            WorkflowNodeSpec(key="research", role="researcher"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
+            WorkflowNodeSpec(
+                key="research",
+                role="researcher",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("research",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
     )
     session = await service.create_session(current)
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "research")
-    await service.start_attempt(session.id, "research")
-    await service.complete_node(session.id, "research", output={"facts": "old"})
+    await _commit_node(service, session.id, "research", output={"facts": "old"})
 
     revised = WorkflowBlueprint(
         name="dynamic",
@@ -866,8 +1047,17 @@ async def test_apply_workflow_revision_rejects_active_changed_node(
     current = WorkflowBlueprint(
         name="dynamic",
         nodes=(
-            WorkflowNodeSpec(key="research", role="researcher"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
+            WorkflowNodeSpec(
+                key="research",
+                role="researcher",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("research",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
     )
     session = await service.create_session(current)
@@ -904,10 +1094,7 @@ async def test_apply_workflow_revision_rejects_failed_removed_node(
         ),
     )
     session = await service.create_session(current)
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "research")
-    await service.start_attempt(session.id, "research")
-    await service.fail_node(session.id, "research", error="provider failed")
+    await _commit_node(service, session.id, "research", failure="provider failed")
 
     revised = WorkflowBlueprint(
         name="dynamic",

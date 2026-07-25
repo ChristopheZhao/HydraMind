@@ -6,13 +6,44 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from hydramind.control import (
+from hydramind.control.episode_contracts import (
     AgentReport,
     FeedbackRecord,
-    RuntimeSession,
+    SemanticInvocationEvidence,
+    SemanticInvocationPhase,
+    VerifierProofStatus,
     VerifierResult,
 )
-from hydramind.harness import Message, MessageRole, ModelHint, ModelProvider
+from hydramind.control.models import RuntimeSession
+from hydramind.control.verifier_contracts import (
+    PROVENANCE_PROFILE_DIGEST as _PROVENANCE_PROFILE_DIGEST,
+)
+from hydramind.control.verifier_contracts import (
+    PROVENANCE_PROFILE_REF as _PROVENANCE_PROFILE_REF,
+)
+from hydramind.control.verifier_contracts import (
+    PROVENANCE_PROFILE_VERSION as _PROVENANCE_PROFILE_VERSION,
+)
+from hydramind.control.verifier_contracts import (
+    SEMANTIC_PROFILE_DIGEST as _SEMANTIC_PROFILE_DIGEST,
+)
+from hydramind.control.verifier_contracts import (
+    SEMANTIC_PROFILE_REF as _SEMANTIC_PROFILE_REF,
+)
+from hydramind.control.verifier_contracts import (
+    SEMANTIC_PROFILE_VERSION as _SEMANTIC_PROFILE_VERSION,
+)
+from hydramind.control.verifier_contracts import (
+    VerificationContractProvenance,
+    contract_provenance,
+)
+from hydramind.harness import (
+    InvocationResult,
+    Message,
+    MessageRole,
+    ModelHint,
+    ModelProvider,
+)
 from hydramind.orchestration.builtin_prompts import (
     SEMANTIC_VERIFIER_JSON_REPAIR_SYSTEM,
     SEMANTIC_VERIFIER_SYSTEM,
@@ -27,9 +58,6 @@ from hydramind.orchestration.verification_content import (
 )
 from hydramind.orchestration.verification_content import (
     check_local_assets as _check_local_assets,
-)
-from hydramind.orchestration.verification_content import (
-    contract_from_config as _contract_from_config,
 )
 from hydramind.orchestration.verification_content import (
     extract_image_targets as _extract_image_targets,
@@ -82,19 +110,26 @@ class TaskContractVerifierRunner:
         node_config: dict[str, Any],
         report: AgentReport,
     ) -> AgentReport:
-        del session
-        contract = _contract_from_config(node_config)
-        if contract is None:
+        provenance = contract_provenance(
+            session=session,
+            node_config=node_config,
+            report=report,
+        )
+        if provenance is None:
             return report
+        if provenance.issue is not None or provenance.task_contract is None:
+            return _append_provenance_failure(report, provenance)
+        contract = provenance.task_contract
         results: list[VerifierResult] = []
         feedback: list[FeedbackRecord] = []
         if contract.expected_artifacts:
             result = _verify_expected_artifacts(
                 self.artifact_root,
                 contract,
+                provenance,
             )
             results.append(result)
-            if not result.passed:
+            if result.proof_status is not VerifierProofStatus.PROVEN:
                 feedback.append(_artifact_feedback(report.node_key, result))
         if not results and not feedback:
             return report
@@ -131,9 +166,17 @@ class ArtifactContainmentVerifierRunner:
         node_config: dict[str, Any],
         report: AgentReport,
     ) -> AgentReport:
-        del session
-        contract = _contract_from_config(node_config)
-        if contract is None or contract.quality_contract is None:
+        provenance = contract_provenance(
+            session=session,
+            node_config=node_config,
+            report=report,
+        )
+        if provenance is None:
+            return report
+        if provenance.issue is not None or provenance.task_contract is None:
+            return _append_provenance_failure(report, provenance)
+        contract = provenance.task_contract
+        if contract.quality_contract is None:
             return report
         quality = contract.quality_contract
         if not quality.local_asset_refs_under_artifact_root:
@@ -142,13 +185,12 @@ class ArtifactContainmentVerifierRunner:
             self.artifact_root, contract.expected_artifacts
         )
         if artifact_path is None:
-            return report
-        text = artifact_path.read_text(encoding="utf-8", errors="replace")
-        if not _IMAGE_REF_RE.search(text):
-            return report
-        image_targets = _extract_image_targets(text)
-        if not image_targets:
-            return report
+            image_targets: list[str] = []
+        else:
+            text = artifact_path.read_text(encoding="utf-8", errors="replace")
+            image_targets = (
+                _extract_image_targets(text) if _IMAGE_REF_RE.search(text) else []
+            )
         new_feedback: list[FeedbackRecord] = []
         result = _check_local_assets(
             image_targets,
@@ -156,6 +198,8 @@ class ArtifactContainmentVerifierRunner:
             artifact_ref,
             new_feedback,
             report.node_key,
+            provenance,
+            source_artifact_available=artifact_path is not None,
         )
         return report.model_copy(
             update={
@@ -214,9 +258,17 @@ class SemanticArtifactVerifierRunner:
         node_config: dict[str, Any],
         report: AgentReport,
     ) -> AgentReport:
-        del session
-        contract = _contract_from_config(node_config)
-        if contract is None or contract.quality_contract is None:
+        provenance = contract_provenance(
+            session=session,
+            node_config=node_config,
+            report=report,
+        )
+        if provenance is None:
+            return report
+        if provenance.issue is not None or provenance.task_contract is None:
+            return _append_provenance_failure(report, provenance)
+        contract = provenance.task_contract
+        if contract.quality_contract is None:
             return report
         rubric = contract.quality_contract.semantic_rubric
         if rubric is None or not rubric.enabled or not rubric.checks:
@@ -225,17 +277,25 @@ class SemanticArtifactVerifierRunner:
             self.artifact_root, contract.expected_artifacts
         )
         if artifact_path is None:
-            return report
+            return _append_semantic_not_proven(
+                report,
+                provenance=provenance,
+                artifact_ref=artifact_ref or "",
+                reason="semantic_artifact_missing",
+            )
         if _has_failed_deterministic_content_check(report):
             skipped_result = VerifierResult(
-                name="artifact.semantic_rubric",
-                passed=False,
+                evaluator_ref="artifact.semantic_rubric",
+                evaluator_profile_ref=_SEMANTIC_PROFILE_REF,
+                evaluator_profile_version=_SEMANTIC_PROFILE_VERSION,
+                evaluator_profile_digest=_SEMANTIC_PROFILE_DIGEST,
+                task_contract_ref=provenance.task_contract_ref,
+                task_contract_digest=provenance.task_contract_digest,
+                quality_contract_ref=provenance.quality_contract_ref,
+                quality_contract_digest=provenance.quality_contract_digest,
+                proof_status=VerifierProofStatus.NOT_PROVEN,
                 score=None,
-                detail={
-                    "skipped": True,
-                    "reason": "deterministic_failed",
-                    "artifact": artifact_ref or "",
-                },
+                artifact_refs=(artifact_ref,) if artifact_ref else (),
             )
             return report.model_copy(
                 update={
@@ -274,25 +334,87 @@ class SemanticArtifactVerifierRunner:
                 max_tokens=self.max_tokens,
             )
         except Exception as exc:  # graceful degradation — never propagate
-            return _semantic_degraded_report(report, exc)
+            return _semantic_degraded_report(
+                report,
+                exc,
+                provenance=provenance,
+                artifact_ref=artifact_ref or "",
+                invocations=(),
+            )
+        first_evidence = _semantic_invocation_evidence(
+            invocation,
+            trace_id=report.trace_id,
+            invocation_ordinal=1,
+            phase=SemanticInvocationPhase.EVALUATE,
+        )
+        if first_evidence is None:
+            return _semantic_degraded_report(
+                report,
+                ValueError("semantic invocation model provenance missing"),
+                provenance=provenance,
+                artifact_ref=artifact_ref or "",
+                invocations=(),
+            )
+        invocation_evidence = [first_evidence]
         try:
             payload = _semantic_json_payload(invocation.content)
         except ValueError as first_error:
             if self.max_json_repairs <= 0:
-                return _semantic_degraded_report(report, first_error)
+                return _semantic_degraded_report(
+                    report,
+                    first_error,
+                    provenance=provenance,
+                    artifact_ref=artifact_ref or "",
+                    invocations=tuple(invocation_evidence),
+                )
             try:
-                payload = await self._repair_semantic_json_payload(
+                repair = await self._repair_semantic_json(
                     invalid_response=invocation.content,
                     validation_error=str(first_error),
                     checks=check_payloads,
                 )
             except Exception as exc:
-                return _semantic_degraded_report(report, exc)
+                return _semantic_degraded_report(
+                    report,
+                    exc,
+                    provenance=provenance,
+                    artifact_ref=artifact_ref or "",
+                    invocations=tuple(invocation_evidence),
+                )
+            repair_evidence = _semantic_invocation_evidence(
+                repair,
+                trace_id=report.trace_id,
+                invocation_ordinal=2,
+                phase=SemanticInvocationPhase.JSON_REPAIR,
+            )
+            if repair_evidence is None:
+                return _semantic_degraded_report(
+                    report,
+                    ValueError("semantic repair invocation model provenance missing"),
+                    provenance=provenance,
+                    artifact_ref=artifact_ref or "",
+                    invocations=tuple(invocation_evidence),
+                )
+            invocation_evidence.append(repair_evidence)
+            try:
+                payload = _semantic_json_payload(repair.content)
+            except ValueError as repair_error:
+                return _semantic_degraded_report(
+                    report,
+                    ValueError(
+                        f"{first_error}; semantic JSON repair failed: {repair_error}"
+                    ),
+                    provenance=provenance,
+                    artifact_ref=artifact_ref or "",
+                    invocations=tuple(invocation_evidence),
+                )
         new_results, new_feedback = _semantic_results_from_payload(
             payload=payload,
             checks=rubric.checks,
             node_key=report.node_key,
             artifact_ref=artifact_ref or "",
+            provenance=provenance,
+            invocations=tuple(invocation_evidence),
         )
         return report.model_copy(
             update={
@@ -301,28 +423,111 @@ class SemanticArtifactVerifierRunner:
             }
         )
 
-    async def _repair_semantic_json_payload(
+    async def _repair_semantic_json(
         self,
         *,
         invalid_response: str,
         validation_error: str,
         checks: list[dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> InvocationResult:
         prompt = render_semantic_verifier_json_repair_prompt(
             invalid_response=_truncate_semantic_response(invalid_response),
             validation_error=validation_error,
             checks=checks,
         )
-        repair = await self.provider.complete(
+        return await self.provider.complete(
             [Message(role=MessageRole.USER, content=prompt)],
             system=SEMANTIC_VERIFIER_JSON_REPAIR_SYSTEM,
             role=self.role,
             model_hint=self.model_hint,
             max_tokens=self.json_repair_max_tokens,
         )
-        try:
-            return _semantic_json_payload(repair.content)
-        except ValueError as repair_error:
-            raise ValueError(
-                f"{validation_error}; semantic JSON repair failed: {repair_error}"
-            ) from repair_error
+
+
+def _append_provenance_failure(
+    report: AgentReport,
+    provenance: VerificationContractProvenance,
+) -> AgentReport:
+    if any(
+        item.evaluator_ref == "task_contract.provenance"
+        for item in report.verifier_results
+    ):
+        return report
+    result = VerifierResult(
+        evaluator_ref="task_contract.provenance",
+        evaluator_profile_ref=_PROVENANCE_PROFILE_REF,
+        evaluator_profile_version=_PROVENANCE_PROFILE_VERSION,
+        evaluator_profile_digest=_PROVENANCE_PROFILE_DIGEST,
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
+        proof_status=VerifierProofStatus.NOT_PROVEN,
+    )
+    feedback = FeedbackRecord(
+        source="verifier.contract_provenance",
+        message=provenance.issue or "task contract provenance not proven",
+        target_node_key=report.node_key,
+        severity="error",
+    )
+    return report.model_copy(
+        update={
+            "verifier_results": (*report.verifier_results, result),
+            "feedback": (*report.feedback, feedback),
+        }
+    )
+
+
+def _append_semantic_not_proven(
+    report: AgentReport,
+    *,
+    provenance: VerificationContractProvenance,
+    artifact_ref: str,
+    reason: str,
+) -> AgentReport:
+    result = VerifierResult(
+        evaluator_ref="artifact.semantic_rubric",
+        evaluator_profile_ref=_SEMANTIC_PROFILE_REF,
+        evaluator_profile_version=_SEMANTIC_PROFILE_VERSION,
+        evaluator_profile_digest=_SEMANTIC_PROFILE_DIGEST,
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
+        proof_status=VerifierProofStatus.NOT_PROVEN,
+        artifact_refs=(artifact_ref,) if artifact_ref else (),
+    )
+    feedback = FeedbackRecord(
+        source="verifier.semantic_rubric",
+        message=reason,
+        target_node_key=report.node_key,
+        severity="error",
+    )
+    return report.model_copy(
+        update={
+            "verifier_results": (*report.verifier_results, result),
+            "feedback": (*report.feedback, feedback),
+        }
+    )
+
+
+def _semantic_invocation_evidence(
+    invocation: InvocationResult,
+    *,
+    trace_id: str | None,
+    invocation_ordinal: int,
+    phase: SemanticInvocationPhase,
+) -> SemanticInvocationEvidence | None:
+    if not invocation.model_id or not trace_id:
+        return None
+    return SemanticInvocationEvidence(
+        provider_id=invocation.provider_id,
+        model_id=invocation.model_id,
+        input_tokens=invocation.usage.input_tokens,
+        output_tokens=invocation.usage.output_tokens,
+        cache_creation_input_tokens=invocation.usage.cache_creation_input_tokens,
+        cache_read_input_tokens=invocation.usage.cache_read_input_tokens,
+        trace_id=trace_id,
+        invocation_ordinal=invocation_ordinal,
+        phase=phase,
+    )

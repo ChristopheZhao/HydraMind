@@ -6,11 +6,20 @@ import json
 import re
 from typing import Any
 
-from hydramind.control import (
+from hydramind.control import DecisionAction
+from hydramind.control.episode_contracts import (
     AgentReport,
-    DecisionAction,
     FeedbackRecord,
+    SemanticCheckEvidence,
+    SemanticInvocationEvidence,
+    VerifierProofStatus,
     VerifierResult,
+)
+from hydramind.control.verifier_contracts import (
+    SEMANTIC_PROFILE_DIGEST,
+    SEMANTIC_PROFILE_REF,
+    SEMANTIC_PROFILE_VERSION,
+    VerificationContractProvenance,
 )
 
 SEMANTIC_REPAIR_MAX_CHARS = 12_000
@@ -18,31 +27,45 @@ SEMANTIC_REPAIR_MAX_CHARS = 12_000
 
 def has_failed_deterministic_content_check(report: AgentReport) -> bool:
     for result in report.verifier_results:
-        if not result.name.startswith("artifact."):
+        if not result.evaluator_ref.startswith("artifact."):
             continue
-        if result.name == "artifact.exists":
+        if result.evaluator_ref == "artifact.exists":
             continue
-        if result.passed is False:
+        if result.proof_status is not VerifierProofStatus.PROVEN:
             return True
     return False
 
 
-def semantic_degraded_report(report: AgentReport, exc: Exception) -> AgentReport:
+def semantic_degraded_report(
+    report: AgentReport,
+    exc: Exception,
+    *,
+    provenance: VerificationContractProvenance,
+    artifact_ref: str,
+    invocations: tuple[SemanticInvocationEvidence, ...],
+) -> AgentReport:
     summary = str(exc) or type(exc).__name__
     error_text = f"{type(exc).__name__}: {summary[:200]}"
     result = VerifierResult(
-        name="artifact.semantic_rubric",
-        passed=False,
+        evaluator_ref="artifact.semantic_rubric",
+        evaluator_profile_ref=SEMANTIC_PROFILE_REF,
+        evaluator_profile_version=SEMANTIC_PROFILE_VERSION,
+        evaluator_profile_digest=SEMANTIC_PROFILE_DIGEST,
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
+        proof_status=VerifierProofStatus.DEGRADED,
         score=None,
-        detail={"error": error_text, "degraded": True},
+        artifact_refs=(artifact_ref,) if artifact_ref else (),
+        semantic_invocations=invocations,
     )
     feedback = FeedbackRecord(
         source="verifier.semantic_rubric",
-        message="semantic verifier unavailable",
+        message=f"semantic verifier unavailable: {error_text}",
         target_node_key=report.node_key,
         severity="error",
         suggested_action=None,
-        detail={"error": error_text, "degraded": True},
     )
     return report.model_copy(
         update={
@@ -58,6 +81,8 @@ def semantic_results_from_payload(
     checks: tuple[Any, ...],
     node_key: str,
     artifact_ref: str,
+    provenance: VerificationContractProvenance,
+    invocations: tuple[SemanticInvocationEvidence, ...],
 ) -> tuple[list[VerifierResult], list[FeedbackRecord]]:
     requested_names = {
         check.name for check in checks if isinstance(check.name, str) and check.name
@@ -71,17 +96,24 @@ def semantic_results_from_payload(
         result_name = f"artifact.semantic.{check.name}"
         item = by_name.get(check.name)
         if item is None:
-            detail: dict[str, Any] = {
-                "missing_from_response": True,
-                "min_score": check.min_score,
-                "criterion": check.description,
-                "artifact": artifact_ref,
-            }
             verifier_result = VerifierResult(
-                name=result_name,
-                passed=False,
+                evaluator_ref=result_name,
+                evaluator_profile_ref=SEMANTIC_PROFILE_REF,
+                evaluator_profile_version=SEMANTIC_PROFILE_VERSION,
+                evaluator_profile_digest=SEMANTIC_PROFILE_DIGEST,
+                task_contract_ref=provenance.task_contract_ref,
+                task_contract_digest=provenance.task_contract_digest,
+                quality_contract_ref=provenance.quality_contract_ref,
+                quality_contract_digest=provenance.quality_contract_digest,
+                proof_status=VerifierProofStatus.NOT_PROVEN,
                 score=None,
-                detail=detail,
+                artifact_refs=(artifact_ref,) if artifact_ref else (),
+                semantic_check=SemanticCheckEvidence(
+                    check_ref=check.name,
+                    criterion=check.description,
+                    min_score=check.min_score,
+                ),
+                semantic_invocations=invocations,
             )
             new_results.append(verifier_result)
             new_feedback.append(
@@ -94,7 +126,6 @@ def semantic_results_from_payload(
                     target_node_key=node_key,
                     severity="error",
                     suggested_action=DecisionAction.REVISE,
-                    detail=detail,
                 )
             )
             continue
@@ -104,42 +135,53 @@ def semantic_results_from_payload(
         passed_raw = item.get("passed")
         score_passes = score is not None and score >= check.min_score
         judge_says_passed = isinstance(passed_raw, bool) and passed_raw
-        if score is not None:
-            passed = score_passes
-            score_judge_mismatch = judge_says_passed != score_passes
-        else:
-            passed = judge_says_passed
-            score_judge_mismatch = False
-        detail = {
-            "comment": comment,
-            "min_score": check.min_score,
-            "criterion": check.description,
-            "artifact": artifact_ref,
-            "judge_passed_raw": passed_raw,
-            "score_judge_mismatch": score_judge_mismatch,
-        }
+        score_judge_mismatch = (
+            score is not None
+            and isinstance(passed_raw, bool)
+            and judge_says_passed != score_passes
+        )
+        proof_status = (
+            VerifierProofStatus.NOT_PROVEN
+            if score is None or not isinstance(passed_raw, bool) or score_judge_mismatch
+            else VerifierProofStatus.PROVEN
+            if score_passes
+            else VerifierProofStatus.FAILED
+        )
         new_results.append(
             VerifierResult(
-                name=result_name,
-                passed=passed,
+                evaluator_ref=result_name,
+                evaluator_profile_ref=SEMANTIC_PROFILE_REF,
+                evaluator_profile_version=SEMANTIC_PROFILE_VERSION,
+                evaluator_profile_digest=SEMANTIC_PROFILE_DIGEST,
+                task_contract_ref=provenance.task_contract_ref,
+                task_contract_digest=provenance.task_contract_digest,
+                quality_contract_ref=provenance.quality_contract_ref,
+                quality_contract_digest=provenance.quality_contract_digest,
+                proof_status=proof_status,
                 score=score,
-                detail=detail,
+                artifact_refs=(artifact_ref,) if artifact_ref else (),
+                semantic_check=SemanticCheckEvidence(
+                    check_ref=check.name,
+                    criterion=check.description,
+                    min_score=check.min_score,
+                    judge_passed=(passed_raw if isinstance(passed_raw, bool) else None),
+                    score_judge_mismatch=score_judge_mismatch,
+                    comment=comment,
+                ),
+                semantic_invocations=invocations,
             )
         )
-        if not passed:
-            fb_detail = dict(detail)
-            fb_detail["score"] = score
+        if proof_status is not VerifierProofStatus.PROVEN:
             new_feedback.append(
                 FeedbackRecord(
                     source="verifier.semantic_rubric",
                     message=(
                         f"semantic check {check.name!r} failed: "
-                        f"{comment or 'score below min_score'}"
+                        f"{comment or 'score missing or below min_score'}"
                     ),
                     target_node_key=node_key,
                     severity="error",
                     suggested_action=DecisionAction.REVISE,
-                    detail=fb_detail,
                 )
             )
     return new_results, new_feedback
@@ -192,10 +234,12 @@ def semantic_coerce_score(raw: Any) -> float | None:
     if isinstance(raw, bool):
         return None
     if isinstance(raw, int | float):
-        return float(raw)
+        value = float(raw)
+        return value if 0.0 <= value <= 1.0 else None
     if isinstance(raw, str):
         try:
-            return float(raw)
+            value = float(raw)
+            return value if 0.0 <= value <= 1.0 else None
         except ValueError:
             return None
     return None

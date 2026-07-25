@@ -1,6 +1,8 @@
-"""End-to-end: GateRegistry plugged into ControlPlane drives real transitions."""
+"""End-to-end gate-registry integration with the typed outcome boundary."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass, field
 
 import pytest
 from pydantic import BaseModel
@@ -9,20 +11,29 @@ from hydramind.control import (
     AgentReport,
     ControlPlane,
     DecisionAction,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
     GateDecisionInput,
+    GateEvaluatorResult,
+    GatePolicyMode,
+    GateVerdict,
     InMemorySessionStore,
+    NodeGatePolicy,
+    NodeState,
     NodeStatus,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     RuntimeDecisionKind,
+    RuntimeSession,
     SessionService,
     SessionStatus,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.models import Gate
-from hydramind.control.states import GateOutcome
 from hydramind.gating import (
     GateContract,
     GateRegistry,
+    GateSeverity,
     HumanInLoopEvaluator,
     SchemaCheckEvaluator,
 )
@@ -32,53 +43,106 @@ class _Required(BaseModel):
     title: str
 
 
-def _blueprint() -> WorkflowBlueprint:
+def _policy(registry: GateRegistry) -> NodeGatePolicy:
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=registry.profile.ref,
+        profile_version=registry.profile.version,
+        profile_digest=registry.profile.digest,
+    )
+
+
+def _blueprint(policy: NodeGatePolicy) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="duo",
         nodes=(
-            WorkflowNodeSpec(key="draft", role="writer"),
-            WorkflowNodeSpec(key="publish", role="publisher", requires=("draft",)),
+            WorkflowNodeSpec(key="draft", role="writer", gate_policy=policy),
+            WorkflowNodeSpec(
+                key="publish",
+                role="publisher",
+                requires=("draft",),
+                gate_policy=policy,
+            ),
         ),
     )
+
+
+async def _consume(
+    plane: ControlPlane,
+    session_id: str,
+    *,
+    node_key: str,
+    output: dict,
+):
+    execution = await plane.open_node_execution(
+        session_id,
+        node_key,
+        harness_id="gating-integration-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id=f"trace-{node_key}",
+    )
+    report = AgentReport(
+        node_key=node_key,
+        agent_id=f"{node_key}-agent",
+        harness_id="gating-integration-harness",
+        execution_id=execution.id,
+        trace_id=f"trace-{node_key}",
+        output=output,
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session_id,
+        node_key=node_key,
+        execution_id=execution.id,
+        trace_id=f"trace-{node_key}",
+        harness_id="gating-integration-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=node_key,
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    return await plane.consume_execution_outcome(session_id, outcome)
 
 
 @pytest.mark.asyncio
-async def test_schema_check_passes_then_human_review_on_publish() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint())
-
-    registry = GateRegistry()
-    registry.register(
-        SchemaCheckEvaluator(GateContract(name="schema"), _Required),
-    )
-    registry.register(
-        HumanInLoopEvaluator(
-            GateContract(
-                name="final_review",
-                description="needs human ok",
-                applies_to_nodes=("publish",),
-            )
+async def test_schema_pass_then_human_review_uses_one_bound_profile() -> None:
+    registry = GateRegistry(
+        (
+            SchemaCheckEvaluator(GateContract(ref="schema"), _Required),
+            HumanInLoopEvaluator(
+                GateContract(
+                    ref="final_review",
+                    description="needs human ok",
+                    applies_to_nodes=("publish",),
+                )
+            ),
         ),
+        profile_ref="test.schema-and-review",
     )
-
+    service = SessionService(InMemorySessionStore())
+    session = await service.create_session(_blueprint(_policy(registry)))
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
 
-    draft = await plane.open_runtime_decision(
+    draft = await _consume(
+        plane,
         session.id,
-        AgentReport(node_key="draft", agent_id="writer", output={"title": "valid draft"}),
+        node_key="draft",
+        output={"title": "valid draft"},
     )
-    assert draft.kind is RuntimeDecisionKind.CONTINUE
+    publish = await _consume(
+        plane,
+        session.id,
+        node_key="publish",
+        output={"title": "to publish"},
+    )
 
-    publish = await plane.open_runtime_decision(
-        session.id,
-        AgentReport(node_key="publish", agent_id="publisher", output={"title": "to publish"}),
-    )
+    assert draft.kind is RuntimeDecisionKind.CONTINUE
     assert publish.kind is RuntimeDecisionKind.AWAIT_GATE
     assert publish.gate is not None
-    assert publish.gate.name == "final_review"
-
-    s = await service.get_session(session.id)
-    assert s.status is SessionStatus.WAITING_GATE
+    assert publish.gate.name == "human_in_loop:final_review"
+    assert (await service.get_session(session.id)).status is SessionStatus.WAITING_GATE
 
     approval = await plane.apply_decision(
         session.id,
@@ -88,129 +152,111 @@ async def test_schema_check_passes_then_human_review_on_publish() -> None:
             actor="reviewer-1",
         ),
     )
-    # Approving the final gate via apply_decision RECORDS node completion only;
-    # the session stays RUNNING (decision authority for completion is the
-    # orchestrator, ADR-0008). The orchestrator records completion explicitly.
-    assert approval.kind is RuntimeDecisionKind.CONTINUE
     final = await service.get_session(session.id)
+    assert approval.kind is RuntimeDecisionKind.CONTINUE
     assert final.status is SessionStatus.RUNNING
     assert final.nodes["publish"].status is NodeStatus.COMPLETED
 
-    recorded = await plane.record_session_complete(session.id)
-    assert recorded.kind is RuntimeDecisionKind.COMPLETE
-    final = await service.get_session(session.id)
-    assert final.status is SessionStatus.COMPLETED
-
 
 @pytest.mark.asyncio
-async def test_schema_failure_requires_decision_then_revise() -> None:
+async def test_schema_failure_persists_typed_feedback_then_revises() -> None:
+    registry = GateRegistry(
+        (SchemaCheckEvaluator(GateContract(ref="schema"), _Required),),
+        profile_ref="test.schema",
+    )
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint())
-
-    registry = GateRegistry()
-    registry.register(SchemaCheckEvaluator(GateContract(name="schema"), _Required))
-
+    session = await service.create_session(_blueprint(_policy(registry)))
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
 
-    bad = await plane.open_runtime_decision(
-        session.id,
-        AgentReport(node_key="draft", agent_id="writer", output={}),  # missing title
-    )
+    bad = await _consume(plane, session.id, node_key="draft", output={})
+
     assert bad.kind is RuntimeDecisionKind.AWAIT_GATE
     assert bad.gate is not None
-    assert "errors" in bad.gate.detail
+    schema_result = bad.gate.result.evaluator_results[-1]
+    assert schema_result.feedback[0].message == "_Required validation failed"
 
     revised = await plane.apply_decision(
         session.id,
         GateDecisionInput(gate_id=bad.gate.id, action=DecisionAction.REVISE),
     )
+    stored = await service.get_session(session.id)
     assert revised.kind is RuntimeDecisionKind.CONTINUE
+    assert stored.nodes["draft"].status is NodeStatus.QUEUED
+    assert stored.status is SessionStatus.RUNNING
 
-    s = await service.get_session(session.id)
-    assert s.nodes["draft"].status is NodeStatus.QUEUED  # ready for retry
-    assert s.status is SessionStatus.RUNNING
+
+@dataclass(frozen=True)
+class _CoordinatorSummaryEvaluator:
+    name: str = "coordinator_summary"
+    contract: GateContract = field(
+        default_factory=lambda: GateContract(
+            ref="test.coordinator-summary",
+            severity=GateSeverity.BLOCKING,
+        )
+    )
+
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult:
+        del session, node
+        aggregation = outcome.report.output.get("mas_team", {}).get("aggregation", {})
+        has_summary = not (
+            aggregation.get("strategy") == "coordinator_summary"
+            and not aggregation.get("summary")
+        )
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            verdict=GateVerdict.PASS if has_summary else GateVerdict.BLOCK,
+            reason_code="summary_present" if has_summary else "summary_missing",
+        )
 
 
 @pytest.mark.asyncio
-async def test_coordinator_arbitration_is_gate_authorized() -> None:
-    # ADR-0008/0004: the coordinator AGENT decides the summary; the gating layer
-    # AUTHORIZES the transition. A gate inspecting the coordinator arbitration
-    # result can BLOCK its acceptance at the node boundary (reusing the existing
-    # GateResult seam — no bespoke arbitration engine).
+@pytest.mark.parametrize(
+    ("summary", "expected_kind"),
+    [("", RuntimeDecisionKind.FAIL), ("final", RuntimeDecisionKind.CONTINUE)],
+)
+async def test_coordinator_arbitration_is_gate_authorized(
+    summary: str,
+    expected_kind: RuntimeDecisionKind,
+) -> None:
+    registry = GateRegistry(
+        (_CoordinatorSummaryEvaluator(),),
+        profile_ref="test.coordinator-profile",
+    )
     service = SessionService(InMemorySessionStore())
     session = await service.create_session(
         WorkflowBlueprint(
             name="team",
-            nodes=(WorkflowNodeSpec(key="collaborate", role="coordinator"),),
+            nodes=(
+                WorkflowNodeSpec(
+                    key="collaborate",
+                    role="coordinator",
+                    gate_policy=_policy(registry),
+                ),
+            ),
         )
     )
+    plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
 
-    async def gate_fn(s: object, node: object, report: AgentReport) -> Gate | None:
-        aggregation = (report.output or {}).get("mas_team", {}).get("aggregation", {})
-        if aggregation.get("strategy") == "coordinator_summary" and not aggregation.get(
-            "summary"
-        ):
-            return Gate(
-                name="empty_coordinator_summary",
-                node_key=node.key,  # type: ignore[attr-defined]
-                outcome=GateOutcome.BLOCK,
-            )
-        return None
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-
-    # An empty coordinator summary is BLOCKed (arbitration not authorized).
-    blocked = await plane.open_runtime_decision(
+    decision = await _consume(
+        plane,
         session.id,
-        AgentReport(
-            node_key="collaborate",
-            agent_id="coordinator",
-            output={
-                "mas_team": {
-                    "aggregation": {"strategy": "coordinator_summary", "summary": ""}
+        node_key="collaborate",
+        output={
+            "mas_team": {
+                "aggregation": {
+                    "strategy": "coordinator_summary",
+                    "summary": summary,
                 }
-            },
-        ),
-    )
-    assert blocked.kind is RuntimeDecisionKind.FAIL
-
-
-@pytest.mark.asyncio
-async def test_coordinator_arbitration_passes_gate_with_summary() -> None:
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(
-        WorkflowBlueprint(
-            name="team",
-            nodes=(WorkflowNodeSpec(key="collaborate", role="coordinator"),),
-        )
+            }
+        },
     )
 
-    async def gate_fn(s: object, node: object, report: AgentReport) -> Gate | None:
-        aggregation = (report.output or {}).get("mas_team", {}).get("aggregation", {})
-        if aggregation.get("strategy") == "coordinator_summary" and not aggregation.get(
-            "summary"
-        ):
-            return Gate(
-                name="empty_coordinator_summary",
-                node_key=node.key,  # type: ignore[attr-defined]
-                outcome=GateOutcome.BLOCK,
-            )
-        return None
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-    ok = await plane.open_runtime_decision(
-        session.id,
-        AgentReport(
-            node_key="collaborate",
-            agent_id="coordinator",
-            output={
-                "mas_team": {
-                    "aggregation": {
-                        "strategy": "coordinator_summary",
-                        "summary": "final",
-                    }
-                }
-            },
-        ),
-    )
-    assert ok.kind is RuntimeDecisionKind.CONTINUE
+    assert decision.kind is expected_kind

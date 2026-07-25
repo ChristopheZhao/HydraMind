@@ -53,8 +53,8 @@ def _artifact_verifier_passed(session) -> bool:
         if attempt is None:
             continue
         for result in attempt.output.get("_verifier_results", ()):
-            if result.get("name") == "artifact.exists":
-                return bool(result.get("passed"))
+            if result.get("evaluator_ref") == "artifact.exists":
+                return result.get("proof_status") == "proven"
     return False
 
 
@@ -79,6 +79,11 @@ version: "1"
 nodes:
   - key: collaborate
     role: coordinator
+    gate_policy:
+      mode: required
+      profile_ref: hydramind.gate-profile.required-verifier
+      profile_version: "1"
+      profile_digest: sha256:a13219289df12aea266ad678f113d200fa9f478ad73e30a9ea9e4ec01bf6f52b
     tools:
       - artifact.write_text
     config:

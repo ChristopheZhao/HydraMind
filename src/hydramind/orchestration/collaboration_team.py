@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from hydramind.control.episode_contracts import (
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+)
 from hydramind.control.interaction_state import (
     DurableInteraction,
     durable_interaction_id,
 )
-from hydramind.harness.base import (
-    InvocationResult,
-    ModelHint,
-)
+from hydramind.harness.base import ModelHint
 from hydramind.kernel.contracts import TurnStatus
 from hydramind.mas import (
     CollaborationMode,
@@ -21,6 +22,7 @@ from hydramind.mas import (
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
+    CollaborationInvocationResult,
     DurableInteractionRecorder,
     InteractionLogRecorderFn,
     TraceEmitterFn,
@@ -72,7 +74,7 @@ class NativeTeamExecutor:
         request: CollaborationExecutionRequest,
         *,
         member_strategy: MemberTurnStrategy,
-    ) -> InvocationResult:
+    ) -> CollaborationInvocationResult:
         team = _team_spec_from_config(request.node_config)
         require_executed_team(team)
         await self._events.invocation_started(request=request, team=team)
@@ -92,6 +94,8 @@ class NativeTeamExecutor:
         interaction_id = durable_interaction_id(request.session_id, request.node_key)
         resume_from = await self._resumable_interaction(request)
         results: list[dict[str, Any]] = []
+        model_invocations: list[ModelInvocationEvidence] = []
+        tool_evidence: list[ToolCallEvidence] = []
         if resume_from is not None:
             runtime = NativeTeamInteractionRuntime.seed_from_durable(
                 team=team,
@@ -159,7 +163,7 @@ class NativeTeamExecutor:
                     turn_index=turn_index,
                     detail=turn_detail,
                 )
-                member_result = await self._member_runner.run(
+                member_turn = await self._member_runner.run(
                     member=member,
                     team=team,
                     request=request,
@@ -167,7 +171,10 @@ class NativeTeamExecutor:
                     seed_messages=scheduled_turn.seed_messages,
                     member_strategy=member_strategy,
                 )
+                member_result = member_turn.payload
                 results.append(member_result)
+                model_invocations.extend(member_turn.model_invocations)
+                tool_evidence.extend(member_turn.tool_evidence)
                 member_content = team_member_content(member_result)
                 await self._events.turn_completed(
                     request=request,
@@ -297,7 +304,11 @@ class NativeTeamExecutor:
                 request.session_id,
                 interaction_id=runtime.interaction_id,
             )
-        return invocation
+        return CollaborationInvocationResult(
+            invocation=invocation,
+            model_invocations=tuple(model_invocations),
+            tool_evidence=tuple(tool_evidence),
+        )
 
     async def _resumable_interaction(
         self,

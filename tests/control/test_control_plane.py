@@ -3,50 +3,73 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from importlib.util import find_spec
 
 import pytest
-from pydantic import ValidationError
 
 import hydramind.control as control_api
-import hydramind.control.control_apply as control_apply_module
 import hydramind.control.control_decisions as control_decisions_module
 import hydramind.control.control_gate_decisions as control_gate_decisions_module
 import hydramind.control.control_plane as control_plane_module
 import hydramind.control.session_service as session_service_module
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
-    ApplyIntent,
-    ApplyIntentKind,
+    ArtifactVerificationEvidence,
     AttemptStatus,
+    CommittedNodeTransitionRef,
     ControlPlane,
     DecisionAction,
     EffectRequestScope,
     EffectRequestStatus,
-    ExecutionLeaseError,
+    EpisodeAdmissionError,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    FailureCategory,
     FeedbackRecord,
-    Gate,
     GateDecisionInput,
-    GateOutcome,
+    GateDisposition,
+    GateEvaluatorResult,
+    GatePolicyMode,
+    GateResult,
+    GateVerdict,
     InMemorySessionStore,
+    NodeGatePolicy,
     NodeState,
     NodeStatus,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    RuntimeDecision,
     RuntimeDecisionKind,
     RuntimeSession,
     SessionService,
     SessionStatus,
+    SessionStoreConflictError,
+    SessionTransitionKind,
+    SessionTransitionProposal,
     ToolExecutionStatus,
+    VerifierProofStatus,
     VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
     WorkflowRevision,
 )
+from hydramind.control.verifier_contracts import expected_verifier_profile
+from hydramind.gating import (
+    GateContract,
+    GateRegistry,
+    GateSeverity,
+    VerifierFeedbackEvaluator,
+)
 
 
 def test_control_apply_boundary_is_internal() -> None:
-    assert hasattr(control_apply_module, "ApplyIntentExecutor")
+    assert find_spec("hydramind.control.control_apply") is None
     assert hasattr(control_gate_decisions_module, "GateDecisionExecutor")
-    assert hasattr(control_apply_module, "coerce_apply_intent")
-    assert not hasattr(ControlPlane, "_coerce_apply_intent")
+    assert not hasattr(ControlPlane, "_apply_node_intent")
+    assert not hasattr(ControlPlane, "_apply_workflow_revision_intent")
+    assert "ApplyIntent" not in control_api.__all__
     assert "control_apply" not in control_api.__all__
     assert "control_decisions" not in control_api.__all__
     assert "control_gate_decisions" not in control_api.__all__
@@ -54,10 +77,18 @@ def test_control_apply_boundary_is_internal() -> None:
     assert control_plane_module.RuntimeDecisionKind is control_decisions_module.RuntimeDecisionKind
 
 
-def _single_node_blueprint() -> WorkflowBlueprint:
+def _single_node_blueprint(
+    gate_policy: NodeGatePolicy = BUILTIN_NO_GATE_POLICY,
+) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="lonely",
-        nodes=(WorkflowNodeSpec(key="only", role="solo"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key="only",
+                role="solo",
+                gate_policy=gate_policy,
+            ),
+        ),
     )
 
 
@@ -65,9 +96,51 @@ def _two_node_blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="duo",
         nodes=(
-            WorkflowNodeSpec(key="a", role="planner"),
-            WorkflowNodeSpec(key="b", role="writer", requires=("a",)),
+            WorkflowNodeSpec(
+                key="a",
+                role="planner",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="b",
+                role="writer",
+                requires=("a",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
+    )
+
+
+def _session_completion_proposal(
+    session: RuntimeSession,
+    *,
+    summary: dict[str, object] | None = None,
+) -> SessionTransitionProposal:
+    refs: list[CommittedNodeTransitionRef] = []
+    for spec in session.workflow_blueprint.nodes:
+        attempt = session.nodes[spec.key].latest_attempt()
+        assert attempt is not None
+        assert attempt.admitted_outcome_digest is not None
+        assert attempt.committed_gate_result is not None
+        assert attempt.transition_authorizations
+        refs.append(
+            CommittedNodeTransitionRef(
+                node_key=spec.key,
+                execution_id=attempt.id,
+                outcome_digest=attempt.admitted_outcome_digest,
+                gate_result_id=attempt.committed_gate_result.id,
+                transition_authorization_digest=(
+                    attempt.transition_authorizations[-1].digest
+                ),
+            )
+        )
+    return SessionTransitionProposal(
+        session_id=session.id,
+        kind=SessionTransitionKind.COMPLETE,
+        workflow_version=session.workflow_version,
+        workflow_digest=session.workflow_digest,
+        committed_nodes=tuple(refs),
+        summary=dict(summary or {}),
     )
 
 
@@ -89,8 +162,9 @@ async def test_node_apply_records_completion_without_completing_session(
     COMPLETED (ADR-0008).
     """
     service, session = setup
-    plane = ControlPlane(service)
-    decision = await plane.open_runtime_decision(
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    decision = await _consume_report(
+        plane,
         session.id,
         AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
     )
@@ -101,7 +175,11 @@ async def test_node_apply_records_completion_without_completing_session(
     assert s.nodes["only"].status is NodeStatus.COMPLETED
 
     # The orchestrator-driven record is the only path to COMPLETED.
-    recorded = await plane.record_session_complete(session.id, summary={"result": "ok"})
+    proposal = _session_completion_proposal(s, summary={"result": "ok"})
+    recorded = await plane.consume_session_transition_proposal(
+        session.id,
+        proposal,
+    )
     assert recorded.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.COMPLETED
@@ -109,14 +187,454 @@ async def test_node_apply_records_completion_without_completing_session(
 
 
 @pytest.mark.asyncio
+async def test_session_transition_rejects_stale_workflow_and_refs_without_pollution(
+    setup: tuple[SessionService, RuntimeSession],
+) -> None:
+    service, session = setup
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    await _consume_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1"),
+    )
+    running = await service.get_session(session.id)
+    valid = _session_completion_proposal(running)
+    bad_ref = valid.committed_nodes[0].model_copy(
+        update={"gate_result_id": "gate-result-forged"}
+    )
+    invalid_proposals = (
+        valid.model_copy(update={"workflow_version": "stale-version"}),
+        valid.model_copy(update={"committed_nodes": (bad_ref,)}),
+    )
+
+    for invalid in invalid_proposals:
+        before = (await service.get_session(session.id)).model_dump(mode="json")
+        with pytest.raises(
+            session_service_module.InvalidTransitionError,
+            match=r"stale or mismatched|does not exactly cover",
+        ):
+            await plane.consume_session_transition_proposal(session.id, invalid)
+        after = (await service.get_session(session.id)).model_dump(mode="json")
+        assert after == before
+
+
+@pytest.mark.asyncio
+async def test_session_transition_store_failure_is_zero_pollution(
+    setup: tuple[SessionService, RuntimeSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, session = setup
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    await _consume_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1"),
+    )
+    running = await service.get_session(session.id)
+    proposal = _session_completion_proposal(running)
+    before = running.model_dump(mode="json")
+    put_calls = 0
+
+    async def fail_commit(*args: object, **kwargs: object) -> None:
+        nonlocal put_calls
+        del args, kwargs
+        put_calls += 1
+        raise RuntimeError("injected session commit failure")
+
+    monkeypatch.setattr(service._sessions, "put", fail_commit)
+    with pytest.raises(RuntimeError, match="injected session commit failure"):
+        await plane.consume_session_transition_proposal(session.id, proposal)
+
+    stored = await service.get_session(session.id)
+    assert stored.model_dump(mode="json") == before
+    assert stored.status is SessionStatus.RUNNING
+    assert stored.committed_session_transition is None
+    assert put_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_session_transition_duplicate_is_idempotent(
+    setup: tuple[SessionService, RuntimeSession],
+) -> None:
+    service, session = setup
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    await _consume_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1"),
+    )
+    running = await service.get_session(session.id)
+    proposal = _session_completion_proposal(running, summary={"result": "ok"})
+
+    await plane.consume_session_transition_proposal(session.id, proposal)
+    after_first = await service.get_session(session.id)
+    first_version = after_first.version
+    first_commit = after_first.committed_session_transition
+    assert first_commit is not None
+
+    await plane.consume_session_transition_proposal(session.id, proposal)
+    duplicate = await service.get_session(session.id)
+    assert duplicate.version == first_version
+    assert duplicate.committed_session_transition == first_commit
+    assert duplicate.summary_output == {"result": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_s3_red_missing_gate_cannot_implicitly_complete_node(
+    setup: tuple[SessionService, RuntimeSession],
+) -> None:
+    """WP0 RED: an absent gate callable is not transition authorization."""
+
+    service, session = setup
+    plane = ControlPlane(service)
+
+    await _consume_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+    )
+    stored = await service.get_session(session.id)
+    assert stored.nodes["only"].status is not NodeStatus.COMPLETED
+
+
+def _no_gate_fn():
+    return GateRegistry(
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    ).to_gate_fn()
+
+
+class _StaticGateEvaluator:
+    def __init__(self, *, name: str, verdict: GateVerdict) -> None:
+        self.name = name
+        self.verdict = verdict
+        self.contract = GateContract(
+            ref=f"test.gate.{name}",
+            severity=(
+                GateSeverity.BLOCKING
+                if verdict is GateVerdict.BLOCK
+                else GateSeverity.ADVISORY
+            ),
+        )
+
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult:
+        del session, node, outcome
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            verdict=self.verdict,
+            reason_code=f"test_{self.verdict.value}",
+        )
+
+
+def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
+    profile = registry.profile
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=profile.ref,
+        profile_version=profile.version,
+        profile_digest=profile.digest,
+    )
+
+
+async def _gated_setup(
+    *,
+    name: str,
+    verdict: GateVerdict,
+) -> tuple[SessionService, RuntimeSession, ControlPlane]:
+    service = SessionService(InMemorySessionStore())
+    registry = GateRegistry(
+        [_StaticGateEvaluator(name=name, verdict=verdict)],
+        profile_ref=f"test.gate-profile.{name}",
+    )
+    session = await service.create_session(
+        _single_node_blueprint(_policy_for(registry))
+    )
+    return service, session, ControlPlane(service, gate_fn=registry.to_gate_fn())
+
+@pytest.mark.asyncio
+async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() -> None:
+    """WP0 RED: incomplete/degraded proof cannot authorize task completion."""
+
+    service = SessionService(InMemorySessionStore())
+    session = await service.create_session(
+        WorkflowBlueprint(
+            name="s3-required-verifier",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="only",
+                    role="solo",
+                    gate_policy=BUILTIN_REQUIRED_GATE_POLICY,
+                    config={
+                        "task_contract": {
+                            "objective": "produce a proven result",
+                            "expected_artifacts": ["report.md"],
+                        }
+                    },
+                ),
+            ),
+        )
+    )
+    plane = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            [VerifierFeedbackEvaluator()],
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
+    profile = expected_verifier_profile("artifact.exists")
+    assert profile is not None
+
+    await _consume_report(
+        plane,
+        session.id,
+        AgentReport(
+            node_key="only",
+            agent_id="agent-1",
+            output={"result": "unproven"},
+            verifier_results=(
+                VerifierResult(
+                    evaluator_ref="artifact.exists",
+                    evaluator_profile_ref=profile[0],
+                    evaluator_profile_version=profile[1],
+                    evaluator_profile_digest=profile[2],
+                    task_contract_ref="workflow://forged/task-contract",
+                    task_contract_digest="sha256:" + "0" * 64,
+                    proof_status=VerifierProofStatus.DEGRADED,
+                    artifact_refs=("report.md",),
+                    artifact_evidence=ArtifactVerificationEvidence(
+                        source_artifact_available=False,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    stored = await service.get_session(session.id)
+    assert stored.nodes["only"].status is not NodeStatus.COMPLETED
+
+
+async def _episode_for_report(
+    plane: ControlPlane,
+    session_id: str,
+    report: AgentReport,
+    *,
+    harness_id: str = "control-test-harness",
+    lease_mode: ExecutionLeaseMode = ExecutionLeaseMode.NO_LEASE,
+    execution_id: str | None = None,
+    trace_id: str = "trace-control-test",
+    lease_token: str | None = None,
+) -> ExecutionEpisodeOutcome:
+    if execution_id is None:
+        execution = await plane.open_node_execution(
+            session_id,
+            report.node_key,
+            harness_id=harness_id,
+            lease_mode=lease_mode,
+            trace_id=trace_id,
+        )
+        execution_id = execution.id
+    canonical_report = report.model_copy(
+        update={
+            "harness_id": harness_id,
+            "execution_id": execution_id,
+            "trace_id": trace_id,
+            "lease_token": lease_token,
+        }
+    )
+    failure = (
+        FailureCategory.UNKNOWN
+        if canonical_report.error is not None
+        else (
+            FailureCategory.VERIFICATION_FAILED
+            if any(
+                item.proof_status is VerifierProofStatus.FAILED
+                for item in canonical_report.verifier_results
+            )
+            else FailureCategory.NONE
+        )
+    )
+    return ExecutionEpisodeOutcome(
+        session_id=session_id,
+        node_key=canonical_report.node_key,
+        execution_id=execution_id,
+        trace_id=trace_id,
+        harness_id=harness_id,
+        lease_token=lease_token,
+        report=canonical_report,
+        failure=failure,
+        verifier_evidence=canonical_report.verifier_results,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=canonical_report.node_key,
+                kind=(
+                    ProposedTransitionKind.COMPLETE
+                    if failure is FailureCategory.NONE
+                    else ProposedTransitionKind.FAIL
+                ),
+            ),
+        ),
+    )
+
+
+async def _consume_report(
+    plane: ControlPlane,
+    session_id: str,
+    report: AgentReport,
+) -> RuntimeDecision:
+    outcome = await _episode_for_report(plane, session_id, report)
+    return await plane.consume_execution_outcome(session_id, outcome)
+
+@pytest.mark.asyncio
+async def test_s3_red_gate_decision_and_transition_are_one_commit(
+    setup: tuple[SessionService, RuntimeSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WP0 RED: apply failure must not leave a committed gate decision behind."""
+
+    service, session = setup
+    plane = ControlPlane(service)
+    pending = await _consume_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+    )
+    assert pending.gate is not None
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+
+    put_calls = 0
+
+    async def fail_commit(*args: object, **kwargs: object) -> None:
+        nonlocal put_calls
+        del args, kwargs
+        put_calls += 1
+        raise RuntimeError("injected apply failure")
+
+    monkeypatch.setattr(service._sessions, "put", fail_commit)
+    with pytest.raises(RuntimeError, match="injected apply failure"):
+        await plane.apply_decision(
+            session.id,
+            GateDecisionInput(
+                gate_id=pending.gate.id,
+                action=DecisionAction.APPROVE,
+                actor="reviewer",
+            ),
+        )
+
+    after = (await service.get_session(session.id)).model_dump(mode="json")
+    assert after == before
+    assert put_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_gate_evaluation_is_bound_to_exact_session_version(
+    setup: tuple[SessionService, RuntimeSession],
+) -> None:
+    service, session = setup
+    no_gate = _no_gate_fn()
+
+    async def gate_with_concurrent_drift(
+        snapshot: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateResult:
+        result = await no_gate(snapshot, node, outcome)
+        await service.update_session_metadata(
+            session.id,
+            {"concurrent_update": True},
+        )
+        return result
+
+    plane = ControlPlane(service, gate_fn=gate_with_concurrent_drift)
+    outcome = await _episode_for_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+    )
+
+    with pytest.raises(SessionStoreConflictError, match="changed after gate evaluation"):
+        await plane.consume_execution_outcome(session.id, outcome)
+
+    stored = await service.get_session(session.id)
+    attempt = stored.nodes["only"].latest_attempt()
+    assert stored.metadata["concurrent_update"] is True
+    assert stored.nodes["only"].status is NodeStatus.RUNNING
+    assert attempt is not None
+    assert attempt.status is AttemptStatus.RUNNING
+    assert attempt.admitted_outcome is None
+    assert attempt.admitted_outcome_digest is None
+    assert attempt.committed_gate_result is None
+    assert attempt.transition_authorizations == []
+    assert stored.nodes["only"].gates == []
+
+
+@pytest.mark.asyncio
+async def test_cross_occurrence_gate_result_is_zero_pollution() -> None:
+    service = SessionService(InMemorySessionStore())
+    first = await service.create_session(_single_node_blueprint())
+    second = await service.create_session(_single_node_blueprint())
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    first_outcome = await _episode_for_report(
+        plane,
+        first.id,
+        AgentReport(node_key="only", agent_id="first"),
+        trace_id="trace-first",
+    )
+    second_outcome = await _episode_for_report(
+        plane,
+        second.id,
+        AgentReport(node_key="only", agent_id="second"),
+        trace_id="trace-second",
+    )
+    first_preview = await service.validate_execution_outcome(
+        first.id,
+        first_outcome,
+    )
+    second_preview = await service.validate_execution_outcome(
+        second.id,
+        second_outcome,
+    )
+    second_gate = await _no_gate_fn()(
+        second_preview.session,
+        second_preview.session.nodes["only"],
+        second_preview.admission.snapshot,
+    )
+    before = (await service.get_session(first.id)).model_dump(mode="json")
+
+    with pytest.raises(
+        session_service_module.InvalidTransitionError,
+        match="identity does not match",
+    ):
+        await service.commit_execution_outcome(
+            first.id,
+            first_preview.admission.snapshot,
+            second_gate,
+            expected_session_version=first_preview.session.version,
+        )
+
+    after = (await service.get_session(first.id)).model_dump(mode="json")
+    assert after == before
+
+
+@pytest.mark.asyncio
 async def test_active_execution_lease_requires_matching_report_token(
     setup: tuple[SessionService, RuntimeSession],
 ) -> None:
     service, session = setup
-    plane = ControlPlane(service)
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
     execution = await plane.open_node_execution(
         session.id,
         "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
         trace_id="trace-lease",
     )
     leased = await plane.grant_node_execution_lease(
@@ -127,37 +645,43 @@ async def test_active_execution_lease_requires_matching_report_token(
         ttl_seconds=60,
     )
 
-    with pytest.raises(ExecutionLeaseError, match="requires a lease token"):
-        await plane.open_runtime_decision(
+    with pytest.raises(EpisodeAdmissionError, match="requires a lease token"):
+        outcome = await _episode_for_report(
+            plane,
             session.id,
-            AgentReport(
-                node_key="only",
-                agent_id="agent-1",
-                execution_id=execution.id,
-            ),
+            AgentReport(node_key="only", agent_id="agent-1"),
+            lease_mode=ExecutionLeaseMode.LEASED,
+            execution_id=execution.id,
+            trace_id="trace-lease",
         )
+        await plane.consume_execution_outcome(session.id, outcome)
 
-    with pytest.raises(ExecutionLeaseError, match="mismatch"):
-        await plane.open_runtime_decision(
+    with pytest.raises(EpisodeAdmissionError, match="mismatch"):
+        outcome = await _episode_for_report(
+            plane,
             session.id,
-            AgentReport(
-                node_key="only",
-                agent_id="agent-1",
-                execution_id=execution.id,
-                lease_token="wrong",
-            ),
+            AgentReport(node_key="only", agent_id="agent-1"),
+            lease_mode=ExecutionLeaseMode.LEASED,
+            execution_id=execution.id,
+            trace_id="trace-lease",
+            lease_token="wrong",
         )
+        await plane.consume_execution_outcome(session.id, outcome)
 
-    decision = await plane.open_runtime_decision(
+    outcome = await _episode_for_report(
+        plane,
         session.id,
         AgentReport(
             node_key="only",
             agent_id="agent-1",
-            execution_id=execution.id,
-            lease_token=leased.lease_token,
             output={"result": "ok"},
         ),
+        lease_mode=ExecutionLeaseMode.LEASED,
+        execution_id=execution.id,
+        trace_id="trace-lease",
+        lease_token=leased.lease_token,
     )
+    decision = await plane.consume_execution_outcome(session.id, outcome)
 
     assert decision.kind is RuntimeDecisionKind.CONTINUE
     s = await service.get_session(session.id)
@@ -165,6 +689,63 @@ async def test_active_execution_lease_requires_matching_report_token(
     assert latest is not None
     assert latest.lease_token is None
     assert latest.output["result"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_s3_red_unleased_execution_mismatch_is_zero_pollution(
+    setup: tuple[SessionService, RuntimeSession],
+) -> None:
+    """WP0 RED: an unleased report for execution B cannot mutate execution A."""
+
+    service, session = setup
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    execution_a = await plane.open_node_execution(
+        session.id,
+        "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-execution-a",
+    )
+    before_session = await service.get_session(session.id)
+    before = {
+        "version": before_session.version,
+        "session_status": before_session.status,
+        "node": before_session.nodes["only"].model_dump(mode="json"),
+    }
+
+    report_b = AgentReport(
+        node_key="only",
+        agent_id="agent-1",
+        harness_id="control-test-harness",
+        execution_id="execution-b",
+        trace_id="trace-execution-b",
+        output={"wrong": True},
+    )
+    outcome_b = ExecutionEpisodeOutcome(
+        session_id=session.id,
+        node_key="only",
+        execution_id="execution-b",
+        trace_id="trace-execution-b",
+        harness_id="control-test-harness",
+        report=report_b,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="only",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    with pytest.raises(EpisodeAdmissionError, match="not found"):
+        await plane.consume_execution_outcome(session.id, outcome_b)
+
+    after_session = await service.get_session(session.id)
+    after = {
+        "version": after_session.version,
+        "session_status": after_session.status,
+        "node": after_session.nodes["only"].model_dump(mode="json"),
+    }
+    assert execution_a.id == before["node"]["attempts"][0]["id"]
+    assert after == before
 
 
 @pytest.mark.asyncio
@@ -176,6 +757,8 @@ async def test_control_plane_records_effect_request_and_linked_tool_ledger(
     execution = await plane.open_node_execution(
         session.id,
         "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-tool",
     )
 
@@ -234,6 +817,8 @@ async def test_expired_execution_lease_rejects_late_report(
     execution = await plane.open_node_execution(
         session.id,
         "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
         trace_id="trace-expired",
     )
     leased = await plane.grant_node_execution_lease(
@@ -249,17 +834,21 @@ async def test_expired_execution_lease_rejects_late_report(
         "_now",
         lambda: opened_at + timedelta(seconds=2),
     )
-    with pytest.raises(ExecutionLeaseError, match="lease expired"):
-        await plane.open_runtime_decision(
+    with pytest.raises(EpisodeAdmissionError, match="lease expired"):
+        outcome = await _episode_for_report(
+            plane,
             session.id,
             AgentReport(
                 node_key="only",
                 agent_id="agent-1",
-                execution_id=execution.id,
-                lease_token=leased.lease_token,
                 output={"result": "late"},
             ),
+            lease_mode=ExecutionLeaseMode.LEASED,
+            execution_id=execution.id,
+            trace_id="trace-expired",
+            lease_token=leased.lease_token,
         )
+        await plane.consume_execution_outcome(session.id, outcome)
 
     s = await service.get_session(session.id)
     latest = s.nodes["only"].latest_attempt()
@@ -269,20 +858,13 @@ async def test_expired_execution_lease_rejects_late_report(
 
 
 @pytest.mark.asyncio
-async def test_gate_requires_decision_awaits(
-    setup: tuple[SessionService, RuntimeSession],
-) -> None:
-    service, session = setup
-
-    async def gate_fn(s: RuntimeSession, n: NodeState, r: AgentReport) -> Gate | None:
-        return Gate(
-            name="manual_review",
-            node_key=n.key,
-            outcome=GateOutcome.REQUIRES_DECISION,
-        )
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-    decision = await plane.open_runtime_decision(
+async def test_gate_requires_decision_awaits() -> None:
+    service, session, plane = await _gated_setup(
+        name="manual_review",
+        verdict=GateVerdict.REQUIRES_DECISION,
+    )
+    decision = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="only", agent_id="agent-1")
     )
     assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
@@ -292,21 +874,18 @@ async def test_gate_requires_decision_awaits(
     assert s.nodes["only"].status is NodeStatus.PENDING_GATE
     recorded = s.nodes["only"].latest_gate()
     assert recorded is not None
-    assert recorded.detail["_apply_intent"]["kind"] == ApplyIntentKind.PAUSE.value
-    assert recorded.detail["_apply_intent"]["authorization"]["source"] == "gate_result"
+    assert recorded.result.disposition is GateDisposition.SAFETY_HALT
+    assert recorded.result.proposal.kind is ProposedTransitionKind.COMPLETE
 
 
 @pytest.mark.asyncio
-async def test_gate_pass_advances_node(
-    setup: tuple[SessionService, RuntimeSession],
-) -> None:
-    service, session = setup
-
-    async def gate_fn(s: RuntimeSession, n: NodeState, r: AgentReport) -> Gate | None:
-        return Gate(name="ok", node_key=n.key, outcome=GateOutcome.PASS)
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-    decision = await plane.open_runtime_decision(
+async def test_gate_pass_advances_node() -> None:
+    _, session, plane = await _gated_setup(
+        name="ok",
+        verdict=GateVerdict.PASS,
+    )
+    decision = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="only", agent_id="agent-1", output={"x": 1})
     )
     # Gate PASS records node completion; session completion is the orchestrator's.
@@ -315,16 +894,13 @@ async def test_gate_pass_advances_node(
 
 
 @pytest.mark.asyncio
-async def test_gate_block_fails_session(
-    setup: tuple[SessionService, RuntimeSession],
-) -> None:
-    service, session = setup
-
-    async def gate_fn(s: RuntimeSession, n: NodeState, r: AgentReport) -> Gate | None:
-        return Gate(name="policy", node_key=n.key, outcome=GateOutcome.BLOCK)
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-    decision = await plane.open_runtime_decision(
+async def test_gate_block_fails_session() -> None:
+    service, session, plane = await _gated_setup(
+        name="policy",
+        verdict=GateVerdict.BLOCK,
+    )
+    decision = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="only", agent_id="agent-1")
     )
     assert decision.kind is RuntimeDecisionKind.FAIL
@@ -333,18 +909,13 @@ async def test_gate_block_fails_session(
 
 
 @pytest.mark.asyncio
-async def test_apply_decision_revise_returns_node_to_queued(
-    setup: tuple[SessionService, RuntimeSession],
-) -> None:
-    service, session = setup
-
-    async def gate_fn(s: RuntimeSession, n: NodeState, r: AgentReport) -> Gate | None:
-        if not n.gates:
-            return Gate(name="rev", node_key=n.key, outcome=GateOutcome.REQUIRES_DECISION)
-        return None
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-    first = await plane.open_runtime_decision(
+async def test_apply_decision_revise_returns_node_to_queued() -> None:
+    service, session, plane = await _gated_setup(
+        name="rev",
+        verdict=GateVerdict.REQUIRES_DECISION,
+    )
+    first = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="only", agent_id="agent-1")
     )
     assert first.kind is RuntimeDecisionKind.AWAIT_GATE
@@ -365,19 +936,150 @@ async def test_apply_decision_revise_returns_node_to_queued(
 
 
 @pytest.mark.asyncio
-async def test_apply_decision_approve_records_node_but_not_session_completion(
-    setup: tuple[SessionService, RuntimeSession],
+async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
+    service, session, plane = await _gated_setup(
+        name="stable_decision",
+        verdict=GateVerdict.REQUIRES_DECISION,
+    )
+    pending = await _consume_report(
+        plane,
+        session.id,
+        AgentReport(node_key="only", agent_id="agent-1"),
+    )
+    assert pending.gate is not None
+    decision = GateDecisionInput(
+        decision_id="dec-stable",
+        gate_id=pending.gate.id,
+        action=DecisionAction.APPROVE,
+        actor="reviewer",
+        created_at=datetime(2026, 7, 23, tzinfo=UTC),
+    )
+
+    await plane.apply_decision(session.id, decision)
+    after_first = await service.get_session(session.id)
+    first_version = after_first.version
+    first_snapshot = after_first.model_dump(mode="json")
+
+    await plane.apply_decision(session.id, decision)
+    duplicate = await service.get_session(session.id)
+    assert duplicate.version == first_version
+    assert duplicate.model_dump(mode="json") == first_snapshot
+
+    with pytest.raises(
+        session_service_module.InvalidTransitionError,
+        match="already has a different decision",
+    ):
+        await plane.apply_decision(
+            session.id,
+            decision.model_copy(update={"action": DecisionAction.REJECT}),
+        )
+    with pytest.raises(
+        session_service_module.InvalidTransitionError,
+        match="already has a different decision",
+    ):
+        await plane.apply_decision(
+            session.id,
+            GateDecisionInput(
+                gate_id=pending.gate.id,
+                action=DecisionAction.APPROVE,
+                actor="reviewer",
+            ),
+        )
+
+    after_conflicts = await service.get_session(session.id)
+    assert after_conflicts.version == first_version
+    assert after_conflicts.model_dump(mode="json") == first_snapshot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("proposal_kind", "expected_node", "expected_session", "expected_attempt"),
+    (
+        (
+            ProposedTransitionKind.FAIL,
+            NodeStatus.FAILED,
+            SessionStatus.FAILED,
+            AttemptStatus.FAILED,
+        ),
+        (
+            ProposedTransitionKind.REQUEUE,
+            NodeStatus.QUEUED,
+            SessionStatus.RUNNING,
+            AttemptStatus.ABORTED,
+        ),
+    ),
+)
+async def test_approve_executes_original_non_complete_proposal(
+    proposal_kind: ProposedTransitionKind,
+    expected_node: NodeStatus,
+    expected_session: SessionStatus,
+    expected_attempt: AttemptStatus,
 ) -> None:
+    service, session, plane = await _gated_setup(
+        name=f"approve_{proposal_kind.value}",
+        verdict=GateVerdict.REQUIRES_DECISION,
+    )
+    execution = await plane.open_node_execution(
+        session.id,
+        "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id=f"trace-{proposal_kind.value}",
+    )
+    report = AgentReport(
+        node_key="only",
+        agent_id="agent-1",
+        harness_id="control-test-harness",
+        execution_id=execution.id,
+        trace_id=f"trace-{proposal_kind.value}",
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session.id,
+        node_key="only",
+        execution_id=execution.id,
+        trace_id=f"trace-{proposal_kind.value}",
+        harness_id="control-test-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="only",
+                kind=proposal_kind,
+                reason=f"original {proposal_kind.value} proposal",
+            ),
+        ),
+    )
+    pending = await plane.consume_execution_outcome(session.id, outcome)
+    assert pending.gate is not None
+
+    await plane.apply_decision(
+        session.id,
+        GateDecisionInput(
+            gate_id=pending.gate.id,
+            action=DecisionAction.APPROVE,
+            actor="reviewer",
+        ),
+    )
+
+    stored = await service.get_session(session.id)
+    attempt = stored.nodes["only"].latest_attempt()
+    assert stored.nodes["only"].status is expected_node
+    assert stored.status is expected_session
+    assert attempt is not None
+    assert attempt.status is expected_attempt
+    assert attempt.error == f"original {proposal_kind.value} proposal"
+
+
+@pytest.mark.asyncio
+async def test_apply_decision_approve_records_node_but_not_session_completion() -> None:
     """Approving the final gate via apply_decision does NOT auto-complete the
     session — control records the node-level completion only; the orchestrator
     records session completion (ADR-0008)."""
-    service, session = setup
-
-    async def gate_fn(s: RuntimeSession, n: NodeState, r: AgentReport) -> Gate | None:
-        return Gate(name="approve_me", node_key=n.key, outcome=GateOutcome.REQUIRES_DECISION)
-
-    plane = ControlPlane(service, gate_fn=gate_fn)
-    first = await plane.open_runtime_decision(
+    service, session, plane = await _gated_setup(
+        name="approve_me",
+        verdict=GateVerdict.REQUIRES_DECISION,
+    )
+    first = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="only", agent_id="agent-1")
     )
     assert first.gate is not None
@@ -391,7 +1093,10 @@ async def test_apply_decision_approve_records_node_but_not_session_completion(
     assert s.status is SessionStatus.RUNNING
     assert s.nodes["only"].status is NodeStatus.COMPLETED
 
-    recorded = await plane.record_session_complete(session.id)
+    recorded = await plane.consume_session_transition_proposal(
+        session.id,
+        _session_completion_proposal(s),
+    )
     assert recorded.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.COMPLETED
@@ -402,8 +1107,9 @@ async def test_agent_error_fails_session(
     setup: tuple[SessionService, RuntimeSession],
 ) -> None:
     service, session = setup
-    plane = ControlPlane(service)
-    decision = await plane.open_runtime_decision(
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    decision = await _consume_report(
+        plane,
         session.id,
         AgentReport(node_key="only", agent_id="agent-1", error="LLM refused"),
     )
@@ -417,9 +1123,10 @@ async def test_agent_error_fails_session(
 async def test_multi_node_session_waits_for_all_nodes() -> None:
     service = SessionService(InMemorySessionStore())
     session = await service.create_session(_two_node_blueprint())
-    plane = ControlPlane(service)
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
 
-    first = await plane.open_runtime_decision(
+    first = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="a", agent_id="planner")
     )
     assert first.kind is RuntimeDecisionKind.CONTINUE  # 'b' still queued
@@ -428,7 +1135,8 @@ async def test_multi_node_session_waits_for_all_nodes() -> None:
     assert s.nodes["a"].status is NodeStatus.COMPLETED
     assert s.nodes["b"].status is NodeStatus.QUEUED
 
-    second = await plane.open_runtime_decision(
+    second = await _consume_report(
+        plane,
         session.id, AgentReport(node_key="b", agent_id="writer")
     )
     # Last node completion is recorded; the session stays RUNNING until the
@@ -438,78 +1146,19 @@ async def test_multi_node_session_waits_for_all_nodes() -> None:
     assert s.status is SessionStatus.RUNNING
     assert s.nodes["b"].status is NodeStatus.COMPLETED
 
-    recorded = await plane.record_session_complete(session.id)
+    recorded = await plane.consume_session_transition_proposal(
+        session.id,
+        _session_completion_proposal(s),
+    )
     assert recorded.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.COMPLETED
 
 
-@pytest.mark.asyncio
-async def test_custom_apply_deriver_used(
-    setup: tuple[SessionService, RuntimeSession],
-) -> None:
-    service, session = setup
-
-    calls: list[str] = []
-
-    async def custom_deriver(s: RuntimeSession, n: NodeState, r: AgentReport) -> ApplyIntent:
-        calls.append(n.key)
-        return ApplyIntent.complete(
-            n.key,
-            output={"by": "custom"},
-            authorization={"source": "test_custom_deriver"},
-        )
-
-    plane = ControlPlane(service, apply_deriver=custom_deriver)
-    await plane.open_runtime_decision(session.id, AgentReport(node_key="only", agent_id="agent"))
-    assert calls == ["only"]
-    s = await service.get_session(session.id)
-    # The deriver's output is recorded on the node; control does not complete
-    # the session (no summary_output is synthesized by control).
-    assert s.summary_output == {}
-    assert s.nodes["only"].status is NodeStatus.COMPLETED
-    assert s.nodes["only"].latest_attempt().output["by"] == "custom"
-
-
-@pytest.mark.asyncio
-async def test_custom_apply_deriver_can_requeue_without_running_attempt_leak(
-    setup: tuple[SessionService, RuntimeSession],
-) -> None:
-    service, session = setup
-
-    async def retry_deriver(s: RuntimeSession, n: NodeState, r: AgentReport) -> ApplyIntent:
-        return ApplyIntent.requeue(
-            n.key,
-            reason="retry with fresher context",
-            authorization={"source": "test_retry_deriver"},
-        )
-
-    plane = ControlPlane(service, apply_deriver=retry_deriver)
-    decision = await plane.open_runtime_decision(
-        session.id, AgentReport(node_key="only", agent_id="agent")
-    )
-
-    assert decision.kind is RuntimeDecisionKind.CONTINUE
-    assert decision.node_status is NodeStatus.QUEUED
-    s = await service.get_session(session.id)
-    assert s.status is SessionStatus.RUNNING
-    assert s.nodes["only"].status is NodeStatus.QUEUED
-    latest = s.nodes["only"].latest_attempt()
-    assert latest is not None
-    assert latest.status is AttemptStatus.ABORTED
-    assert latest.error == "retry with fresher context"
-
-
-def test_apply_intent_validation_is_closed_over_transition_kinds() -> None:
-    assert {item.value for item in ApplyIntentKind} == {
-        "complete",
-        "pause",
-        "fail",
-        "requeue",
-        "workflow_revision",
-    }
-    with pytest.raises(ValidationError, match="pause intent requires gate"):
-        ApplyIntent(kind=ApplyIntentKind.PAUSE, node_key="only")
+def test_episode_apply_deriver_and_caller_authorization_are_removed() -> None:
+    assert "ApplyIntent" not in control_api.__all__
+    assert "ApplyIntentKind" not in control_api.__all__
+    assert "ApplyDeriver" not in control_plane_module.__all__
 
 
 @pytest.mark.asyncio
@@ -517,9 +1166,12 @@ async def test_agent_report_persists_verifier_feedback(
     setup: tuple[SessionService, RuntimeSession],
 ) -> None:
     service, session = setup
-    plane = ControlPlane(service)
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
+    profile = expected_verifier_profile("task_contract.provenance")
+    assert profile is not None
 
-    await plane.open_runtime_decision(
+    await _consume_report(
+        plane,
         session.id,
         AgentReport(
             node_key="only",
@@ -527,8 +1179,13 @@ async def test_agent_report_persists_verifier_feedback(
             output={"answer": "ok"},
             verifier_results=(
                 VerifierResult(
-                    name="artifact-check",
-                    passed=True,
+                    evaluator_ref="task_contract.provenance",
+                    evaluator_profile_ref=profile[0],
+                    evaluator_profile_version=profile[1],
+                    evaluator_profile_digest=profile[2],
+                    task_contract_ref="workflow://test/task-contract",
+                    task_contract_digest="sha256:" + "1" * 64,
+                    proof_status=VerifierProofStatus.NOT_PROVEN,
                     evidence_refs=("artifacts/report.md",),
                 ),
             ),
@@ -545,8 +1202,11 @@ async def test_agent_report_persists_verifier_feedback(
     s = await service.get_session(session.id)
     output = s.nodes["only"].latest_attempt().output
     assert output["answer"] == "ok"
-    assert output["_verifier_results"][0]["name"] == "artifact-check"
-    assert output["_verifier_results"][0]["passed"] is True
+    assert (
+        output["_verifier_results"][0]["evaluator_ref"]
+        == "task_contract.provenance"
+    )
+    assert output["_verifier_results"][0]["proof_status"] == "not_proven"
     assert output["_feedback"][0]["message"] == "delivery artifact is present"
 
 
@@ -555,17 +1215,33 @@ async def test_control_plane_applies_workflow_revision() -> None:
     service = SessionService(InMemorySessionStore())
     current = _two_node_blueprint()
     session = await service.create_session(current)
-    plane = ControlPlane(service)
+    plane = ControlPlane(service, gate_fn=_no_gate_fn())
 
-    await plane.open_runtime_decision(
+    await _consume_report(
+        plane,
         session.id, AgentReport(node_key="a", agent_id="planner", output={"v": 1})
     )
     revised = WorkflowBlueprint(
         name="duo",
         nodes=(
-            WorkflowNodeSpec(key="a", role="planner", description="v2"),
-            WorkflowNodeSpec(key="b", role="writer", requires=("a",)),
-            WorkflowNodeSpec(key="c", role="reviewer", requires=("b",)),
+            WorkflowNodeSpec(
+                key="a",
+                role="planner",
+                description="v2",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="b",
+                role="writer",
+                requires=("a",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+            WorkflowNodeSpec(
+                key="c",
+                role="reviewer",
+                requires=("b",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
     )
 

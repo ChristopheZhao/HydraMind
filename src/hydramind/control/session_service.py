@@ -5,6 +5,7 @@ See ``docs/architecture/20-control-plane.md`` §3.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +20,25 @@ import hydramind.control.session_node_lifecycle as node_lifecycle
 import hydramind.control.session_observability as session_observability
 import hydramind.control.session_persistence as session_persistence
 import hydramind.control.session_workflow as workflow_bookkeeping
+from hydramind.control.episode_admission import (
+    EpisodeAdmissionResult,
+    EpisodeAdmissionStatus,
+    validate_episode_outcome,
+)
+from hydramind.control.episode_contracts import (
+    CommittedNodeTransitionRef,
+    ExecutionEpisodeOutcome,
+    ProposedTransitionKind,
+    SessionTransitionProposal,
+)
+from hydramind.control.gate_contracts import (
+    BUILTIN_SESSION_TRANSITION_POLICY,
+    EpisodeGateSubject,
+    GateDisposition,
+    GateResult,
+    GateVerdict,
+    SessionGateSubject,
+)
 from hydramind.control.interaction_state import (
     DurableInteraction,
     durable_interaction_id,
@@ -27,10 +47,10 @@ from hydramind.control.interaction_turn_lease import (
     RecoveredDurableTurn,
 )
 from hydramind.control.models import (
-    AgentReport,
     EffectRequest,
     EffectRequestScope,
     Gate,
+    GateDecision,
     GateDecisionInput,
     GoalWorkflowProposal,
     GoalWorkflowRevision,
@@ -39,6 +59,10 @@ from hydramind.control.models import (
     NodeAttempt,
     NodeState,
     RuntimeSession,
+    SessionTransitionCommit,
+    TransitionAuthorization,
+    TransitionAuthorizationScope,
+    TransitionAuthorizationSource,
     WorkflowBlueprint,
     WorkflowRevision,
 )
@@ -46,13 +70,14 @@ from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.session_gates import GateNotFoundError
 from hydramind.control.states import (
     AttemptStatus,
-    GateOutcome,
+    DecisionAction,
+    ExecutionLeaseMode,
     NodeStatus,
     SessionStatus,
     is_valid_attempt_transition,
     is_valid_node_transition,
 )
-from hydramind.control.store import SessionStore
+from hydramind.control.store import SessionStore, SessionStoreConflictError
 from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
     GoalWorkflowAdmission,
@@ -80,17 +105,59 @@ class NodeNotFoundError(LookupError):
     """Raised when an operation targets an unknown node within a session."""
 
 
+@dataclass(frozen=True)
+class NodeCommitResult:
+    """Deep-isolated durable result of one atomic node transition commit."""
+
+    session: RuntimeSession
+    node: NodeState
+    attempt: NodeAttempt
+    gate: Gate | None
+    duplicate: bool
+
+
+@dataclass(frozen=True)
+class ExecutionOutcomePreview:
+    """One validated occurrence bound to the exact session snapshot gated."""
+
+    admission: EpisodeAdmissionResult
+    session: RuntimeSession
+
+
+@dataclass(frozen=True)
+class GateDecisionCommitResult:
+    """Deep-isolated durable result of one atomic gate-decision commit."""
+
+    session: RuntimeSession
+    node: NodeState
+    attempt: NodeAttempt
+    gate: Gate
+    duplicate: bool
+
+
+@dataclass(frozen=True)
+class SessionTransitionPreview:
+    """Validated session proposal bound to the exact snapshot gated."""
+
+    proposal: SessionTransitionProposal
+    session: RuntimeSession
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
 __all__ = [
     "ExecutionLeaseError",
+    "ExecutionOutcomePreview",
+    "GateDecisionCommitResult",
     "GateNotFoundError",
     "InvalidTransitionError",
+    "NodeCommitResult",
     "NodeNotFoundError",
     "SessionNotFoundError",
     "SessionService",
+    "SessionTransitionPreview",
 ]
 
 
@@ -186,21 +253,6 @@ class SessionService:
 
     async def mark_session_resuming(self, session_id: str) -> RuntimeSession:
         return await self._session_transition(session_id, SessionStatus.RESUMING)
-
-    async def complete_session(
-        self, session_id: str, *, summary: dict[str, Any] | None = None
-    ) -> RuntimeSession:
-        session = await self._session_transition(session_id, SessionStatus.COMPLETED)
-        if summary:
-            session.summary_output = summary
-            await self._sessions.put(session)
-        return session
-
-    async def fail_session(self, session_id: str, *, error: str) -> RuntimeSession:
-        session = await self._session_transition(session_id, SessionStatus.FAILED)
-        session.error_message = error
-        await self._sessions.put(session)
-        return session
 
     async def cancel_session(self, session_id: str) -> RuntimeSession:
         return await self._session_transition(session_id, SessionStatus.CANCELLED)
@@ -344,119 +396,6 @@ class SessionService:
         await self._events.node_started(session_id, node_key=node_key)
         return node
 
-    async def mark_node_pending_gate(self, session_id: str, node_key: str) -> NodeState:
-        return await self._node_only_transition(session_id, node_key, NodeStatus.PENDING_GATE)
-
-    async def approve_node(self, session_id: str, node_key: str) -> NodeState:
-        return await self._node_only_transition(session_id, node_key, NodeStatus.APPROVED)
-
-    async def mark_node_needs_revision(
-        self, session_id: str, node_key: str
-    ) -> NodeState:
-        return await self._node_only_transition(
-            session_id, node_key, NodeStatus.NEEDS_REVISION
-        )
-
-    async def complete_node(
-        self, session_id: str, node_key: str, *, output: dict[str, Any] | None = None
-    ) -> NodeState:
-        session = await self.get_session(session_id)
-        node = self._require_node(session, node_key)
-        self._node_transition(node, NodeStatus.COMPLETED)
-        completed = node_lifecycle.complete_running_attempt(
-            node,
-            output=output,
-            now=_now(),
-            transition_attempt=self._attempt_transition,
-        )
-        if completed is not None:
-            await self._events.node_execution_completed(
-                session_id,
-                node_key=node_key,
-                attempt=completed,
-                has_output=output is not None,
-            )
-        await self._sessions.put(session)
-        await self._events.node_completed(
-            session_id,
-            node=node,
-            has_output=output is not None,
-        )
-        return node
-
-    async def fail_node(
-        self, session_id: str, node_key: str, *, error: str
-    ) -> NodeState:
-        session = await self.get_session(session_id)
-        node = self._require_node(session, node_key)
-        self._node_transition(node, NodeStatus.FAILED)
-        failed = node_lifecycle.fail_running_attempt(
-            node,
-            error=error,
-            now=_now(),
-            transition_attempt=self._attempt_transition,
-        )
-        if failed is not None:
-            await self._events.node_execution_failed(
-                session_id,
-                node_key=node_key,
-                attempt=failed,
-                error=error,
-            )
-        await self._sessions.put(session)
-        await self._events.node_failed(
-            session_id,
-            node=node,
-            error=error,
-        )
-        return node
-
-    async def revise_back_to_queued(self, session_id: str, node_key: str) -> NodeState:
-        return await self.requeue_node_for_retry(
-            session_id,
-            node_key,
-            reason="revision requested",
-        )
-
-    async def requeue_node_for_retry(
-        self,
-        session_id: str,
-        node_key: str,
-        *,
-        reason: str = "retry requested",
-        actor: str | None = None,
-    ) -> NodeState:
-        """Return a node to QUEUED and close any running execution envelope."""
-
-        session = await self.get_session(session_id)
-        node = self._require_node(session, node_key)
-        now = _now()
-        aborted = node_lifecycle.abort_and_requeue_node(
-            node,
-            reason=reason,
-            now=now,
-            transition_attempt=self._attempt_transition,
-            transition_node=self._node_transition,
-        )
-        session.updated_at = now
-        await self._sessions.put(session)
-
-        if aborted is not None:
-            await self._events.node_execution_aborted(
-                session_id,
-                node_key=node_key,
-                attempt=aborted,
-                actor=actor,
-                reason=reason,
-            )
-        await self._events.node_revised(
-            session_id,
-            node=node,
-            actor=actor,
-            reason=reason,
-        )
-        return node
-
     # ---- attempt -----------------------------------------------------------
 
     async def start_attempt(
@@ -464,12 +403,16 @@ class SessionService:
         session_id: str,
         node_key: str,
         *,
+        harness_id: str,
+        lease_mode: ExecutionLeaseMode,
         trace_id: str | None = None,
     ) -> NodeAttempt:
         session = await self.get_session(session_id)
         node = self._require_node(session, node_key)
         attempt = NodeAttempt(
             node_key=node_key,
+            harness_id=harness_id,
+            lease_mode=lease_mode,
             attempt_no=len(node.attempts) + 1,
             trace_id=trace_id,
         )
@@ -489,9 +432,17 @@ class SessionService:
         session_id: str,
         node_key: str,
         *,
+        harness_id: str,
+        lease_mode: ExecutionLeaseMode,
         trace_id: str | None = None,
     ) -> NodeAttempt:
-        execution = await self.start_attempt(session_id, node_key, trace_id=trace_id)
+        execution = await self.start_attempt(
+            session_id,
+            node_key,
+            harness_id=harness_id,
+            lease_mode=lease_mode,
+            trace_id=trace_id,
+        )
         await self._events.node_execution_started(
             session_id,
             node_key=node_key,
@@ -1123,55 +1074,163 @@ class SessionService:
 
     # ---- gates -------------------------------------------------------------
 
-    async def record_gate(
+    async def commit_gate_decision(
         self,
         session_id: str,
-        node_key: str,
-        *,
-        name: str,
-        outcome: GateOutcome,
-        detail: dict[str, Any] | None = None,
-    ) -> Gate:
-        session = await self.get_session(session_id)
-        node = self._require_node(session, node_key)
-        gate = gate_bookkeeping.record_gate(
-            node,
-            node_key=node_key,
-            name=name,
-            outcome=outcome,
-            detail=detail,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        await self._events.gate_recorded(
-            session_id,
-            node=node,
-            gate_id=gate.id,
-            gate_name=name,
-            outcome=outcome.value,
-        )
-        return gate
+        decision_input: GateDecisionInput,
+    ) -> GateDecisionCommitResult:
+        """Validate and commit a gate decision plus its transition in one put."""
 
-    async def apply_gate_decision(
-        self, session_id: str, decision_input: GateDecisionInput
-    ) -> Gate:
         session = await self.get_session(session_id)
-        result = gate_bookkeeping.apply_gate_decision(
-            session,
-            decision_input,
-            now=_now(),
-            transition_node=self._node_transition,
-        )
-        await self._sessions.put(session)
-        await self._events.gate_decision_applied(
-            session_id,
-            node=result.node,
-            gate_id=result.gate.id,
-            action=decision_input.action.value,
+        gate, node = gate_bookkeeping.find_gate(session, decision_input.gate_id)
+        attempt = node.latest_attempt()
+        if attempt is None:
+            raise InvalidTransitionError("pending gate has no node execution")
+        decision = GateDecision(
+            id=decision_input.decision_id,
+            gate_result_id=gate.result.id,
+            original_proposal_digest=gate.result.proposal_digest,
+            action=decision_input.action,
             actor=decision_input.actor,
-            target_node_status=result.target_status.value,
+            rationale=decision_input.rationale,
+            payload=dict(decision_input.payload),
+            created_at=decision_input.created_at,
         )
-        return result.gate
+        if gate.decision is not None:
+            if gate.decision != decision:
+                raise InvalidTransitionError(
+                    f"gate {gate.id!r} already has a different decision"
+                )
+            return GateDecisionCommitResult(
+                session=session.model_copy(deep=True),
+                node=node.model_copy(deep=True),
+                attempt=attempt.model_copy(deep=True),
+                gate=gate.model_copy(deep=True),
+                duplicate=True,
+            )
+
+        self._validate_pending_gate_decision(
+            session,
+            node,
+            attempt,
+            gate,
+            decision,
+        )
+        subject = gate.result.subject
+        if not isinstance(subject, EpisodeGateSubject):
+            raise InvalidTransitionError(
+                "node gate decision requires an episode GateResult"
+            )
+        proposal = subject.proposal
+        now = _now()
+        authorization = self._authorization_from_gate_decision(
+            session,
+            attempt,
+            gate,
+            decision,
+        )
+        gate.decision = decision
+        attempt.transition_authorizations.append(authorization)
+        reason = f"gate {gate.name} requested {decision.action.value}"
+
+        if decision.action is DecisionAction.APPROVE:
+            if proposal.kind is ProposedTransitionKind.COMPLETE:
+                self._node_transition(node, NodeStatus.APPROVED)
+                self._node_transition(node, NodeStatus.COMPLETED)
+                completed = node_lifecycle.complete_running_attempt(
+                    node,
+                    output=None,
+                    now=now,
+                    transition_attempt=self._attempt_transition,
+                )
+                if completed is None:
+                    raise InvalidTransitionError(
+                        "approved complete proposal has no running execution"
+                    )
+                self._resume_waiting_session(session, now=now)
+            elif proposal.kind is ProposedTransitionKind.FAIL:
+                self._node_transition(node, NodeStatus.FAILED)
+                failed = node_lifecycle.fail_running_attempt(
+                    node,
+                    error=proposal.reason or "approved failure proposal",
+                    now=now,
+                    transition_attempt=self._attempt_transition,
+                )
+                if failed is None:
+                    raise InvalidTransitionError(
+                        "approved failure proposal has no running execution"
+                    )
+                session_lifecycle.transition_session(
+                    session,
+                    SessionStatus.FAILED,
+                    now=now,
+                    invalid_transition=self._raise_invalid_transition,
+                )
+                session.error_message = (
+                    proposal.reason or "approved failure proposal"
+                )
+            else:
+                self._node_transition(node, NodeStatus.NEEDS_REVISION)
+                aborted = node_lifecycle.abort_and_requeue_node(
+                    node,
+                    reason=proposal.reason or "approved requeue proposal",
+                    now=now,
+                    transition_attempt=self._attempt_transition,
+                    transition_node=self._node_transition,
+                )
+                if aborted is None:
+                    raise InvalidTransitionError(
+                        "approved requeue proposal has no running execution"
+                    )
+                self._resume_waiting_session(session, now=now)
+        elif decision.action in {DecisionAction.REVISE, DecisionAction.REPLAN}:
+            self._node_transition(node, NodeStatus.NEEDS_REVISION)
+            aborted = node_lifecycle.abort_and_requeue_node(
+                node,
+                reason=reason,
+                now=now,
+                transition_attempt=self._attempt_transition,
+                transition_node=self._node_transition,
+            )
+            if aborted is None:
+                raise InvalidTransitionError("revision gate has no running execution")
+            self._resume_waiting_session(session, now=now)
+        else:
+            self._node_transition(node, NodeStatus.FAILED)
+            failed = node_lifecycle.fail_running_attempt(
+                node,
+                error=f"gate {gate.name} rejected",
+                now=now,
+                transition_attempt=self._attempt_transition,
+            )
+            if failed is None:
+                raise InvalidTransitionError("rejected gate has no running execution")
+            session_lifecycle.transition_session(
+                session,
+                SessionStatus.FAILED,
+                now=now,
+                invalid_transition=self._raise_invalid_transition,
+            )
+            session.error_message = f"gate {gate.name} rejected"
+
+        node.updated_at = now
+        session.updated_at = now
+        await self._sessions.put(session)
+        await self._emit_gate_decision_commit(
+            session,
+            node,
+            attempt,
+            gate,
+            decision,
+            reason=reason,
+        )
+        return GateDecisionCommitResult(
+            session=session.model_copy(deep=True),
+            node=node.model_copy(deep=True),
+            attempt=attempt.model_copy(deep=True),
+            gate=gate.model_copy(deep=True),
+            duplicate=False,
+        )
 
     # ---- repair budget (durable, control-owned) ---------------------------
 
@@ -1262,30 +1321,631 @@ class SessionService:
         node = await self.get_node(session_id, node_key)
         return node.latest_gate()
 
-    # ---- agent-report convenience -----------------------------------------
+    # ---- execution episode commit -----------------------------------------
 
-    async def consume_agent_report(self, session_id: str, report: AgentReport) -> None:
-        """Append the agent's output onto the latest attempt (no state change).
+    async def validate_execution_outcome(
+        self,
+        session_id: str,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> ExecutionOutcomePreview:
+        """Validate an occurrence and return the exact immutable gate snapshot."""
 
-        ControlPlane.open_runtime_decision is the proper consumer of reports;
-        this method is exposed for callers that want to record telemetry
-        without driving the gate/apply loop.
-        """
         session = await self.get_session(session_id)
-        node = self._require_node(session, report.node_key)
-        attempt = self._find_running_attempt(node, report.execution_id)
-        if attempt is None:
-            attempt = NodeAttempt(
-                node_key=report.node_key,
-                attempt_no=len(node.attempts) + 1,
-                trace_id=report.trace_id,
+        admission = validate_episode_outcome(session, outcome, as_of=_now())
+        return ExecutionOutcomePreview(
+            admission=admission,
+            session=session.model_copy(deep=True),
+        )
+
+    async def commit_execution_outcome(
+        self,
+        session_id: str,
+        outcome: ExecutionEpisodeOutcome,
+        gate_result: GateResult,
+        *,
+        expected_session_version: int,
+    ) -> NodeCommitResult:
+        """Commit outcome, GateResult, authorization, and transition in one put."""
+
+        session = await self.get_session(session_id)
+        if session.version != expected_session_version:
+            raise SessionStoreConflictError(
+                f"session {session_id!r} changed after gate evaluation: "
+                f"expected={expected_session_version}, stored={session.version}"
             )
-            node.attempts.append(attempt)
-        attempt.output = {**attempt.output, **report.persisted_output()}
-        if report.error:
-            attempt.error = report.error
-        node.updated_at = _now()
+        admission = validate_episode_outcome(session, outcome, as_of=_now())
+        attempt, node = execution_bookkeeping.find_attempt_by_id(
+            session,
+            admission.attempt_id,
+        )
+        if admission.status is EpisodeAdmissionStatus.DUPLICATE:
+            return self._duplicate_node_commit_result(
+                session,
+                node,
+                attempt,
+                gate_result,
+            )
+        self._validate_gate_result_binding(
+            session,
+            node,
+            admission,
+            gate_result,
+        )
+
+        snapshot = ExecutionEpisodeOutcome.model_validate_json(
+            admission.snapshot.canonical_json()
+        )
+        authorization = self._authorization_from_gate_result(gate_result)
+        now = _now()
+        attempt.admitted_outcome_digest = admission.digest
+        attempt.admitted_outcome = snapshot
+        attempt.committed_gate_result = gate_result
+        attempt.transition_authorizations.append(authorization)
+        attempt.output = {
+            **attempt.output,
+            **snapshot.report.persisted_output(),
+        }
+        attempt.error = snapshot.report.error
+
+        durable_gate: Gate | None = None
+        released_lease_owner = attempt.lease_owner
+        if gate_result.disposition is GateDisposition.SAFETY_HALT:
+            if gate_result.verdict in {
+                GateVerdict.REQUIRES_DECISION,
+                GateVerdict.NOT_PROVEN,
+            }:
+                durable_gate = gate_bookkeeping.record_gate(
+                    node,
+                    result=gate_result,
+                    now=now,
+                )
+                execution_bookkeeping.clear_execution_lease(attempt)
+                self._node_transition(node, NodeStatus.PENDING_GATE)
+                session_lifecycle.transition_session(
+                    session,
+                    SessionStatus.WAITING_GATE,
+                    now=now,
+                    invalid_transition=self._raise_invalid_transition,
+                )
+            else:
+                self._commit_failed_execution(
+                    session,
+                    node,
+                    error=(
+                        snapshot.report.error
+                        or snapshot.proposed_transitions[0].reason
+                        or self._gate_failure_message(gate_result)
+                    ),
+                    now=now,
+                )
+        else:
+            proposal = snapshot.proposed_transitions[0]
+            if proposal.kind is ProposedTransitionKind.COMPLETE:
+                self._node_transition(node, NodeStatus.COMPLETED)
+                completed = node_lifecycle.complete_running_attempt(
+                    node,
+                    output=snapshot.report.persisted_output(),
+                    now=now,
+                    transition_attempt=self._attempt_transition,
+                )
+                if completed is None:
+                    raise InvalidTransitionError(
+                        "complete proposal has no running execution"
+                    )
+            elif proposal.kind is ProposedTransitionKind.FAIL:
+                self._commit_failed_execution(
+                    session,
+                    node,
+                    error=proposal.reason or snapshot.report.error or "execution failed",
+                    now=now,
+                )
+            else:
+                aborted = node_lifecycle.abort_and_requeue_node(
+                    node,
+                    reason=proposal.reason or "execution requested requeue",
+                    now=now,
+                    transition_attempt=self._attempt_transition,
+                    transition_node=self._node_transition,
+                )
+                if aborted is None:
+                    raise InvalidTransitionError(
+                        "requeue proposal has no running execution"
+                    )
+
+        node.updated_at = now
+        session.updated_at = now
         await self._sessions.put(session)
+        await self._emit_execution_commit(
+            session,
+            node,
+            attempt,
+            durable_gate,
+            released_lease_owner=released_lease_owner,
+        )
+        return NodeCommitResult(
+            session=session.model_copy(deep=True),
+            node=node.model_copy(deep=True),
+            attempt=attempt.model_copy(deep=True),
+            gate=durable_gate.model_copy(deep=True) if durable_gate else None,
+            duplicate=False,
+        )
+
+    async def validate_session_transition(
+        self,
+        session_id: str,
+        proposal: SessionTransitionProposal,
+    ) -> SessionTransitionPreview:
+        """Validate a session proposal without mutating durable state."""
+
+        session = await self.get_session(session_id)
+        if session.committed_session_transition is not None:
+            if session.committed_session_transition.proposal != proposal:
+                raise InvalidTransitionError(
+                    "session already has a different terminal transition proposal"
+                )
+            return SessionTransitionPreview(
+                proposal=proposal,
+                session=session.model_copy(deep=True),
+            )
+        self._validate_session_transition_proposal(session, proposal)
+        return SessionTransitionPreview(
+            proposal=proposal,
+            session=session.model_copy(deep=True),
+        )
+
+    async def commit_session_transition(
+        self,
+        session_id: str,
+        proposal: SessionTransitionProposal,
+        gate_result: GateResult,
+        *,
+        expected_session_version: int,
+    ) -> RuntimeSession:
+        """Atomically commit one gate-authorized terminal session proposal."""
+
+        session = await self.get_session(session_id)
+        if session.version != expected_session_version:
+            raise SessionStoreConflictError(
+                f"session {session_id!r} changed after session gate evaluation: "
+                f"expected={expected_session_version}, stored={session.version}"
+            )
+        if session.committed_session_transition is not None:
+            committed = session.committed_session_transition
+            if committed.proposal != proposal or committed.gate_result != gate_result:
+                raise InvalidTransitionError(
+                    "session already has a different terminal transition commit"
+                )
+            return session.model_copy(deep=True)
+
+        self._validate_session_transition_proposal(session, proposal)
+        if (
+            not isinstance(gate_result.subject, SessionGateSubject)
+            or gate_result.subject.session_id != session.id
+            or gate_result.subject.proposal != proposal
+            or gate_result.proposal_digest != proposal.canonical_digest()
+            or gate_result.gate_policy != BUILTIN_SESSION_TRANSITION_POLICY
+            or gate_result.verdict is not GateVerdict.PASS
+            or gate_result.disposition is not GateDisposition.AUTHORIZE_PROPOSAL
+        ):
+            raise InvalidTransitionError(
+                "GateResult does not authorize this session transition proposal"
+            )
+        authorization = TransitionAuthorization(
+            scope=TransitionAuthorizationScope.SESSION,
+            source=TransitionAuthorizationSource.GATE_RESULT,
+            session_id=session.id,
+            proposal_digest=proposal.canonical_digest(),
+            gate_result_id=gate_result.id,
+            workflow_version=proposal.workflow_version,
+            workflow_digest=proposal.workflow_digest,
+        )
+        session.committed_session_transition = SessionTransitionCommit(
+            proposal=proposal,
+            gate_result=gate_result,
+            authorization=authorization,
+        )
+        session.summary_output = dict(proposal.summary)
+        now = _now()
+        session_lifecycle.transition_session(
+            session,
+            SessionStatus.COMPLETED,
+            now=now,
+            invalid_transition=self._raise_invalid_transition,
+        )
+        await self._sessions.put(session)
+        await self._events.session_transition(
+            session.id,
+            session=session,
+            status=SessionStatus.COMPLETED,
+        )
+        return session.model_copy(deep=True)
+
+    def _validate_session_transition_proposal(
+        self,
+        session: RuntimeSession,
+        proposal: SessionTransitionProposal,
+    ) -> None:
+        if session.status is not SessionStatus.RUNNING:
+            raise InvalidTransitionError(
+                "session transition proposal requires a running session"
+            )
+        if proposal.session_id != session.id:
+            raise InvalidTransitionError("session proposal targets a different session")
+        if (
+            proposal.workflow_version != session.workflow_version
+            or proposal.workflow_digest != session.workflow_digest
+        ):
+            raise InvalidTransitionError(
+                "session proposal workflow identity is stale or mismatched"
+            )
+        expected_refs = self._committed_node_transition_refs(session)
+        if proposal.committed_nodes != expected_refs:
+            raise InvalidTransitionError(
+                "session proposal does not exactly cover committed node transitions"
+            )
+
+    @staticmethod
+    def _committed_node_transition_refs(
+        session: RuntimeSession,
+    ) -> tuple[CommittedNodeTransitionRef, ...]:
+        refs: list[CommittedNodeTransitionRef] = []
+        for spec in session.workflow_blueprint.nodes:
+            node = session.nodes[spec.key]
+            if node.status is not NodeStatus.COMPLETED:
+                raise InvalidTransitionError(
+                    f"node {node.key!r} is not committed COMPLETED"
+                )
+            attempt = node.latest_attempt()
+            if (
+                attempt is None
+                or attempt.admitted_outcome_digest is None
+                or attempt.committed_gate_result is None
+                or not attempt.transition_authorizations
+            ):
+                raise InvalidTransitionError(
+                    f"node {node.key!r} lacks committed transition evidence"
+                )
+            authorization = attempt.transition_authorizations[-1]
+            refs.append(
+                CommittedNodeTransitionRef(
+                    node_key=node.key,
+                    execution_id=attempt.id,
+                    outcome_digest=attempt.admitted_outcome_digest,
+                    gate_result_id=attempt.committed_gate_result.id,
+                    transition_authorization_digest=authorization.digest,
+                )
+            )
+        return tuple(refs)
+
+    def _validate_gate_result_binding(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        admission: EpisodeAdmissionResult,
+        result: GateResult,
+    ) -> None:
+        proposal = admission.snapshot.proposed_transitions[0]
+        subject = result.subject
+        expected = (
+            isinstance(subject, EpisodeGateSubject)
+            and subject.session_id == session.id
+            and subject.node_key == node.key
+            and subject.execution_id == admission.attempt_id
+            and subject.trace_id == admission.snapshot.trace_id
+            and subject.outcome_digest == admission.digest
+            and subject.proposal == proposal
+            and result.proposal_digest == proposal.canonical_digest()
+        )
+        if not expected:
+            raise InvalidTransitionError(
+                "GateResult identity does not match the admitted outcome proposal"
+            )
+        persisted_policy = session.workflow_blueprint.node_spec(node.key).gate_policy
+        if result.gate_policy != persisted_policy:
+            raise InvalidTransitionError(
+                "GateResult policy does not match the persisted node policy"
+            )
+
+    def _duplicate_node_commit_result(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        attempt: NodeAttempt,
+        result: GateResult,
+    ) -> NodeCommitResult:
+        if attempt.committed_gate_result is None:
+            raise InvalidTransitionError(
+                "execution outcome was admitted without an atomic transition commit"
+            )
+        if attempt.committed_gate_result != result:
+            raise InvalidTransitionError(
+                "duplicate execution supplied a different GateResult"
+            )
+        if not attempt.transition_authorizations:
+            raise InvalidTransitionError(
+                "committed execution is missing TransitionAuthorization"
+            )
+        gate = next(
+            (
+                item
+                for item in node.gates
+                if item.result.id == attempt.committed_gate_result.id
+            ),
+            None,
+        )
+        return NodeCommitResult(
+            session=session.model_copy(deep=True),
+            node=node.model_copy(deep=True),
+            attempt=attempt.model_copy(deep=True),
+            gate=gate.model_copy(deep=True) if gate else None,
+            duplicate=True,
+        )
+
+    @staticmethod
+    def _authorization_from_gate_result(
+        result: GateResult,
+    ) -> TransitionAuthorization:
+        if not isinstance(result.subject, EpisodeGateSubject):
+            raise InvalidTransitionError(
+                "node transition requires an episode GateResult"
+            )
+        subject = result.subject
+        return TransitionAuthorization(
+            source=TransitionAuthorizationSource.GATE_RESULT,
+            session_id=subject.session_id,
+            node_key=subject.node_key,
+            execution_id=subject.execution_id,
+            outcome_digest=subject.outcome_digest,
+            proposal_digest=result.proposal_digest,
+            gate_result_id=result.id,
+        )
+
+    @staticmethod
+    def _authorization_from_gate_decision(
+        session: RuntimeSession,
+        attempt: NodeAttempt,
+        gate: Gate,
+        decision: GateDecision,
+    ) -> TransitionAuthorization:
+        if attempt.admitted_outcome_digest is None:
+            raise InvalidTransitionError("gate decision has no admitted outcome")
+        return TransitionAuthorization(
+            source=TransitionAuthorizationSource.GATE_DECISION,
+            session_id=session.id,
+            node_key=gate.node_key,
+            execution_id=attempt.id,
+            outcome_digest=attempt.admitted_outcome_digest,
+            proposal_digest=gate.result.proposal_digest,
+            gate_result_id=gate.result.id,
+            gate_decision_id=decision.id,
+        )
+
+    def _validate_pending_gate_decision(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        attempt: NodeAttempt,
+        gate: Gate,
+        decision: GateDecision,
+    ) -> None:
+        if session.status is not SessionStatus.WAITING_GATE:
+            raise InvalidTransitionError("gate decision requires a waiting session")
+        if node.status is not NodeStatus.PENDING_GATE:
+            raise InvalidTransitionError("gate decision requires a pending node")
+        if gate.result.disposition is not GateDisposition.SAFETY_HALT:
+            raise InvalidTransitionError("gate decision must target a safety halt")
+        if gate.result.verdict is GateVerdict.BLOCK:
+            raise InvalidTransitionError("BLOCK GateResult cannot await a decision")
+        if attempt.status is not AttemptStatus.RUNNING:
+            raise InvalidTransitionError("gate decision execution is not running")
+        if attempt.committed_gate_result != gate.result:
+            raise InvalidTransitionError(
+                "gate decision does not target the committed GateResult"
+            )
+        if (
+            decision.gate_result_id != gate.result.id
+            or decision.original_proposal_digest != gate.result.proposal_digest
+        ):
+            raise InvalidTransitionError(
+                "gate decision identity does not match result and proposal"
+            )
+
+    def _commit_failed_execution(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        *,
+        error: str,
+        now: datetime,
+    ) -> None:
+        self._node_transition(node, NodeStatus.FAILED)
+        failed = node_lifecycle.fail_running_attempt(
+            node,
+            error=error,
+            now=now,
+            transition_attempt=self._attempt_transition,
+        )
+        if failed is None:
+            raise InvalidTransitionError("failure transition has no running execution")
+        session_lifecycle.transition_session(
+            session,
+            SessionStatus.FAILED,
+            now=now,
+            invalid_transition=self._raise_invalid_transition,
+        )
+        session.error_message = error
+
+    def _resume_waiting_session(
+        self,
+        session: RuntimeSession,
+        *,
+        now: datetime,
+    ) -> None:
+        session_lifecycle.transition_session(
+            session,
+            SessionStatus.RESUMING,
+            now=now,
+            invalid_transition=self._raise_invalid_transition,
+        )
+        session_lifecycle.transition_session(
+            session,
+            SessionStatus.RUNNING,
+            now=now,
+            invalid_transition=self._raise_invalid_transition,
+        )
+
+    @staticmethod
+    def _gate_failure_message(result: GateResult) -> str:
+        halted = next(
+            (
+                item
+                for item in result.evaluator_results
+                if item.verdict is result.verdict
+            ),
+            result.evaluator_results[-1],
+        )
+        return f"gate {halted.evaluator_ref} {result.verdict.value.upper()}"
+
+    async def _emit_execution_commit(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        attempt: NodeAttempt,
+        gate: Gate | None,
+        *,
+        released_lease_owner: str | None,
+    ) -> None:
+        if released_lease_owner is not None:
+            await self._events.execution_lease_released(
+                session.id,
+                attempt=attempt,
+                owner=released_lease_owner,
+            )
+        if gate is not None:
+            await self._events.gate_recorded(
+                session.id,
+                node=node,
+                gate_id=gate.id,
+                gate_name=gate.name,
+                outcome=gate.outcome.value,
+            )
+            await self._events.node_transition(
+                session.id,
+                node=node,
+                status=NodeStatus.PENDING_GATE,
+            )
+            await self._events.session_transition(
+                session.id,
+                session=session,
+                status=SessionStatus.WAITING_GATE,
+            )
+            return
+        if node.status is NodeStatus.COMPLETED:
+            await self._events.node_execution_completed(
+                session.id,
+                node_key=node.key,
+                attempt=attempt,
+                has_output=bool(attempt.output),
+            )
+            await self._events.node_completed(
+                session.id,
+                node=node,
+                has_output=bool(attempt.output),
+            )
+        elif node.status is NodeStatus.FAILED:
+            error = attempt.error or session.error_message or "execution failed"
+            await self._events.node_execution_failed(
+                session.id,
+                node_key=node.key,
+                attempt=attempt,
+                error=error,
+            )
+            await self._events.node_failed(
+                session.id,
+                node=node,
+                error=error,
+            )
+            await self._events.session_transition(
+                session.id,
+                session=session,
+                status=SessionStatus.FAILED,
+            )
+        elif node.status is NodeStatus.QUEUED:
+            reason = attempt.error or "execution requested requeue"
+            await self._events.node_execution_aborted(
+                session.id,
+                node_key=node.key,
+                attempt=attempt,
+                reason=reason,
+            )
+            await self._events.node_revised(
+                session.id,
+                node=node,
+                reason=reason,
+            )
+
+    async def _emit_gate_decision_commit(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        attempt: NodeAttempt,
+        gate: Gate,
+        decision: GateDecision,
+        *,
+        reason: str,
+    ) -> None:
+        await self._events.gate_decision_applied(
+            session.id,
+            node=node,
+            gate_id=gate.id,
+            action=decision.action.value,
+            actor=decision.actor,
+            target_node_status=node.status.value,
+        )
+        if node.status is NodeStatus.COMPLETED:
+            await self._events.node_execution_completed(
+                session.id,
+                node_key=node.key,
+                attempt=attempt,
+                has_output=bool(attempt.output),
+            )
+            await self._events.node_completed(
+                session.id,
+                node=node,
+                has_output=bool(attempt.output),
+            )
+        elif node.status is NodeStatus.QUEUED:
+            await self._events.node_execution_aborted(
+                session.id,
+                node_key=node.key,
+                attempt=attempt,
+                actor=decision.actor,
+                reason=reason,
+            )
+            await self._events.node_revised(
+                session.id,
+                node=node,
+                actor=decision.actor,
+                reason=reason,
+            )
+        else:
+            error = attempt.error or f"gate {gate.name} rejected"
+            await self._events.node_execution_failed(
+                session.id,
+                node_key=node.key,
+                attempt=attempt,
+                error=error,
+            )
+            await self._events.node_failed(
+                session.id,
+                node=node,
+                error=error,
+            )
+            await self._events.session_transition(
+                session.id,
+                session=session,
+                status=SessionStatus.FAILED,
+            )
 
     # ---- internal helpers --------------------------------------------------
 
@@ -1306,20 +1966,6 @@ class SessionService:
             status=to_,
         )
         return session
-
-    async def _node_only_transition(
-        self, session_id: str, node_key: str, to_: NodeStatus
-    ) -> NodeState:
-        session = await self.get_session(session_id)
-        node = self._require_node(session, node_key)
-        self._node_transition(node, to_)
-        await self._sessions.put(session)
-        await self._events.node_transition(
-            session_id,
-            node=node,
-            status=to_,
-        )
-        return node
 
     def _node_transition(self, node: NodeState, to_: NodeStatus) -> None:
         if not is_valid_node_transition(node.status, to_):

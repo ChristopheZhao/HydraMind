@@ -87,6 +87,7 @@ class _Harness(ModelProvider):
             raise _Crash("worker killed mid-turn")
         self._side_effects[agent_id] = self._side_effects.get(agent_id, 0) + 1
         return InvocationResult(
+            provider_id=self.name,
             content=self._content_by_id.get(agent_id, f"done-{agent_id}"),
             stop_reason=StopReason.END_TURN,
             model_id=f"model-{agent_id}",

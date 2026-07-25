@@ -1,4 +1,4 @@
-"""Tests for built-in safety/mechanism evaluators: schema_check, timeout, human_in_loop."""
+"""Tests for built-in safety/mechanism evaluators."""
 
 from __future__ import annotations
 
@@ -7,14 +7,20 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import BaseModel
 
-from hydramind.control.models import (
+from hydramind.control import (
     AgentReport,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    GateVerdict,
     NodeAttempt,
     NodeState,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     RuntimeSession,
+    SessionStatus,
     WorkflowBlueprint,
 )
-from hydramind.control.states import AttemptStatus, GateOutcome, SessionStatus
+from hydramind.control.states import AttemptStatus
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import (
     GateContract,
@@ -27,10 +33,36 @@ from hydramind.gating import (
 def _session() -> RuntimeSession:
     blueprint = WorkflowBlueprint(name="t", nodes=())
     return RuntimeSession(
+        id="session-builtin-gates",
         workflow_name="t",
         workflow_blueprint=blueprint,
         workflow_digest=workflow_blueprint_digest(blueprint),
         status=SessionStatus.RUNNING,
+    )
+
+
+def _outcome(output: dict | None = None, *, node_key: str = "a") -> ExecutionEpisodeOutcome:
+    report = AgentReport(
+        node_key=node_key,
+        agent_id="test-agent",
+        harness_id="test-harness",
+        execution_id="execution-builtin-gates",
+        trace_id="trace-builtin-gates",
+        output=output or {},
+    )
+    return ExecutionEpisodeOutcome(
+        session_id="session-builtin-gates",
+        node_key=node_key,
+        execution_id="execution-builtin-gates",
+        trace_id="trace-builtin-gates",
+        harness_id="test-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=node_key,
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
     )
 
 
@@ -39,84 +71,103 @@ class _ExpectedOutput(BaseModel):
     score: int
 
 
+def _attempt(*, status: AttemptStatus = AttemptStatus.RUNNING) -> NodeAttempt:
+    return NodeAttempt(
+        node_key="a",
+        harness_id="test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        status=status,
+    )
+
+
 @pytest.mark.asyncio
 async def test_schema_check_passes_on_valid_payload() -> None:
-    ev = SchemaCheckEvaluator(GateContract(name="check"), _ExpectedOutput)
-    gate = await ev.evaluate(
+    evaluator = SchemaCheckEvaluator(GateContract(ref="check"), _ExpectedOutput)
+    result = await evaluator.evaluate(
         _session(),
         NodeState(key="a"),
-        AgentReport(node_key="a", agent_id="x", output={"title": "ok", "score": 5}),
+        _outcome({"title": "ok", "score": 5}),
     )
-    assert gate is not None
-    assert gate.outcome is GateOutcome.PASS
+    assert result.verdict is GateVerdict.PASS
 
 
 @pytest.mark.asyncio
 async def test_schema_check_requires_decision_on_invalid_payload() -> None:
-    ev = SchemaCheckEvaluator(GateContract(name="check"), _ExpectedOutput)
-    gate = await ev.evaluate(
+    evaluator = SchemaCheckEvaluator(GateContract(ref="check"), _ExpectedOutput)
+    result = await evaluator.evaluate(
         _session(),
         NodeState(key="a"),
-        AgentReport(node_key="a", agent_id="x", output={"title": "ok"}),
+        _outcome({"title": "ok"}),
     )
-    assert gate is not None
-    assert gate.outcome is GateOutcome.REQUIRES_DECISION
-    assert "errors" in gate.detail
+    assert result.verdict is GateVerdict.REQUIRES_DECISION
+    assert result.feedback[0].message == "_ExpectedOutput validation failed"
 
 
 @pytest.mark.asyncio
-async def test_timeout_no_attempt_returns_none() -> None:
-    ev = TimeoutEvaluator(GateContract(name="t", timeout_seconds=1.0))
-    gate = await ev.evaluate(
-        _session(), NodeState(key="a"), AgentReport(node_key="a", agent_id="x")
+async def test_timeout_without_running_attempt_returns_none() -> None:
+    evaluator = TimeoutEvaluator(GateContract(ref="timeout", timeout_seconds=1.0))
+
+    no_attempt = await evaluator.evaluate(
+        _session(), NodeState(key="a"), _outcome()
     )
-    assert gate is None
+    finished = await evaluator.evaluate(
+        _session(),
+        NodeState(
+            key="a",
+            attempts=[_attempt(status=AttemptStatus.SUCCEEDED)],
+        ),
+        _outcome(),
+    )
+
+    assert no_attempt is None
+    assert finished is None
 
 
 @pytest.mark.asyncio
-async def test_timeout_within_budget_returns_none() -> None:
-    ev = TimeoutEvaluator(GateContract(name="t", timeout_seconds=60.0))
-    node = NodeState(key="a", attempts=[NodeAttempt(node_key="a")])
-    gate = await ev.evaluate(_session(), node, AgentReport(node_key="a", agent_id="x"))
-    assert gate is None
+async def test_timeout_within_budget_returns_pass() -> None:
+    evaluator = TimeoutEvaluator(GateContract(ref="timeout", timeout_seconds=60.0))
+    node = NodeState(key="a", attempts=[_attempt()])
+
+    result = await evaluator.evaluate(_session(), node, _outcome())
+
+    assert result is not None
+    assert result.verdict is GateVerdict.PASS
 
 
 @pytest.mark.asyncio
 async def test_timeout_exceeded_requires_decision() -> None:
-    ev = TimeoutEvaluator(GateContract(name="t", timeout_seconds=0.001))
-    attempt = NodeAttempt(node_key="a")
+    evaluator = TimeoutEvaluator(GateContract(ref="timeout", timeout_seconds=0.001))
+    attempt = _attempt()
     object.__setattr__(attempt, "started_at", datetime.now(UTC) - timedelta(seconds=5))
     node = NodeState(key="a", attempts=[attempt])
-    gate = await ev.evaluate(_session(), node, AgentReport(node_key="a", agent_id="x"))
-    assert gate is not None
-    assert gate.outcome is GateOutcome.REQUIRES_DECISION
-    assert gate.detail["elapsed_seconds"] > 0
 
+    result = await evaluator.evaluate(_session(), node, _outcome())
 
-@pytest.mark.asyncio
-async def test_timeout_finished_attempt_returns_none() -> None:
-    ev = TimeoutEvaluator(GateContract(name="t", timeout_seconds=0.001))
-    finished = NodeAttempt(node_key="a", status=AttemptStatus.SUCCEEDED)
-    node = NodeState(key="a", attempts=[finished])
-    gate = await ev.evaluate(_session(), node, AgentReport(node_key="a", agent_id="x"))
-    assert gate is None
+    assert result is not None
+    assert result.verdict is GateVerdict.REQUIRES_DECISION
+    assert result.reason_code == "attempt_timed_out"
 
 
 def test_timeout_requires_timeout_seconds_in_contract() -> None:
     with pytest.raises(ValueError, match="timeout_seconds"):
-        TimeoutEvaluator(GateContract(name="t"))
+        TimeoutEvaluator(GateContract(ref="timeout"))
 
 
 @pytest.mark.asyncio
-async def test_human_in_loop_always_requires_decision() -> None:
-    ev = HumanInLoopEvaluator(
-        GateContract(name="review", description="please review", applies_to_nodes=("publish",))
+async def test_human_in_loop_emits_typed_feedback() -> None:
+    evaluator = HumanInLoopEvaluator(
+        GateContract(
+            ref="review",
+            description="please review",
+            applies_to_nodes=("publish",),
+        )
     )
-    gate = await ev.evaluate(
+
+    result = await evaluator.evaluate(
         _session(),
         NodeState(key="publish"),
-        AgentReport(node_key="publish", agent_id="x"),
+        _outcome(node_key="publish"),
     )
-    assert gate is not None
-    assert gate.outcome is GateOutcome.REQUIRES_DECISION
-    assert gate.detail["prompt"] == "please review"
+
+    assert result.verdict is GateVerdict.REQUIRES_DECISION
+    assert result.feedback[0].message == "please review"

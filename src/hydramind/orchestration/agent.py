@@ -13,13 +13,22 @@ from functools import partial
 from typing import Any
 
 from hydramind.control.control_plane import ControlPlane, RuntimeDecision, RuntimeDecisionKind
-from hydramind.control.models import (
+from hydramind.control.episode_contracts import (
     AgentReport,
+    CommittedNodeTransitionRef,
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    SessionTransitionKind,
+    SessionTransitionProposal,
+)
+from hydramind.control.models import (
     GateDecisionInput,
     RuntimeSession,
     WorkflowBlueprint,
 )
-from hydramind.control.states import NodeStatus, SessionStatus
+from hydramind.control.states import ExecutionLeaseMode, NodeStatus, SessionStatus
 from hydramind.harness.base import ModelHint
 from hydramind.harness.provider import ModelProvider
 from hydramind.observability import (
@@ -233,8 +242,7 @@ class OrchestratorAgent:
                     ),
                     session_id=session_id,
                     node_key="",
-                    # Mirror ControlPlane.record_session_complete: a terminal
-                    # session with no nodes gets a status-derived fallback
+                    # A terminal empty session uses a status-derived fallback
                     # instead of a fabricated node lookup.
                     node_status=(
                         next(iter(session.nodes.values())).status
@@ -278,10 +286,10 @@ class OrchestratorAgent:
                 # orchestrator DECIDES no work remains and RECORDS session
                 # completion via control (ADR-0008). DAG readiness is a declared
                 # structural recipe (config), not a control-made decision.
-                summary = self._completion_summary(session)
-                return await self._control.record_session_complete(
+                proposal = self._session_completion_proposal(session)
+                return await self._control.consume_session_transition_proposal(
                     session_id,
-                    summary=summary,
+                    proposal,
                 )
 
             node_key = ready[0]
@@ -290,6 +298,12 @@ class OrchestratorAgent:
             execution = await self._control.open_node_execution(
                 session_id,
                 node_key,
+                harness_id=self._execution_harness.name,
+                lease_mode=(
+                    ExecutionLeaseMode.LEASED
+                    if execution_owner is not None
+                    else ExecutionLeaseMode.NO_LEASE
+                ),
                 trace_id=trace_id,
             )
             lease_token: str | None = None
@@ -303,7 +317,7 @@ class OrchestratorAgent:
                 )
                 lease_token = leased.lease_token
             try:
-                report = await self._execution.invoke_with_lease_heartbeat(
+                outcome = await self._execution.invoke_with_lease_heartbeat(
                     partial(
                         self._invoke_for_node,
                         session=session,
@@ -333,12 +347,33 @@ class OrchestratorAgent:
                 report = AgentReport(
                     node_key=node_key,
                     agent_id=spec.role,
+                    harness_id=self._execution_harness.name,
                     execution_id=execution.id,
                     trace_id=trace_id,
                     lease_token=lease_token,
                     error=str(exc),
                 )
-            last_decision = await self._control.open_runtime_decision(session_id, report)
+                outcome = ExecutionEpisodeOutcome(
+                    session_id=session_id,
+                    node_key=node_key,
+                    execution_id=execution.id,
+                    trace_id=trace_id,
+                    harness_id=self._execution_harness.name,
+                    lease_token=lease_token,
+                    report=report,
+                    failure=FailureCategory.UNKNOWN,
+                    proposed_transitions=(
+                        ProposedStateTransition(
+                            node_key=node_key,
+                            kind=ProposedTransitionKind.FAIL,
+                            reason=str(exc),
+                        ),
+                    ),
+                )
+            last_decision = await self._control.consume_execution_outcome(
+                session_id,
+                outcome,
+            )
             if last_decision.kind is not RuntimeDecisionKind.CONTINUE:
                 return last_decision
 
@@ -378,9 +413,8 @@ class OrchestratorAgent:
     def _completion_summary(session: RuntimeSession) -> dict[str, Any] | None:
         """Summary for the recorded session completion: last completed node output.
 
-        Preserves prior behavior where ``complete_session`` received the final
-        node's output. The summary is the persisted output of the most recently
-        updated COMPLETED node.
+        The summary is the persisted output of the most recently updated
+        committed COMPLETED node.
         """
         completed = [node for node in session.nodes.values() if node.status is NodeStatus.COMPLETED]
         if not completed:
@@ -390,6 +424,48 @@ class OrchestratorAgent:
         if attempt is None or not attempt.output:
             return None
         return dict(attempt.output)
+
+    @classmethod
+    def _session_completion_proposal(
+        cls,
+        session: RuntimeSession,
+    ) -> SessionTransitionProposal:
+        """Propose DAG completion from already committed node transitions."""
+
+        refs: list[CommittedNodeTransitionRef] = []
+        for spec in session.workflow_blueprint.nodes:
+            node = session.nodes[spec.key]
+            attempt = node.latest_attempt()
+            if (
+                node.status is not NodeStatus.COMPLETED
+                or attempt is None
+                or attempt.admitted_outcome_digest is None
+                or attempt.committed_gate_result is None
+                or not attempt.transition_authorizations
+            ):
+                raise RuntimeError(
+                    f"cannot propose session completion: node {node.key!r} "
+                    "lacks committed transition evidence"
+                )
+            refs.append(
+                CommittedNodeTransitionRef(
+                    node_key=node.key,
+                    execution_id=attempt.id,
+                    outcome_digest=attempt.admitted_outcome_digest,
+                    gate_result_id=attempt.committed_gate_result.id,
+                    transition_authorization_digest=(
+                        attempt.transition_authorizations[-1].digest
+                    ),
+                )
+            )
+        return SessionTransitionProposal(
+            session_id=session.id,
+            kind=SessionTransitionKind.COMPLETE,
+            workflow_version=session.workflow_version,
+            workflow_digest=session.workflow_digest,
+            committed_nodes=tuple(refs),
+            summary=cls._completion_summary(session) or {},
+        )
 
     async def _invoke_for_node(
         self,
@@ -401,7 +477,7 @@ class OrchestratorAgent:
         execution_id: str,
         trace_id: str,
         lease_token: str | None = None,
-    ) -> AgentReport:
+    ) -> ExecutionEpisodeOutcome:
         request = ExecutionEpisodeRequest(
             session=session,
             node_key=node_key,
@@ -420,4 +496,4 @@ class OrchestratorAgent:
             detail={"harness_id": self._execution_harness.name},
         )
         outcome = await self._execution_harness.run_episode(request)
-        return outcome.report
+        return outcome

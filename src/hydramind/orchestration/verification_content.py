@@ -6,44 +6,32 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from hydramind.control import (
+    ArtifactVerificationEvidence,
     DecisionAction,
     FeedbackRecord,
     TaskContract,
+    VerifierProofStatus,
     VerifierResult,
+)
+from hydramind.control.verifier_contracts import (
+    ARTIFACT_PROFILE_DIGEST,
+    ARTIFACT_PROFILE_REF,
+    ARTIFACT_PROFILE_VERSION,
+    CONTAINMENT_PROFILE_DIGEST,
+    CONTAINMENT_PROFILE_REF,
+    CONTAINMENT_PROFILE_VERSION,
+    VerificationContractProvenance,
 )
 
 URL_RE = re.compile(r"https?://[^\s)\]<>\"']+")
 IMAGE_REF_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 
 
-def contract_from_config(node_config: dict[str, Any]) -> TaskContract | None:
-    raw = node_config.get("task_contract")
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        return TaskContract(
-            metadata={
-                "_invalid_task_contract": True,
-                "error": "task_contract must be an object",
-            }
-        )
-    try:
-        return TaskContract.model_validate(raw)
-    except ValidationError as exc:
-        return TaskContract(
-            metadata={
-                "_invalid_task_contract": True,
-                "error": exc.errors(include_url=False),
-            }
-        )
-
-
 def verify_expected_artifacts(
     artifact_root: Path,
     contract: TaskContract,
+    provenance: VerificationContractProvenance,
 ) -> VerifierResult:
     present: list[str] = []
     missing: list[str] = []
@@ -56,23 +44,26 @@ def verify_expected_artifacts(
             present.append(raw_path)
         else:
             missing.append(raw_path)
-    passed = not missing and not invalid
-    repair_targets = missing + invalid
     return VerifierResult(
-        name="artifact.exists",
-        passed=passed,
+        evaluator_ref="artifact.exists",
+        evaluator_profile_ref=ARTIFACT_PROFILE_REF,
+        evaluator_profile_version=ARTIFACT_PROFILE_VERSION,
+        evaluator_profile_digest=ARTIFACT_PROFILE_DIGEST,
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
+        proof_status=(
+            VerifierProofStatus.PROVEN
+            if not missing and not invalid
+            else VerifierProofStatus.FAILED
+        ),
+        artifact_refs=contract.expected_artifacts,
         evidence_refs=tuple(present),
-        detail={
-            "artifact_root": str(artifact_root),
-            "expected_artifacts": list(contract.expected_artifacts),
-            "present": present,
-            "missing": missing,
-            "invalid": invalid,
-        },
-        repair_instruction=(
-            f"Create expected artifact(s): {', '.join(repair_targets)}"
-            if repair_targets
-            else None
+        artifact_evidence=ArtifactVerificationEvidence(
+            present_refs=tuple(present),
+            missing_refs=tuple(missing),
+            invalid_refs=tuple(invalid),
         ),
     )
 
@@ -121,10 +112,9 @@ def markdown_relative_artifact_path(
 
 
 def artifact_feedback(node_key: str, result: VerifierResult) -> FeedbackRecord:
-    missing = result.detail.get("missing")
-    invalid = result.detail.get("invalid")
-    missing_items = missing if isinstance(missing, list) else []
-    invalid_items = invalid if isinstance(invalid, list) else []
+    artifact_evidence = result.artifact_evidence or ArtifactVerificationEvidence()
+    missing_items = list(artifact_evidence.missing_refs)
+    invalid_items = list(artifact_evidence.invalid_refs)
     return FeedbackRecord(
         source="verifier.artifact_exists",
         message=feedback_message(missing_items, invalid_items),
@@ -132,7 +122,6 @@ def artifact_feedback(node_key: str, result: VerifierResult) -> FeedbackRecord:
         severity="error",
         suggested_action=DecisionAction.REVISE,
         evidence_refs=tuple(str(item) for item in missing_items + invalid_items),
-        detail=result.detail,
     )
 
 
@@ -163,7 +152,6 @@ def content_feedback(
     node_key: str,
     name: str,
     message: str,
-    detail: dict[str, Any],
 ) -> FeedbackRecord:
     return FeedbackRecord(
         source="verifier.content_quality",
@@ -171,7 +159,6 @@ def content_feedback(
         target_node_key=node_key,
         severity="error",
         suggested_action=DecisionAction.REVISE,
-        detail=detail,
     )
 
 
@@ -185,6 +172,9 @@ def check_local_assets(
     artifact_ref: str | None,
     feedback: list[FeedbackRecord],
     node_key: str,
+    provenance: VerificationContractProvenance,
+    *,
+    source_artifact_available: bool = True,
 ) -> VerifierResult:
     present: list[str] = []
     missing: list[str] = []
@@ -202,17 +192,33 @@ def check_local_assets(
             present.append(target)
         else:
             missing.append(target)
-    passed = not missing and not invalid
-    detail: dict[str, Any] = {
-        "present": present,
-        "missing": missing,
-        "invalid": invalid,
-        "artifact": artifact_ref or "",
-    }
     result = VerifierResult(
-        name="artifact.local_assets_contained", passed=passed, detail=detail
+        evaluator_ref="artifact.local_assets_contained",
+        evaluator_profile_ref=CONTAINMENT_PROFILE_REF,
+        evaluator_profile_version=CONTAINMENT_PROFILE_VERSION,
+        evaluator_profile_digest=CONTAINMENT_PROFILE_DIGEST,
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
+        proof_status=(
+            VerifierProofStatus.NOT_PROVEN
+            if not source_artifact_available
+            else
+            VerifierProofStatus.PROVEN
+            if not missing and not invalid
+            else VerifierProofStatus.FAILED
+        ),
+        artifact_refs=(artifact_ref,) if artifact_ref else (),
+        evidence_refs=tuple(present),
+        artifact_evidence=ArtifactVerificationEvidence(
+            source_artifact_available=source_artifact_available,
+            present_refs=tuple(present),
+            missing_refs=tuple(missing),
+            invalid_refs=tuple(invalid),
+        ),
     )
-    if not passed:
+    if result.proof_status is VerifierProofStatus.FAILED:
         parts: list[str] = []
         if missing:
             parts.append(f"missing local asset(s): {', '.join(missing)}")
@@ -223,7 +229,6 @@ def check_local_assets(
                 node_key=node_key,
                 name="artifact.local_assets_contained",
                 message="; ".join(parts) or "local asset verification failed",
-                detail=detail,
             )
         )
     return result

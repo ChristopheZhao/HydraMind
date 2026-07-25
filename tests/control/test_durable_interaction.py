@@ -75,6 +75,7 @@ class _ContentHarness(ModelProvider):
         del messages, tools, system, model_hint, max_tokens
         role = role or "unknown"
         return InvocationResult(
+            provider_id=self.name,
             content=self._content_by_role.get(role, f"done-{role}"),
             stop_reason=StopReason.END_TURN,
             model_id=f"model-{role}",
@@ -279,6 +280,7 @@ async def test_vote_outcome_recorded_typed_and_durable() -> None:
         ) -> InvocationResult:
             del messages, tools, system, model_hint, max_tokens
             return InvocationResult(
+                provider_id="test-provider",
                 content=next(contents),
                 stop_reason=StopReason.END_TURN,
                 model_id=f"model-{role}",

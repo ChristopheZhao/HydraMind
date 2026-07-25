@@ -6,13 +6,16 @@ import pytest
 from examples.agent_run_console.render import build_run_state, write_console
 
 from hydramind.control import (
-    AgentReport,
+    BUILTIN_NO_GATE_POLICY,
     ControlPlane,
     DecisionAction,
-    Gate,
+    ExecutionEpisodeOutcome,
     GateDecisionInput,
-    GateOutcome,
+    GateEvaluatorResult,
+    GatePolicyMode,
+    GateVerdict,
     InMemorySessionStore,
+    NodeGatePolicy,
     NodeState,
     RuntimeDecisionKind,
     RuntimeSession,
@@ -20,6 +23,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.observability import Emitter, ListObserver
 from hydramind.orchestration import OrchestratorAgent
@@ -27,10 +31,67 @@ from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import ToolContext, build_default_tool_registry
 
 
-def _single_node(role: str = "executor") -> WorkflowBlueprint:
+def _single_node(
+    role: str = "executor",
+    *,
+    gate_policy: NodeGatePolicy = BUILTIN_NO_GATE_POLICY,
+) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="multiround",
-        nodes=(WorkflowNodeSpec(key="work", role=role),),
+        nodes=(
+            WorkflowNodeSpec(
+                key="work",
+                role=role,
+                gate_policy=gate_policy,
+            ),
+        ),
+    )
+
+
+def _no_gate_fn():
+    return GateRegistry(
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    ).to_gate_fn()
+
+
+class _RevisionOnceEvaluator:
+    name = "revision_review"
+    contract = GateContract(ref="test.gate.revision-review")
+
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult:
+        del session, outcome
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            verdict=(
+                GateVerdict.PASS if node.gates else GateVerdict.REQUIRES_DECISION
+            ),
+            reason_code=("revision_applied" if node.gates else "revision_required"),
+        )
+
+
+def _revision_gate_registry() -> GateRegistry:
+    return GateRegistry(
+        [_RevisionOnceEvaluator()],
+        profile_ref="test.gate-profile.revision-review",
+    )
+
+
+def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
+    profile = registry.profile
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=profile.ref,
+        profile_version=profile.version,
+        profile_digest=profile.digest,
     )
 
 
@@ -71,7 +132,7 @@ async def test_multiround_tool_drain_trace_and_console(tmp_path) -> None:
     )
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service),
+        control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_single_node(),
         tool_provider=tools,
         tool_runner=tools,
@@ -103,29 +164,20 @@ async def test_multiround_gate_revision_trace_and_console(tmp_path) -> None:
     emitter = Emitter([observer])
     service = SessionService(InMemorySessionStore(), emitter=emitter)
 
-    async def gate_once(
-        session: RuntimeSession,
-        node: NodeState,
-        report: AgentReport,
-    ) -> Gate | None:
-        if not node.gates:
-            return Gate(
-                name="revision_review",
-                node_key=node.key,
-                outcome=GateOutcome.REQUIRES_DECISION,
-            )
-        return None
-
     backend = MockProvider(
         scripted=[
             ScriptedTurn(content='{"draft": "v1"}'),
             ScriptedTurn(content='{"draft": "v2"}'),
         ]
     )
+    gate_registry = _revision_gate_registry()
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service, gate_fn=gate_once),
-        workflow=_single_node(role="writer"),
+        control=ControlPlane(service, gate_fn=gate_registry.to_gate_fn()),
+        workflow=_single_node(
+            role="writer",
+            gate_policy=_policy_for(gate_registry),
+        ),
         emitter=emitter,
     )
 

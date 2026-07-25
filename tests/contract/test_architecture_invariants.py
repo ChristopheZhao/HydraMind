@@ -41,6 +41,12 @@ PROVIDER_FORBIDDEN_HARNESS_NAMES = {
     "HarnessCapability",
 }
 CONTROL_ROOT = SRC_ROOT / "control"
+EPISODE_CONTRACT = CONTROL_ROOT / "episode_contracts.py"
+CONTROL_CROSS_LAYER_CONTRACTS = (
+    EPISODE_CONTRACT,
+    CONTROL_ROOT / "gate_contracts.py",
+    CONTROL_ROOT / "verifier_contracts.py",
+)
 QUEUE_ROOT = SRC_ROOT / "queue"
 REDIS_STREAM = QUEUE_ROOT / "redis_stream.py"
 MEMORY_ROOT = SRC_ROOT / "memory"
@@ -50,6 +56,8 @@ ORCHESTRATION_AGENT = ORCHESTRATION_ROOT / "agent.py"
 ORCHESTRATION_AGENT_EXECUTION = ORCHESTRATION_ROOT / "agent_execution.py"
 ORCHESTRATION_AGENT_INVOCATION = ORCHESTRATION_ROOT / "agent_invocation.py"
 ORCHESTRATION_GOAL_AGENT = ORCHESTRATION_ROOT / "goal_agent.py"
+ORCHESTRATION_GOAL_REPAIR = ORCHESTRATION_ROOT / "goal_repair.py"
+ORCHESTRATION_GOAL_REPAIR_RUNTIME = ORCHESTRATION_ROOT / "goal_repair_runtime.py"
 ORCHESTRATION_COLLABORATION = ORCHESTRATION_ROOT / "collaboration.py"
 ORCHESTRATION_COLLABORATION_MEMBER = ORCHESTRATION_ROOT / "collaboration_member.py"
 ORCHESTRATION_COLLABORATION_TEAM = ORCHESTRATION_ROOT / "collaboration_team.py"
@@ -379,6 +387,8 @@ RULE_VERIFY_REPAIR_NAMES = {
 # S102 dead-contract removals: the legacy control payload + the generic rule-engine
 # gate evaluator. Neither may re-accumulate in src/ (ADR-0004/0008).
 REMOVED_DEAD_CONTRACT_NAMES = {
+    "ApplyIntent",
+    "ApplyIntentKind",
     "ApplyPayload",
     "PolicyEvaluator",
 }
@@ -420,6 +430,13 @@ GOAL_REPAIR_RUNTIME_FORBIDDEN_NAMES = {
     "feedback_for_replan",
     "gate_has_failed_verifiers",
     "should_approve_current_after_replan",
+}
+GOAL_REPAIR_AUTHORIZATION_FORBIDDEN_NAMES = {
+    "should_approve_current_after_replan",
+}
+GOAL_REPAIR_AUTHORIZATION_FORBIDDEN_MARKERS = {
+    "approve_current_after_replan",
+    "replan_applied_before_approval",
 }
 GOAL_AGENT_FACTORY_FORBIDDEN_DEFS = {
     "_PlanToolProvider",
@@ -1540,32 +1557,84 @@ def test_worker_readiness_stays_read_only_preflight() -> None:
     assert violations == []
 
 
-def test_control_apply_path_records_no_session_completion_decision() -> None:
-    """Control's node-apply path RECORDS outcomes; it does not DECIDE session
-    completion (ADR-0008).
-
-    The apply path must not enumerate node statuses to decide the session is
-    terminal (no ``all_terminal``-style scan) and must not call
-    ``complete_session`` — session completion is the orchestrator's decision,
-    recorded via ``ControlPlane.record_session_complete``.
-    """
+def test_control_transition_commit_has_no_legacy_apply_bypass() -> None:
+    """Node/session transitions use typed proposals and atomic service commits."""
     control_apply = CONTROL_ROOT / "control_apply.py"
-    tree = _parse(control_apply)
+    assert not control_apply.exists()
+
+    forbidden_methods = {
+        "admit_execution_outcome",
+        "apply_gate_decision",
+        "approve_node",
+        "complete_node",
+        "complete_session",
+        "fail_node",
+        "fail_session",
+        "mark_node_needs_revision",
+        "mark_node_pending_gate",
+        "record_session_complete",
+        "requeue_node_for_retry",
+        "revise_back_to_queued",
+    }
     violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == "all_terminal":
-            violations.append(f"{_relative(control_apply)}:{node.lineno} scans all_terminal")
-        if isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Attribute) and func.attr == "complete_session":
-                violations.append(
-                    f"{_relative(control_apply)}:{node.lineno} calls complete_session"
-                )
+    for path in (
+        CONTROL_ROOT / "control_plane.py",
+        CONTROL_ROOT / "session_service.py",
+        ORCHESTRATION_AGENT,
+    ):
+        tree = _parse(path)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name in forbidden_methods:
+                    violations.append(
+                        f"{_relative(path)}:{node.lineno} defines {node.name}"
+                    )
+            if isinstance(node, ast.Call):
+                called = _called_name(node.func)
+                if called in forbidden_methods:
+                    violations.append(
+                        f"{_relative(path)}:{node.lineno} calls {called}"
+                    )
+
+    control_plane = _parse(CONTROL_ROOT / "control_plane.py")
+    session_service = _parse(CONTROL_ROOT / "session_service.py")
+    for tree, class_name, method_name, path in (
+        (
+            control_plane,
+            "ControlPlane",
+            "consume_execution_outcome",
+            CONTROL_ROOT / "control_plane.py",
+        ),
+        (
+            control_plane,
+            "ControlPlane",
+            "consume_session_transition_proposal",
+            CONTROL_ROOT / "control_plane.py",
+        ),
+        (
+            session_service,
+            "SessionService",
+            "commit_execution_outcome",
+            CONTROL_ROOT / "session_service.py",
+        ),
+        (
+            session_service,
+            "SessionService",
+            "commit_session_transition",
+            CONTROL_ROOT / "session_service.py",
+        ),
+    ):
+        try:
+            _class_method(tree, class_name, method_name)
+        except AssertionError:
+            violations.append(
+                f"{_relative(path)} missing {class_name}.{method_name}"
+            )
 
     assert violations == []
 
 
-def test_control_plane_delegates_apply_intent_execution() -> None:
+def test_control_plane_delegates_transition_commit_internals() -> None:
     control_plane = CONTROL_ROOT / "control_plane.py"
     tree = _parse(control_plane)
     violations: list[str] = []
@@ -1616,6 +1685,20 @@ def test_control_report_decision_helpers_stay_control_local() -> None:
             ):
                 violations.append(f"{_relative(CONTROL_PLANE_REPORT)}:{node.lineno} {module}")
 
+    assert violations == []
+
+
+def test_cross_layer_contracts_are_control_owned_without_orchestration_dependency() -> None:
+    violations: list[str] = []
+    for contract_path in CONTROL_CROSS_LAYER_CONTRACTS:
+        tree = _parse(contract_path)
+        violations.extend(
+            f"{_relative(contract_path)}:{node.lineno} {module}"
+            for node in ast.walk(tree)
+            for module in _imported_modules(node)
+            if module == "hydramind.orchestration"
+            or module.startswith("hydramind.orchestration.")
+        )
     assert violations == []
 
 
@@ -1935,6 +2018,49 @@ def test_goal_agent_delegates_repair_runtime() -> None:
     assert violations == []
 
 
+def test_goal_repair_cannot_convert_replan_into_approval() -> None:
+    """Repair may revise the plan, but only fresh evidence can authorize success."""
+
+    violations: list[str] = []
+    for path in (ORCHESTRATION_GOAL_REPAIR, ORCHESTRATION_GOAL_REPAIR_RUNTIME):
+        tree = _parse(path)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if node.name in GOAL_REPAIR_AUTHORIZATION_FORBIDDEN_NAMES:
+                    violations.append(
+                        f"{_relative(path)}:{node.lineno} defines {node.name}"
+                    )
+            for name in _imported_names(node):
+                if name in GOAL_REPAIR_AUTHORIZATION_FORBIDDEN_NAMES:
+                    violations.append(
+                        f"{_relative(path)}:{node.lineno} imports {name}"
+                    )
+            if (
+                isinstance(node, ast.Name)
+                and node.id in GOAL_REPAIR_AUTHORIZATION_FORBIDDEN_NAMES
+            ):
+                violations.append(
+                    f"{_relative(path)}:{node.lineno} references {node.id}"
+                )
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "DecisionAction"
+                and node.attr == "APPROVE"
+            ):
+                violations.append(
+                    f"{_relative(path)}:{node.lineno} constructs DecisionAction.APPROVE"
+                )
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for marker in GOAL_REPAIR_AUTHORIZATION_FORBIDDEN_MARKERS:
+                    if marker in node.value:
+                        violations.append(
+                            f"{_relative(path)}:{node.lineno} contains {marker}"
+                        )
+
+    assert violations == []
+
+
 def test_goal_agent_delegates_agent_factory_and_tool_scope() -> None:
     tree = _parse(ORCHESTRATION_GOAL_AGENT)
     violations: list[str] = []
@@ -2181,13 +2307,7 @@ def _runtime_state_expr_name(node: ast.AST) -> str | None:
 
 
 def test_no_removed_dead_contracts_in_source() -> None:
-    """S102 (DEV-30/31): the removed legacy ApplyPayload + the generic-rule-engine
-    PolicyEvaluator must not re-accumulate anywhere in ``src/``.
-
-    Control carries no orchestration-decision payload (ApplyIntent only), and gates
-    stay safety-authorization rather than a rule engine (ADR-0004/0008). Fails closed
-    on any class def or import of these names.
-    """
+    """Removed apply payloads/rule engines must not re-accumulate in ``src/``."""
     violations: list[str] = []
     for path in sorted(SRC_ROOT.rglob("*.py")):
         tree = _parse(path)

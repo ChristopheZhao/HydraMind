@@ -111,6 +111,7 @@ class ClaudeAgentSDKProvider(ModelProvider):
             text_parts.append(str(chunk))
         content = "".join(text_parts)
         return InvocationResult(
+            provider_id=self.name,
             content=content,
             tool_calls=(),
             stop_reason=StopReason.END_TURN,

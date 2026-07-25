@@ -71,6 +71,7 @@ class AutoModelPlannerProvider(ModelProvider):
                 self._planner_failures -= 1
                 raise TimeoutError("planner read operation timed out")
             return InvocationResult(
+                provider_id=self.name,
                 content=self._planner_content
                 or """
                 {
@@ -88,6 +89,7 @@ class AutoModelPlannerProvider(ModelProvider):
                 model_id="planner-model",
             )
         return InvocationResult(
+            provider_id=self.name,
             content='{"done": true}',
             stop_reason=StopReason.END_TURN,
             model_id="executor-model",
@@ -1334,7 +1336,7 @@ def test_cli_worker_loop_delivery_errors_return_nonzero(tmp_path, capsys) -> Non
     assert loop["last_result"]["delivery_action"] == "nack_retry"
 
 
-def test_cli_goal_enqueue_only_persists_required_tools(
+def test_cli_goal_enqueue_only_rejects_required_tools_without_effect_contract(
     tmp_path, capsys, monkeypatch
 ) -> None:
     store_path = tmp_path / "goal-required.sqlite"
@@ -1364,16 +1366,12 @@ def test_cli_goal_enqueue_only_persists_required_tools(
             "--enqueue-only",
         ]
     )
-    created = json.loads(capsys.readouterr().out)
-    stored = asyncio.run(SqliteSessionStore(store_path).get(created["session_id"]))
+    payload = json.loads(capsys.readouterr().out)
 
-    assert rc == 0
-    assert created["queued_only"] is True
-    assert created["required_tools"] == ["artifact.write_text"]
-    assert "required_tool_evidence" not in created
-    assert stored is not None
-    assert stored.goal is not None
-    assert stored.goal["required_tools"] == ["artifact.write_text"]
+    assert rc == 1
+    assert payload["reason"] == "required_tools_unsupported"
+    assert payload["queued_only"] is True
+    assert payload["required_tools"] == ["artifact.write_text"]
 
 
 def test_cli_goal_enqueue_only_persists_expected_artifacts(
@@ -1473,7 +1471,9 @@ def test_cli_goal_runs_goal_driven_task_with_mock_backend(capsys, monkeypatch) -
     assert payload["plan_tasks"] == ["work"]
 
 
-def test_cli_goal_reports_required_tool_evidence(capsys, monkeypatch) -> None:
+def test_cli_goal_rejects_required_tools_without_effect_contract(
+    capsys, monkeypatch
+) -> None:
     provider = MockProvider(
         scripted=[
             _plan_turn({"key": "work", "role": "executor", "tools": ["time.now"]}),
@@ -1509,13 +1509,9 @@ def test_cli_goal_reports_required_tool_evidence(capsys, monkeypatch) -> None:
     )
 
     payload = json.loads(capsys.readouterr().out)
-    required = {item["tool"]: item for item in payload["required_tool_evidence"]}
-    assert rc == 0
-    assert payload["status"] == "completed", payload
+    assert rc == 1
+    assert payload["reason"] == "required_tools_unsupported"
     assert payload["required_tools"] == ["time.now"]
-    assert required["time.now"]["started"] is True
-    assert required["time.now"]["succeeded"] is True
-    assert required["time.now"]["statuses"] == ["succeeded"]
 
 
 def test_cli_goal_completes_when_expected_artifact_written(
@@ -2310,7 +2306,7 @@ def test_cli_doctor_tool_loop_fails_when_provider_skips_tool_call(
     assert payload["tool_call_started"] == 0
 
 
-def test_cli_doctor_goal_scenario_validates_required_tools_from_ledger(
+def test_cli_doctor_goal_scenario_rejects_untyped_required_effects(
     tmp_path, capsys, monkeypatch
 ) -> None:
     trace_path = tmp_path / "goal-trace.jsonl"
@@ -2362,22 +2358,14 @@ def test_cli_doctor_goal_scenario_validates_required_tools_from_ledger(
     )
 
     payload = json.loads(capsys.readouterr().out)
-    required = {item["tool"]: item for item in payload["required_tools"]}
-    assert rc == 0
-    assert payload["ok"] is True
-    assert payload["reason"] == "passed"
-    assert payload["session_status"] == "completed"
-    assert required["search.web"]["succeeded"] is True
-    assert required["image.generate"]["succeeded"] is True
-    assert {item["tool_name"] for item in payload["tool_executions"]} == {
-        "search.web",
-        "image.generate",
-    }
-    assert payload["tool_call_completed"] == 2
-    assert trace_path.exists()
+    assert rc == 1
+    assert payload["ok"] is False
+    assert payload["reason"] == "required_tools_unsupported"
+    assert payload["required_tools"] == ["search.web", "image.generate"]
+    assert not trace_path.exists()
 
 
-def test_cli_doctor_goal_scenario_fails_when_required_tool_missing(
+def test_cli_doctor_goal_scenario_rejects_explicit_required_effect(
     tmp_path, capsys, monkeypatch
 ) -> None:
     trace_path = tmp_path / "goal-trace.jsonl"
@@ -2419,14 +2407,11 @@ def test_cli_doctor_goal_scenario_fails_when_required_tool_missing(
     )
 
     payload = json.loads(capsys.readouterr().out)
-    required = {item["tool"]: item for item in payload["required_tools"]}
     assert rc == 1
     assert payload["ok"] is False
-    assert payload["reason"] == "missing_required_tool"
-    assert payload["session_status"] == "waiting_gate"
-    assert required["image.generate"]["started"] is False
-    assert payload["tool_executions"] == []
-    assert trace_path.exists()
+    assert payload["reason"] == "required_tools_unsupported"
+    assert payload["required_tools"] == ["image.generate"]
+    assert not trace_path.exists()
 
 
 def test_cli_doctor_env_reports_presence_without_values(tmp_path, capsys, monkeypatch) -> None:

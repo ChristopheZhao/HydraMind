@@ -17,6 +17,7 @@ See ``docs/architecture/30-gating.md``. Public surface:
 from hydramind.gating.base import (
     GateContract,
     GateEvaluator,
+    GateProfile,
     GateRegistry,
     GateSeverity,
 )
@@ -30,6 +31,7 @@ from hydramind.gating.evaluators import (
 __all__ = [
     "GateContract",
     "GateEvaluator",
+    "GateProfile",
     "GateRegistry",
     "GateSeverity",
     "HumanInLoopEvaluator",

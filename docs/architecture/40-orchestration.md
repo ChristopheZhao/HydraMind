@@ -12,10 +12,14 @@ User code → OrchestratorAgent.run_session(...)
               │
               ▼ uses ModelProvider for model calls
               │
-              ▼ build AgentReport
-            ControlPlane.open_runtime_decision(session_id, report)
+              ▼ build complete ExecutionEpisodeOutcome
+            ControlPlane.consume_execution_outcome(session_id, outcome)
               │
-              ▼ (CONTINUE / AWAIT_GATE / COMPLETE / FAIL)
+              ▼ (CONTINUE / AWAIT_GATE / FAIL)
+            on DAG exhaustion:
+            ControlPlane.consume_session_transition_proposal(...)
+              │
+              ▼ COMPLETE
 ```
 
 The orchestrator is intentionally thin. It does **not** own state — that's the
@@ -68,17 +72,21 @@ loop step 1..max_steps:
     if session.status in {COMPLETED, FAILED, CANCELLED}: return last_decision
     if session.status is WAITING_GATE: return AWAIT_GATE (caller must apply_decision)
     next_node = first node in topological order with status == QUEUED and all `requires` COMPLETED
-    if next_node is None: return COMPLETE (no work left)
+    if next_node is None:
+        build SessionTransitionProposal from exact workflow identity
+        and every committed node transition reference
+        return control.consume_session_transition_proposal(session_id, proposal)
     role_prompt = prompts.lookup(blueprint.node_spec(next_node).role)
     tools = tool_provider.tools_for(next_node) if tool_provider else None
     outcome = await execution_harness.run_episode(ExecutionEpisodeRequest(...))
-    report = outcome.report
-    decision = await control.open_runtime_decision(session_id, report)
+    decision = await control.consume_execution_outcome(session_id, outcome)
     if decision.kind != CONTINUE: return decision
 ```
 
 The loop is intentionally simple: ready-node scheduling, one harness episode per
-node, one control decision per episode. Replanning, branching, and parallel
+node, one control commit per episode. DAG exhaustion is an Orchestrator decision,
+but not a direct state write: the typed session proposal crosses the same gate
+authorization and atomic Control boundary. Replanning, branching, and parallel
 execution are P1+ — they extend this loop without changing its shape.
 
 ## 4. Topological Scheduling
@@ -213,6 +221,9 @@ calls fail before any tool runner executes.
 3. The orchestrator does not evaluate gates. Only `GateEvaluator`s do.
 4. The orchestrator does not treat provider switching as harness replacement.
 5. The orchestrator injects a replaceable `ExecutionHarness` without moving durable state mutation or gate authorization into that harness.
+6. The orchestrator owns the decision that an exhausted DAG should complete,
+   but expresses it only as `SessionTransitionProposal`; Control validates and
+   commits the terminal state.
 
 ## 9. What's Out of P0
 

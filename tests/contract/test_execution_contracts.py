@@ -151,6 +151,7 @@ def test_provider_swap_preserves_reasoning_and_subagent_attribution() -> None:
     """
 
     backend_a = InvocationResult(
+        provider_id="backend-a",
         content="answer",
         stop_reason=StopReason.END_TURN,
         reasoning_content="step-by-step",
@@ -159,6 +160,7 @@ def test_provider_swap_preserves_reasoning_and_subagent_attribution() -> None:
         raw={"provider": "deepseek", "reasoning_content": "STALE-DEBUG"},
     )
     backend_b = InvocationResult(
+        provider_id="backend-b",
         content="answer",
         stop_reason=StopReason.END_TURN,
         reasoning_content="step-by-step",
@@ -180,6 +182,7 @@ def test_raw_debug_payload_is_not_load_bearing() -> None:
     """A stale/absent ``raw['reasoning_content']`` must not affect attribution."""
 
     result = InvocationResult(
+        provider_id="test-provider",
         content="answer",
         stop_reason=StopReason.END_TURN,
         reasoning_content=None,

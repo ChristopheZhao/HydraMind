@@ -4,15 +4,35 @@ nodes:
   - key: concept
     role: planner
     description: Generate a concise video concept.
+    gate_policy:
+      mode: no_gate_required
+      profile_ref: hydramind.gate-profile.no-gate-required
+      profile_version: "1"
+      profile_digest: sha256:35cb9f45e43cc82c8d3a1458385e2f8a5e46b1369e750cf5cc7bd5f23b2dd567
   - key: script
     role: planner
     description: Turn the concept into a short narration script.
     requires: [concept]
+    gate_policy:
+      mode: no_gate_required
+      profile_ref: hydramind.gate-profile.no-gate-required
+      profile_version: "1"
+      profile_digest: sha256:35cb9f45e43cc82c8d3a1458385e2f8a5e46b1369e750cf5cc7bd5f23b2dd567
   - key: scene
     role: executor
     description: Break the script into visual scenes.
     requires: [script]
+    gate_policy:
+      mode: no_gate_required
+      profile_ref: hydramind.gate-profile.no-gate-required
+      profile_version: "1"
+      profile_digest: sha256:35cb9f45e43cc82c8d3a1458385e2f8a5e46b1369e750cf5cc7bd5f23b2dd567
   - key: audio
     role: executor
     description: Prepare an audio delivery manifest.
     requires: [scene]
+    gate_policy:
+      mode: required
+      profile_ref: example.short-video
+      profile_version: "1"
+      profile_digest: sha256:7986e40a8364bb51e516892f733a036fa31248bd6b08cf3c812d5df29e4f6d6a

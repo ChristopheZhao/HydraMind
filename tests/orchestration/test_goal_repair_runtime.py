@@ -7,20 +7,37 @@ from collections.abc import Awaitable, Callable
 import pytest
 
 from hydramind.control import (
+    AgentReport,
     ControlPlane,
     DecisionAction,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    FeedbackRecord,
     Gate,
     GateDecisionInput,
-    GateOutcome,
+    GateEvaluatorResult,
+    GatePolicyMode,
+    GateVerdict,
     InMemorySessionStore,
+    NodeGatePolicy,
+    NodeState,
     NodeStatus,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     RuntimeDecision,
     RuntimeDecisionKind,
+    RuntimeSession,
     SessionService,
+    VerifierProofStatus,
+    VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.orchestration.goal_repair_runtime import GoalRepairRuntime
+from hydramind.gating import GateContract, GateRegistry
+from hydramind.orchestration.goal_repair_runtime import (
+    GoalRepairRuntime,
+    repair_decision_for_delta,
+)
 from hydramind.orchestration.planning import PlanDelta, PlanTaskSpec
 
 
@@ -39,17 +56,35 @@ class FakeResumer:
         return self._decision
 
 
+class _FailedVerifierEvaluator:
+    name = "failed_verifier"
+    contract = GateContract(ref="test.goal-repair.failed-verifier")
+
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult:
+        del session, node
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            verdict=GateVerdict.REQUIRES_DECISION,
+            consumed_verifier_result_ids=tuple(
+                item.result_id for item in outcome.verifier_evidence
+            ),
+            feedback=outcome.report.feedback,
+            reason_code="verifier_failed",
+        )
+
+
 @pytest.mark.asyncio
 async def test_prepare_replan_decision_uses_gate_feedback_without_choosing_plan() -> None:
     control, session_id, gate = await _session_with_gate(
-        {
-            "failed_verifiers": [
-                {
-                    "name": "artifact.exists",
-                    "repair_instruction": "write the missing report",
-                }
-            ],
-        }
+        "write the missing report"
     )
     feedback_seen: list[tuple[str, ...]] = []
 
@@ -81,21 +116,18 @@ async def test_prepare_replan_decision_uses_gate_feedback_without_choosing_plan(
 
     assert prepared.action is DecisionAction.REPLAN
     assert feedback_seen == [
-        ("operator requested replan", "write the missing report")
+        (
+            "operator requested replan",
+            "artifact.exists: write the missing report",
+            "artifact.exists: verifier proof failed",
+        )
     ]
 
 
 @pytest.mark.asyncio
-async def test_auto_repair_approves_required_tool_gate_after_nonempty_delta() -> None:
+async def test_auto_repair_replans_without_approving_failed_gate() -> None:
     control, session_id, gate = await _session_with_gate(
-        {
-            "failed_verifiers": [
-                {
-                    "name": "required_tools.completed",
-                    "repair_instruction": "call image.generate",
-                }
-            ],
-        }
+        "write the missing report"
     )
     feedback_seen: list[tuple[str, ...]] = []
     complete = RuntimeDecision(
@@ -130,26 +162,42 @@ async def test_auto_repair_approves_required_tool_gate_after_nonempty_delta() ->
     )
 
     assert repaired.kind is RuntimeDecisionKind.COMPLETE
-    assert feedback_seen == [("call image.generate",)]
+    assert feedback_seen == [
+        (
+            "artifact.exists: write the missing report",
+            "artifact.exists: verifier proof failed",
+        )
+    ]
     assert len(resumer.decisions) == 1
-    assert resumer.decisions[0].action is DecisionAction.APPROVE
+    assert resumer.decisions[0].action is DecisionAction.REPLAN
     assert resumer.decisions[0].payload == {
-        "original_action": "replan",
-        "replan_applied_before_approval": True,
+        "feedback": [
+            "artifact.exists: write the missing report",
+            "artifact.exists: verifier proof failed",
+        ]
     }
+
+
+@pytest.mark.asyncio
+async def test_repair_delta_can_only_request_replan() -> None:
+    _control, _session_id, gate = await _session_with_gate(
+        "write the missing report"
+    )
+    delta = PlanDelta(
+        add_tasks=(PlanTaskSpec(key="retry", role="writer"),),
+        feedback_refs=("quality proof failed",),
+    )
+
+    decision = repair_decision_for_delta(gate, delta)
+
+    assert decision.action is DecisionAction.REPLAN
+    assert decision.payload == {"feedback": ["quality proof failed"]}
 
 
 @pytest.mark.asyncio
 async def test_auto_repair_empty_delta_surfaces_gate_without_resuming() -> None:
     control, session_id, gate = await _session_with_gate(
-        {
-            "failed_verifiers": [
-                {
-                    "name": "artifact.exists",
-                    "repair_instruction": "write the missing report",
-                }
-            ],
-        }
+        "write the missing report"
     )
     feedback_seen: list[tuple[str, ...]] = []
 
@@ -172,7 +220,12 @@ async def test_auto_repair_empty_delta_surfaces_gate_without_resuming() -> None:
     repaired = await runtime.maybe_auto_repair(session_id, awaiting)
 
     assert repaired is awaiting
-    assert feedback_seen == [("write the missing report",)]
+    assert feedback_seen == [
+        (
+            "artifact.exists: write the missing report",
+            "artifact.exists: verifier proof failed",
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -216,27 +269,26 @@ async def test_reserve_auto_repair_attempt_is_durable_and_control_owned() -> Non
 async def test_auto_repair_budget_survives_runtime_restart() -> None:
     store = InMemorySessionStore()
     service = SessionService(store)
-    control = ControlPlane(service)
+    registry = _failed_verifier_registry()
+    control = ControlPlane(service, gate_fn=registry.to_gate_fn())
     session = await service.create_session(
         WorkflowBlueprint(
             name="repair-budget-restart",
-            nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="writer",
+                    gate_policy=_policy_for(registry),
+                ),
+            ),
         )
     )
     session_id = session.id
-    gate = await service.record_gate(
+    gate = await _open_failed_gate(
+        control,
         session_id,
-        "work",
-        name="verifier_feedback",
-        outcome=GateOutcome.REQUIRES_DECISION,
-        detail={
-            "failed_verifiers": [
-                {
-                    "name": "required_tools.completed",
-                    "repair_instruction": "call image.generate",
-                }
-            ],
-        },
+        evaluator_ref="artifact.exists",
+        message="write the missing report",
     )
 
     complete = RuntimeDecision(
@@ -302,23 +354,108 @@ async def test_auto_repair_budget_survives_runtime_restart() -> None:
     assert await fresh_service.auto_repair_attempts_used(session_id) == 1
 
 
-async def _session_with_gate(detail: dict) -> tuple[ControlPlane, str, Gate]:
+async def _session_with_gate(
+    message: str,
+    *,
+    evaluator_ref: str = "artifact.exists",
+) -> tuple[ControlPlane, str, Gate]:
     service = SessionService(InMemorySessionStore())
-    control = ControlPlane(service)
+    registry = _failed_verifier_registry()
+    control = ControlPlane(service, gate_fn=registry.to_gate_fn())
     session = await service.create_session(
         WorkflowBlueprint(
             name="goal-repair-runtime",
-            nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="writer",
+                    gate_policy=_policy_for(registry),
+                ),
+            ),
         )
     )
-    gate = await service.record_gate(
+    gate = await _open_failed_gate(
+        control,
         session.id,
-        "work",
-        name="verifier_feedback",
-        outcome=GateOutcome.REQUIRES_DECISION,
-        detail=detail,
+        evaluator_ref=evaluator_ref,
+        message=message,
     )
     return control, session.id, gate
+
+
+def _failed_verifier_registry() -> GateRegistry:
+    return GateRegistry(
+        (_FailedVerifierEvaluator(),),
+        profile_ref="test.goal-repair-profile",
+    )
+
+
+def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=registry.profile.ref,
+        profile_version=registry.profile.version,
+        profile_digest=registry.profile.digest,
+    )
+
+
+async def _open_failed_gate(
+    control: ControlPlane,
+    session_id: str,
+    *,
+    evaluator_ref: str,
+    message: str,
+) -> Gate:
+    execution = await control.open_node_execution(
+        session_id,
+        "work",
+        harness_id="goal-repair-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-goal-repair",
+    )
+    verifier = VerifierResult(
+        evaluator_ref=evaluator_ref,
+        evaluator_profile_ref="test.failed-verifier",
+        evaluator_profile_version="1",
+        evaluator_profile_digest="sha256:" + "1" * 64,
+        task_contract_ref="workflow://goal-repair-runtime/work/task-contract",
+        task_contract_digest="sha256:" + "2" * 64,
+        proof_status=VerifierProofStatus.FAILED,
+    )
+    report = AgentReport(
+        node_key="work",
+        agent_id="goal-repair-test-agent",
+        harness_id="goal-repair-test-harness",
+        execution_id=execution.id,
+        trace_id="trace-goal-repair",
+        verifier_results=(verifier,),
+        feedback=(
+            FeedbackRecord(
+                source=evaluator_ref,
+                message=message,
+                target_node_key="work",
+                severity="error",
+            ),
+        ),
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session_id,
+        node_key="work",
+        execution_id=execution.id,
+        trace_id="trace-goal-repair",
+        harness_id="goal-repair-test-harness",
+        report=report,
+        verifier_evidence=(verifier,),
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="work",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    decision = await control.consume_execution_outcome(session_id, outcome)
+    assert decision.gate is not None
+    return decision.gate
 
 
 def _awaiting_gate(session_id: str, gate: Gate) -> RuntimeDecision:

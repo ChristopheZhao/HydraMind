@@ -5,32 +5,172 @@ from __future__ import annotations
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    AgentReport,
+    CommittedNodeTransitionRef,
+    ControlPlane,
     DecisionAction,
+    ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    FailureCategory,
     GateDecisionInput,
-    GateOutcome,
+    GatePolicyMode,
     InMemorySessionStore,
+    NodeGatePolicy,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     SessionService,
     SessionStatus,
+    SessionTransitionKind,
+    SessionTransitionProposal,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
 from hydramind.observability import Emitter, ListObserver
 
 
-def _bp() -> WorkflowBlueprint:
+def _bp(
+    gate_policy: NodeGatePolicy = BUILTIN_NO_GATE_POLICY,
+) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="t",
         nodes=(
-            WorkflowNodeSpec(key="a", role="x"),
-            WorkflowNodeSpec(key="b", role="x", requires=("a",)),
+            WorkflowNodeSpec(key="a", role="x", gate_policy=gate_policy),
+            WorkflowNodeSpec(
+                key="b",
+                role="x",
+                requires=("a",),
+                gate_policy=gate_policy,
+            ),
         ),
     )
+
+
+def _single_bp() -> WorkflowBlueprint:
+    return WorkflowBlueprint(
+        name="single",
+        nodes=(
+            WorkflowNodeSpec(
+                key="a",
+                role="x",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
+    )
+
+
+def _no_gate_plane(service: SessionService) -> ControlPlane:
+    registry = GateRegistry(
+        (),
+        profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+    )
+    return ControlPlane(service, gate_fn=registry.to_gate_fn())
+
+
+async def _consume_node(
+    plane: ControlPlane,
+    session_id: str,
+    *,
+    trace_id: str,
+    output: dict | None = None,
+    error: str | None = None,
+):
+    execution = await plane.open_node_execution(
+        session_id,
+        "a",
+        harness_id="observability-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id=trace_id,
+    )
+    report = AgentReport(
+        node_key="a",
+        agent_id="agent-a",
+        harness_id=execution.harness_id,
+        execution_id=execution.id,
+        trace_id=trace_id,
+        output=output or {},
+        error=error,
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session_id,
+        node_key="a",
+        execution_id=execution.id,
+        trace_id=trace_id,
+        harness_id=execution.harness_id,
+        report=report,
+        failure=FailureCategory.UNKNOWN if error else FailureCategory.NONE,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="a",
+                kind=(
+                    ProposedTransitionKind.FAIL
+                    if error
+                    else ProposedTransitionKind.COMPLETE
+                ),
+                reason=error or "",
+            ),
+        ),
+    )
+    return execution, await plane.consume_execution_outcome(session_id, outcome)
+
+
+async def _commit_session_complete(
+    plane: ControlPlane,
+    service: SessionService,
+    session_id: str,
+    *,
+    summary: dict,
+) -> None:
+    session = await service.get_session(session_id)
+    attempt = session.nodes["a"].latest_attempt()
+    assert attempt is not None
+    assert attempt.admitted_outcome_digest is not None
+    assert attempt.committed_gate_result is not None
+    assert attempt.transition_authorizations
+    proposal = SessionTransitionProposal(
+        session_id=session.id,
+        kind=SessionTransitionKind.COMPLETE,
+        workflow_version=session.workflow_version,
+        workflow_digest=session.workflow_digest,
+        committed_nodes=(
+            CommittedNodeTransitionRef(
+                node_key="a",
+                execution_id=attempt.id,
+                outcome_digest=attempt.admitted_outcome_digest,
+                gate_result_id=attempt.committed_gate_result.id,
+                transition_authorization_digest=(
+                    attempt.transition_authorizations[-1].digest
+                ),
+            ),
+        ),
+        summary=summary,
+    )
+    await plane.consume_session_transition_proposal(session.id, proposal)
 
 
 def _wired() -> tuple[SessionService, ListObserver]:
     obs = ListObserver()
     service = SessionService(InMemorySessionStore(), emitter=Emitter([obs]))
     return service, obs
+
+
+def _manual_review_registry() -> GateRegistry:
+    return GateRegistry(
+        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        profile_ref="test.gate-profile.manual-review",
+    )
+
+
+def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
+    profile = registry.profile
+    return NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=profile.ref,
+        profile_version=profile.version,
+        profile_digest=profile.digest,
+    )
 
 
 @pytest.mark.asyncio
@@ -45,12 +185,15 @@ async def test_create_session_emits_session_created() -> None:
 @pytest.mark.asyncio
 async def test_happy_path_emits_full_lifecycle() -> None:
     service, obs = _wired()
-    s = await service.create_session(_bp())
-    await service.mark_session_running(s.id)
-    await service.start_node(s.id, "a")
-    await service.start_attempt(s.id, "a")
-    await service.complete_node(s.id, "a", output={"x": 1})
-    await service.complete_session(s.id, summary={"all": "good"})
+    s = await service.create_session(_single_bp())
+    plane = _no_gate_plane(service)
+    await _consume_node(plane, s.id, trace_id="trace-a", output={"x": 1})
+    await _commit_session_complete(
+        plane,
+        service,
+        s.id,
+        summary={"all": "good"},
+    )
 
     kinds = obs.kinds()
     assert kinds == [
@@ -58,6 +201,7 @@ async def test_happy_path_emits_full_lifecycle() -> None:
         "session_running",
         "node_started",
         "attempt_started",
+        "node_execution_started",
         "node_execution_completed",
         "node_completed",
         "session_completed",
@@ -67,12 +211,20 @@ async def test_happy_path_emits_full_lifecycle() -> None:
 @pytest.mark.asyncio
 async def test_control_events_carry_execution_correlation() -> None:
     service, obs = _wired()
-    s = await service.create_session(_bp())
-    await service.mark_session_running(s.id)
-    await service.start_node(s.id, "a")
-    execution = await service.start_node_execution(s.id, "a", trace_id="trace-a")
-    await service.complete_node(s.id, "a", output={"x": 1})
-    await service.complete_session(s.id, summary={"all": "good"})
+    s = await service.create_session(_single_bp())
+    plane = _no_gate_plane(service)
+    execution, _decision = await _consume_node(
+        plane,
+        s.id,
+        trace_id="trace-a",
+        output={"x": 1},
+    )
+    await _commit_session_complete(
+        plane,
+        service,
+        s.id,
+        summary={"all": "good"},
+    )
 
     correlated = {
         event.kind.value: event
@@ -97,7 +249,13 @@ async def test_execution_lease_events_carry_correlation() -> None:
     s = await service.create_session(_bp())
     await service.mark_session_running(s.id)
     await service.start_node(s.id, "a")
-    execution = await service.start_node_execution(s.id, "a", trace_id="trace-a")
+    execution = await service.start_node_execution(
+        s.id,
+        "a",
+        harness_id="observability-test-harness",
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id="trace-a",
+    )
 
     await service.grant_execution_lease(
         s.id,
@@ -136,12 +294,9 @@ async def test_execution_lease_events_carry_correlation() -> None:
 @pytest.mark.asyncio
 async def test_fail_node_emits_failure_events() -> None:
     service, obs = _wired()
-    s = await service.create_session(_bp())
-    await service.mark_session_running(s.id)
-    await service.start_node(s.id, "a")
-    await service.start_attempt(s.id, "a")
-    await service.fail_node(s.id, "a", error="boom")
-    await service.fail_session(s.id, error="boom")
+    s = await service.create_session(_single_bp())
+    plane = _no_gate_plane(service)
+    await _consume_node(plane, s.id, trace_id="trace-fail", error="boom")
     failures = [e for e in obs.events if e.kind.value in {"node_failed", "session_failed"}]
     assert len(failures) == 2
     assert failures[0].detail["error"] == "boom"
@@ -150,19 +305,45 @@ async def test_fail_node_emits_failure_events() -> None:
 @pytest.mark.asyncio
 async def test_gate_and_decision_emit_events() -> None:
     service, obs = _wired()
-    s = await service.create_session(_bp())
-    await service.mark_session_running(s.id)
-    await service.start_node(s.id, "a")
-    execution = await service.start_node_execution(s.id, "a", trace_id="trace-gate")
-    gate = await service.record_gate(
-        s.id, "a", name="check", outcome=GateOutcome.REQUIRES_DECISION
+    registry = _manual_review_registry()
+    s = await service.create_session(_bp(_policy_for(registry)))
+    plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
+    execution = await plane.open_node_execution(
+        s.id,
+        "a",
+        harness_id="observability-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-gate",
     )
-    await service.mark_node_pending_gate(s.id, "a")
-    await service.mark_session_waiting_gate(s.id)
-    await service.apply_gate_decision(
+    report = AgentReport(
+        node_key="a",
+        agent_id="agent-a",
+        harness_id="observability-test-harness",
+        execution_id=execution.id,
+        trace_id="trace-gate",
+    )
+    outcome = ExecutionEpisodeOutcome(
+        session_id=s.id,
+        node_key="a",
+        execution_id=execution.id,
+        trace_id="trace-gate",
+        harness_id="observability-test-harness",
+        report=report,
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key="a",
+                kind=ProposedTransitionKind.COMPLETE,
+            ),
+        ),
+    )
+    pending = await plane.consume_execution_outcome(s.id, outcome)
+    assert pending.gate is not None
+    await plane.apply_decision(
         s.id,
         GateDecisionInput(
-            gate_id=gate.id, action=DecisionAction.APPROVE, actor="user-1"
+            gate_id=pending.gate.id,
+            action=DecisionAction.APPROVE,
+            actor="user-1",
         ),
     )
     kinds = obs.kinds()

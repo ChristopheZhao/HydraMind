@@ -17,23 +17,31 @@ import pytest
 
 import hydramind.orchestration as orchestration_api
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
     ControlPlane,
+    ExecutionLeaseMode,
     InMemorySessionStore,
     NodeStatus,
     RuntimeDecisionKind,
     RuntimeSession,
     SessionService,
     SessionStatus,
+    VerifierProofStatus,
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
 from hydramind.control.models import VerifierResult
+from hydramind.gating import GateRegistry
 from hydramind.harness import Message, MessageRole
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration import OrchestratorAgent
-from hydramind.orchestration.agent import ExecutionHarnessDependencies
+from hydramind.orchestration.agent import (
+    ExecutionHarnessDependencies,
+    ExecutionHarnessFactory,
+)
 from hydramind.orchestration.execution_harness import (
     ContextCompactionRequest,
     ExecutionConstraints,
@@ -68,15 +76,33 @@ def _linear_blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="linear",
         nodes=(
-            WorkflowNodeSpec(key="plan", role="planner"),
-            WorkflowNodeSpec(key="write", role="writer", requires=("plan",)),
+            WorkflowNodeSpec(
+                key="plan", role="planner", gate_policy=BUILTIN_NO_GATE_POLICY
+            ),
+            WorkflowNodeSpec(
+                key="write",
+                role="writer",
+                requires=("plan",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
         ),
+    )
+
+
+def _no_gate_control(service: SessionService) -> ControlPlane:
+    return ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
     )
 
 
 def _wire(harness: MockProvider) -> tuple[OrchestratorAgent, SessionService]:
     service = SessionService(InMemorySessionStore())
-    plane = ControlPlane(service)
+    plane = _no_gate_control(service)
     agent = OrchestratorAgent(
         provider=harness,
         control=plane,
@@ -110,7 +136,7 @@ class _PassingVerifier:
         return report.model_copy(
             update={
                 "verifier_results": (
-                    VerifierResult(name="react.conformance", passed=True),
+                    _react_verifier_result(VerifierProofStatus.PROVEN),
                 )
             }
         )
@@ -128,7 +154,7 @@ class _FailingVerifier:
         return report.model_copy(
             update={
                 "verifier_results": (
-                    VerifierResult(name="react.conformance", passed=False),
+                    _react_verifier_result(VerifierProofStatus.FAILED),
                 )
             }
         )
@@ -141,14 +167,43 @@ class _SingleShotHarness:
         self, request: ExecutionEpisodeRequest
     ) -> ExecutionEpisodeOutcome:
         return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=request.lease_token,
             report=AgentReport(
                 node_key=request.node_key,
                 agent_id=request.agent_role,
                 harness_id=self.name,
+                execution_id=request.execution_id,
+                trace_id=request.trace_id,
+                lease_token=request.lease_token,
                 output={"text": "single shot"},
             ),
             final_result="single shot",
+            proposed_transitions=(
+                ProposedStateTransition(
+                    node_key=request.node_key,
+                    kind=ProposedTransitionKind.COMPLETE,
+                ),
+            ),
         )
+
+
+class _ExplodingHarness:
+    name = "exploding-harness"
+
+    async def run_episode(
+        self, request: ExecutionEpisodeRequest
+    ) -> ExecutionEpisodeOutcome:
+        del request
+        raise RuntimeError("harness exploded")
+
+
+def _exploding_factory(_deps: ExecutionHarnessDependencies) -> _ExplodingHarness:
+    return _ExplodingHarness()
 
 
 def _react_conformance_assertions(outcome: ExecutionEpisodeOutcome) -> None:
@@ -158,6 +213,7 @@ def _react_conformance_assertions(outcome: ExecutionEpisodeOutcome) -> None:
     assert [item.round_no for item in outcome.model_invocations] == [0, 1, 2]
     assert [item.round_no for item in outcome.tool_evidence] == [1, 2]
     assert [item.tool_name for item in outcome.tool_evidence] == ["test.echo", "test.echo"]
+    assert all(item.effect_request_id for item in outcome.tool_evidence)
     assert outcome.verifier_evidence
     assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.COMPLETE
 
@@ -172,6 +228,12 @@ def test_outcome_load_bearing_fields_are_typed() -> None:
 
     fields = ExecutionEpisodeOutcome.model_fields
     assert set(fields) == {
+        "session_id",
+        "node_key",
+        "execution_id",
+        "trace_id",
+        "harness_id",
+        "lease_token",
         "report",
         "failure",
         "final_result",
@@ -334,6 +396,55 @@ async def test_run_episode_wraps_report_and_does_not_mutate_session() -> None:
 
 
 @pytest.mark.asyncio
+async def test_s3_red_orchestrator_preserves_complete_episode_outcome() -> None:
+    """WP0 RED: orchestration must not project an episode down to AgentReport."""
+
+    service = SessionService(InMemorySessionStore())
+    control = _no_gate_control(service)
+    agent = OrchestratorAgent(
+        provider=MockProvider(),
+        control=control,
+        workflow=WorkflowBlueprint(
+            name="s3-outcome-preservation",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="worker",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
+        ),
+        execution_harness_factory=lambda _deps: _SingleShotHarness(),
+    )
+
+    session = await agent.start_session()
+
+    candidate = await agent._invoke_for_node(
+        session=session,
+        node_key="work",
+        agent_role="worker",
+        node_config={},
+        execution_id="exec-s3-red",
+        trace_id="trace-s3-red",
+    )
+
+    assert isinstance(candidate, ExecutionEpisodeOutcome)
+    assert candidate.final_result == "single shot"
+
+
+def _react_verifier_result(status: VerifierProofStatus) -> VerifierResult:
+    return VerifierResult(
+        evaluator_ref="react.conformance",
+        evaluator_profile_ref="test.react-conformance",
+        evaluator_profile_version="1",
+        evaluator_profile_digest="sha256:" + "1" * 64,
+        task_contract_ref="workflow://test/task-contract",
+        task_contract_digest="sha256:" + "2" * 64,
+        proof_status=status,
+    )
+
+
+@pytest.mark.asyncio
 async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
     """N1: enriched typed outputs are populated from existing report data,
     behavior-preserving, and ``run_episode`` does not mutate ``RuntimeSession``.
@@ -378,11 +489,7 @@ async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
     )
     # Success episode emits no recovery signal.
     assert outcome.recovery_signals == ()
-    # Proposed transition maps to a control ApplyIntentKind (authorization stays
-    # in control; the harness only proposes).
-    assert (
-        outcome.proposed_transitions[0].kind.to_apply_intent_kind().value == "complete"
-    )
+    assert outcome.proposed_transitions[0].kind.value == "complete"
     # Harness proposes; control owns transitions -> session unchanged.
     assert session.model_dump() == before
 
@@ -446,6 +553,8 @@ async def test_react_harness_conformance_multi_round_tools_and_done() -> None:
     execution = await control.open_node_execution(
         session.id,
         "work",
+        harness_id=ExplicitSubmitExecutionHarness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-react",
     )
     snapshot = await service.get_session(session.id)
@@ -518,6 +627,8 @@ async def test_react_harness_accepts_submit_after_last_tool_round() -> None:
     execution = await control.open_node_execution(
         session.id,
         "work",
+        harness_id=ExplicitSubmitExecutionHarness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-submit-boundary",
     )
     snapshot = await service.get_session(session.id)
@@ -588,6 +699,8 @@ async def test_react_harness_threads_verifier_failure_and_recovery_signal() -> N
     execution = await control.open_node_execution(
         session.id,
         "work",
+        harness_id=ExplicitSubmitExecutionHarness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-submit-fail",
     )
     snapshot = await service.get_session(session.id)
@@ -605,7 +718,10 @@ async def test_react_harness_threads_verifier_failure_and_recovery_signal() -> N
 
     assert outcome.report.harness_id == ExplicitSubmitExecutionHarness.name
     assert outcome.failure is FailureCategory.VERIFICATION_FAILED
-    assert outcome.verifier_evidence[0].passed is False
+    assert (
+        outcome.verifier_evidence[0].proof_status
+        is VerifierProofStatus.FAILED
+    )
     assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.FAIL
     assert outcome.recovery_signals == (
         RecoverySignal(
@@ -658,6 +774,8 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
     execution = await control.open_node_execution(
         session.id,
         "collaborate",
+        harness_id=ExplicitSubmitExecutionHarness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-submit-team-fail",
     )
     snapshot = await service.get_session(session.id)
@@ -675,7 +793,10 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
 
     assert outcome.report.harness_id == ExplicitSubmitExecutionHarness.name
     assert outcome.failure is FailureCategory.VERIFICATION_FAILED
-    assert outcome.verifier_evidence[0].passed is False
+    assert (
+        outcome.verifier_evidence[0].proof_status
+        is VerifierProofStatus.FAILED
+    )
     assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.FAIL
     assert outcome.recovery_signals == (
         RecoverySignal(
@@ -684,6 +805,243 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
             detail=FailureCategory.VERIFICATION_FAILED.value,
         ),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("harness_factory", "harness_id", "final_turn"),
+    [
+        (None, HydraMindExecutionHarness.name, '{"text": "final answer"}'),
+        (
+            _submit_factory,
+            ExplicitSubmitExecutionHarness.name,
+            '{"done": true, "submit": "final answer"}',
+        ),
+    ],
+)
+async def test_both_harnesses_emit_the_same_admission_envelope_contract(
+    harness_factory: ExecutionHarnessFactory | None,
+    harness_id: str,
+    final_turn: str,
+) -> None:
+    provider = MockProvider(
+        scripted=[
+            ScriptedTurn(
+                content="call tool",
+                tool_calls=(
+                    ToolCall(
+                        id="call-envelope",
+                        name="test.echo",
+                        arguments={"value": "evidence"},
+                    ),
+                ),
+                stop_reason=StopReason.TOOL_USE,
+            ),
+            ScriptedTurn(content=final_turn),
+        ]
+    )
+
+    async def echo(args, context):
+        del context
+        return ToolExecutionResult.ok({"echo": args["value"]})
+
+    tools = ToolRegistry(default_context=ToolContext(dry_run=False))
+    tools.register_function(
+        name="test.echo",
+        description="echo",
+        input_schema={"type": "object", "additionalProperties": True},
+        handler=echo,
+    )
+    service = SessionService(InMemorySessionStore())
+    control = _no_gate_control(service)
+    agent = OrchestratorAgent(
+        provider=provider,
+        control=control,
+        workflow=WorkflowBlueprint(
+            name="harness-envelope",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="worker",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
+        ),
+        tool_provider=tools,
+        tool_runner=tools,
+        execution_harness_factory=harness_factory,
+    )
+    session = await agent.start_session()
+    decision = await agent.run_session(session.id)
+    assert decision.kind is RuntimeDecisionKind.COMPLETE
+
+    stored = await service.get_session(session.id)
+    attempt = stored.nodes["work"].latest_attempt()
+    assert attempt is not None
+    assert attempt.harness_id == harness_id
+    assert attempt.admitted_outcome is not None
+    outcome = attempt.admitted_outcome
+    assert outcome.harness_id == harness_id
+    assert outcome.report.harness_id == harness_id
+    assert outcome.execution_id == attempt.id
+    assert len(outcome.model_invocations) == 2
+    assert len(outcome.tool_evidence) == 1
+    effect_request_id = outcome.tool_evidence[0].effect_request_id
+    assert effect_request_id is not None
+    assert effect_request_id in stored.effect_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("harness_factory", "harness_id"),
+    [
+        (None, HydraMindExecutionHarness.name),
+        (_submit_factory, ExplicitSubmitExecutionHarness.name),
+    ],
+)
+async def test_both_harnesses_admit_all_team_member_tool_evidence(
+    harness_factory: ExecutionHarnessFactory | None,
+    harness_id: str,
+) -> None:
+    team = TeamSpec(
+        id="tool-team",
+        members=(
+            AgentSpec(id="researcher", role="researcher"),
+            AgentSpec(id="writer", role="writer"),
+        ),
+        protocol={"topology": "pipeline"},
+    )
+    node_config = {
+        "execution_mode": "team",
+        "mas_team": team.model_dump(mode="json"),
+    }
+    provider = MockProvider(
+        scripted=[
+            ScriptedTurn(
+                content="research tool",
+                tool_calls=(
+                    ToolCall(
+                        id="provider-reused-id",
+                        name="test.echo",
+                        arguments={"value": "research"},
+                    ),
+                ),
+                stop_reason=StopReason.TOOL_USE,
+            ),
+            ScriptedTurn(content="research done"),
+            ScriptedTurn(
+                content="writer tool",
+                tool_calls=(
+                    ToolCall(
+                        id="provider-reused-id",
+                        name="test.echo",
+                        arguments={"value": "writer"},
+                    ),
+                ),
+                stop_reason=StopReason.TOOL_USE,
+            ),
+            ScriptedTurn(content="writer done"),
+        ]
+    )
+
+    async def echo(args, context):
+        del context
+        return ToolExecutionResult.ok({"echo": args["value"]})
+
+    tools = ToolRegistry(default_context=ToolContext(dry_run=False))
+    tools.register_function(
+        name="test.echo",
+        description="echo",
+        input_schema={"type": "object", "additionalProperties": True},
+        handler=echo,
+    )
+    service = SessionService(InMemorySessionStore())
+    control = _no_gate_control(service)
+    agent = OrchestratorAgent(
+        provider=provider,
+        control=control,
+        workflow=WorkflowBlueprint(
+            name="team-tool-envelope",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="collaborate",
+                    role="coordinator",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                    config=node_config,
+                ),
+            ),
+        ),
+        tool_provider=tools,
+        tool_runner=tools,
+        execution_harness_factory=harness_factory,
+    )
+    session = await agent.start_session()
+    decision = await agent.run_session(session.id)
+    assert decision.kind is RuntimeDecisionKind.COMPLETE
+
+    stored = await service.get_session(session.id)
+    attempt = stored.nodes["collaborate"].latest_attempt()
+    assert attempt is not None
+    assert attempt.harness_id == harness_id
+    assert attempt.admitted_outcome is not None
+    outcome = attempt.admitted_outcome
+    assert len(outcome.model_invocations) == 4
+    assert all(item.trace_id == outcome.trace_id for item in outcome.model_invocations)
+    assert len(outcome.tool_evidence) == 2
+    assert [item.tool_call_id for item in outcome.tool_evidence] == [
+        "provider-reused-id",
+        "provider-reused-id",
+    ]
+    request_ids = [item.effect_request_id for item in outcome.tool_evidence]
+    assert all(item is not None for item in request_ids)
+    assert len(set(request_ids)) == 2
+    assert set(request_ids) == set(stored.effect_requests)
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_catch_all_admits_failure_fact_without_recovery_policy() -> None:
+    service = SessionService(InMemorySessionStore())
+    control = _no_gate_control(service)
+    agent = OrchestratorAgent(
+        provider=MockProvider(),
+        control=control,
+        workflow=WorkflowBlueprint(
+            name="exception-envelope",
+            nodes=(
+                WorkflowNodeSpec(
+                    key="work",
+                    role="worker",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
+        ),
+        execution_harness_factory=_exploding_factory,
+    )
+    session = await agent.start_session()
+    decision = await agent.run_session(session.id)
+    assert decision.kind is RuntimeDecisionKind.FAIL
+
+    stored = await service.get_session(session.id)
+    attempt = stored.nodes["work"].latest_attempt()
+    assert attempt is not None
+    assert attempt.admitted_outcome is not None
+    outcome = attempt.admitted_outcome
+    assert outcome.session_id == stored.id
+    assert outcome.node_key == "work"
+    assert outcome.execution_id == attempt.id
+    assert outcome.trace_id == attempt.trace_id
+    assert outcome.harness_id == _ExplodingHarness.name
+    assert outcome.report.execution_id == attempt.id
+    assert outcome.report.error == "harness exploded"
+    assert outcome.failure is FailureCategory.UNKNOWN
+    assert outcome.proposed_transitions == (
+        ProposedStateTransition(
+            node_key="work",
+            kind=ProposedTransitionKind.FAIL,
+            reason="harness exploded",
+        ),
+    )
+    assert outcome.recovery_signals == ()
 
 
 @pytest.mark.asyncio

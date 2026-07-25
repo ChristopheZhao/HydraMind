@@ -37,6 +37,13 @@ class AttemptStatus(StrEnum):
     ABORTED = "aborted"
 
 
+class ExecutionLeaseMode(StrEnum):
+    """Authoritative execution ownership mode recorded before Harness invocation."""
+
+    LEASED = "leased"
+    NO_LEASE = "no_lease"
+
+
 class ToolExecutionStatus(StrEnum):
     STARTED = "started"
     SUCCEEDED = "succeeded"
@@ -65,14 +72,6 @@ class DecisionAction(StrEnum):
     REVISE = "revise"
     REPLAN = "replan"
     REJECT = "reject"
-
-
-class ApplyIntentKind(StrEnum):
-    COMPLETE = "complete"
-    PAUSE = "pause"
-    FAIL = "fail"
-    REQUEUE = "requeue"
-    WORKFLOW_REVISION = "workflow_revision"
 
 
 _SESSION_TRANSITIONS: dict[SessionStatus, frozenset[SessionStatus]] = {

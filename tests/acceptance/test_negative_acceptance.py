@@ -28,6 +28,7 @@ import pytest
 from hydramind.control import (
     ControlPlane,
     ExecutionLeaseError,
+    ExecutionLeaseMode,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
@@ -356,7 +357,12 @@ async def test_negative_e_multi_worker_does_not_corrupt_state() -> None:
     session = await service.create_session(_single_node_workflow())
 
     # --- 1. node-lease ownership: second grant loses ---
-    attempt = await control.open_node_execution(session.id, "work")
+    attempt = await control.open_node_execution(
+        session.id,
+        "work",
+        harness_id="acceptance-negative-worker",
+        lease_mode=ExecutionLeaseMode.LEASED,
+    )
     won = await control.grant_node_execution_lease(
         session.id,
         "work",
