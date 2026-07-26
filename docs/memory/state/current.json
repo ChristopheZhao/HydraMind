@@ -1,18 +1,18 @@
 {
   "version": 1,
-  "updated_at": "2026-07-25T03:45:22Z",
+  "updated_at": "2026-07-26T02:23:49Z",
   "plan_id": "PLAN-20260718-002",
   "topic_id": null,
-  "stage": "sprint_3_gate_pass",
-  "goal": "Close O-04 with one proposal-evidence-GateResult-Control commit chain without bypasses",
+  "stage": "S4 CHK-S4-A passed; final evidence commit authorized",
+  "goal": "Close S4 with one Control-owned durable native MAS child authority chain and no governance or S5 side path.",
   "blockers": [],
-  "next_action": "Update S3 lifecycle state and wait for explicit owner authorization before defining or starting S4 durable MAS identity",
-  "last_event_id": "EVT-20260725034522-0004",
+  "next_action": "Commit the final checkpoint, independent review, gate and memory evidence; report that Git SHA as the final accepted head without a self-referential follow-up commit.",
+  "last_event_id": "EVT-20260726022349-0008",
   "anchors": {
-    "branch": "codex/plan-20260718-002-s3",
-    "head_sha": "72db588",
-    "base_sha": "d712e4c",
-    "files_fingerprint": "clean",
+    "branch": "codex/plan-20260718-002-s4",
+    "head_sha": "90285a769b2cc7c65092319c3d5caa25d9c96fe6",
+    "base_sha": "3811be67f5028a964b30911653a04a795d91ae20",
+    "files_fingerprint": "8b9a0b058f0895342bee98fdeb5f961b87e4d575",
     "source": "git"
   }
 }

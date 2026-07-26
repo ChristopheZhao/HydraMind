@@ -1,0 +1,17 @@
+{
+  "id": "INS-EVT-20260726012017-0007",
+  "event_id": "EVT-20260726012017-0007",
+  "timestamp": "2026-07-26T01:20:17Z",
+  "hypothesis": "The four acceptance failures are missing edge conditions on the existing Control-owned chain, not evidence for a new child runtime or durable aggregate.",
+  "attempt": "Amended the S4 contract, added bounded RED tests, then reused existing lease heartbeat, S2B UNKNOWN recovery, persisted GateResult authority, and atomic Control completion.",
+  "outcome": "Focused 44 tests passed; comparable full suite passed 991 with the seven accepted baseline exclusions; Ruff and strict mypy passed; independent MAS reviewer reported PASS.",
+  "lesson": "When acceptance exposes ownership gaps, strengthen the existing Control/GateResult contract and delete raw authority surfaces instead of wrapping the bypass in another state machine.",
+  "next_action": "Refresh the candidate manifest and final CHK-S4-A acceptance packet; request owner authorization before staging or committing the accepted implementation.",
+  "doc_refs": [
+    "dev-notes/plans/PLAN-20260718-002-S4-contract.md#acceptance_correction_2026_07_25"
+  ],
+  "evidence": [
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-3R-gate.json",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-3R-child-lease-and-committed-outcome-recovery.md"
+  ]
+}

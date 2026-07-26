@@ -1,0 +1,143 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S4-A",
+  "acceptance_target": "Close the child production bypass with one Control-owned durable native MAS authority chain while preserving agentic decision ownership and freezing S5.",
+  "contract_ref": "dev-notes/plans/PLAN-20260718-002-S4-contract.md",
+  "evidence_refs": [
+    "dev-notes/plans/active/PLAN-20260718-002-S4.md",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-0-production-child-trajectory-and-reuse.md",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-1-pre-effect-control-claim.md",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-2-recursive-child-harness-and-gate.md",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-3-bounded-resume-cancel-and-bypass-deletion.md",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-3R-child-lease-and-committed-outcome-recovery.md",
+    "44 focused tests passed",
+    "991 passed with 7 exact accepted baseline deselections",
+    "ruff, mypy strict, base ancestry and diff-check passed",
+    "independent agentic-mas-review: semantic PASS"
+  ],
+  "changed_artifact_paths": [
+    "src/hydramind/control/control_plane.py",
+    "src/hydramind/control/effect_requests.py",
+    "src/hydramind/control/episode_admission.py",
+    "src/hydramind/control/interaction_state.py",
+    "src/hydramind/control/interaction_turn_lease.py",
+    "src/hydramind/control/session_durable_interactions.py",
+    "src/hydramind/control/session_execution.py",
+    "src/hydramind/control/session_lifecycle.py",
+    "src/hydramind/control/session_service.py",
+    "src/hydramind/orchestration/agent.py",
+    "src/hydramind/orchestration/agent_execution.py",
+    "src/hydramind/orchestration/agent_invocation.py",
+    "src/hydramind/orchestration/collaboration.py",
+    "src/hydramind/orchestration/collaboration_contracts.py",
+    "src/hydramind/orchestration/collaboration_member.py",
+    "src/hydramind/orchestration/collaboration_member_strategy.py",
+    "src/hydramind/orchestration/collaboration_team.py",
+    "src/hydramind/orchestration/execution_harness.py",
+    "src/hydramind/orchestration/explicit_submit_execution_harness.py",
+    "src/hydramind/orchestration/subagent_spawn.py",
+    "tests/acceptance/test_negative_acceptance.py",
+    "tests/contract/test_event_detail_schema.py",
+    "tests/contract/test_openai_compatible_backend.py",
+    "tests/control/test_child_execution_admission.py",
+    "tests/control/test_child_execution_commit.py",
+    "tests/control/test_durable_interaction.py",
+    "tests/control/test_interaction_turn_lease.py",
+    "tests/control/test_sqlite_session_store.py",
+    "tests/harness/test_interaction_primitive.py",
+    "tests/orchestration/test_agent.py",
+    "tests/orchestration/test_collaboration.py",
+    "tests/orchestration/test_collaboration_events.py",
+    "tests/orchestration/test_collaboration_member.py",
+    "tests/orchestration/test_dead_surface_freeze.py",
+    "tests/orchestration/test_execution_harness.py",
+    "tests/orchestration/test_interaction_resume.py",
+    "tests/orchestration/test_member_turn_strategy.py",
+    "tests/orchestration/test_native_team_e2e.py",
+    "tests/orchestration/test_s4_owner_boundary_red.py"
+  ],
+  "negative_cases": [
+    "No child model or tool side effect may occur before Control persists delegation, attempt, turn and lease.",
+    "No child success may bypass immutable GateResult authorization and atomic Control commit.",
+    "Expired, cancelled, stale or mismatched child authority must fail closed; dispatched child effects retain S2B UNKNOWN semantics.",
+    "No provider-owned child loop, raw success recorder, Orchestration durable state or S5 facility may remain."
+  ],
+  "declared_out_of_scope": [
+    "Queue, outbox, event delivery and cross-store convergence",
+    "Memory or observer convergence",
+    "Live-provider or live-MAS quality acceptance",
+    "Provider expansion, scheduler policy, new topology and child runtime state machines",
+    "External exactly-once, reconciliation and compensation",
+    "Per-file SHA manifests, candidate digests and release provenance ledgers"
+  ],
+  "executor_summary": "S4 restores one recursive ExecutionHarness -> GateResult -> Control commit chain for SUBAGENT and TEAM child execution. Control owns pre-effect durable child facts and remains the only RuntimeSession writer; Orchestration retains coordination, routing and spawn timing. The four acceptance-found recovery gaps are closed without a second runtime or S5 scope.",
+  "acceptance": {
+    "C-01": "pass",
+    "C-02": "pass",
+    "C-03": "pass",
+    "C-04": "pass",
+    "C-05": "pass",
+    "C-06": "pass",
+    "C-07": "pass",
+    "C-08": "pass",
+    "C-09": "pass",
+    "C-10": "pass",
+    "C-11": "pass",
+    "C-12": "pass",
+    "C-13": "pass",
+    "C-14": "pass",
+    "C-15": "pass",
+    "C-16": "pass",
+    "C-17": "pass",
+    "C-18": "pass"
+  },
+  "git_provenance": {
+    "implementation_base": "3811be67f5028a964b30911653a04a795d91ae20",
+    "rollback_point": "3811be67f5028a964b30911653a04a795d91ae20",
+    "branch": "codex/plan-20260718-002-s4",
+    "implementation_head": "90285a769b2cc7c65092319c3d5caa25d9c96fe6",
+    "implementation_tree": "a34b86ef06e2f3307faf1c9f27e20c1e3e67d1a7",
+    "final_accepted_head_rule": "The Git commit containing this final evidence is the final accepted head; report its SHA after creation without a self-referential follow-up commit.",
+    "base_is_ancestor": true,
+    "provenance_source": "Git commit and tree; no parallel manifest"
+  },
+  "validation_results": [
+    {
+      "command": "pytest -q WP3R heartbeat/UNKNOWN/reuse/raw-authority matrix",
+      "exit_code": 0,
+      "output": "44 passed in 1.94s"
+    },
+    {
+      "command": "pytest -q full suite with seven exact accepted S3 baseline deselections",
+      "exit_code": 0,
+      "output": "991 passed, 7 deselected in 22.70s on implementation head 90285a7"
+    },
+    {
+      "command": "ruff check .",
+      "exit_code": 0,
+      "output": "All checks passed!"
+    },
+    {
+      "command": "mypy --strict src/hydramind",
+      "exit_code": 0,
+      "output": "Success: no issues found in 148 source files"
+    },
+    {
+      "command": "git merge-base --is-ancestor 3811be67f5028a964b30911653a04a795d91ae20 HEAD",
+      "exit_code": 0,
+      "output": "base_is_ancestor=true"
+    },
+    {
+      "command": "git diff --check",
+      "exit_code": 0,
+      "output": "No whitespace errors; only LF-to-CRLF working-copy warnings."
+    },
+    {
+      "command": "independent agentic-mas-review",
+      "exit_code": 0,
+      "output": "Semantic PASS for C-01 through C-18; no architecture blocker."
+    }
+  ],
+  "remaining_acceptance_gap": null,
+  "waiver": null
+}

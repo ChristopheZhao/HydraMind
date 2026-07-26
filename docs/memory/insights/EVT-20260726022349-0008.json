@@ -1,0 +1,17 @@
+{
+  "id": "INS-EVT-20260726022349-0008",
+  "event_id": "EVT-20260726022349-0008",
+  "timestamp": "2026-07-26T02:23:49Z",
+  "hypothesis": null,
+  "attempt": null,
+  "outcome": null,
+  "lesson": null,
+  "next_action": "Commit the final checkpoint, independent review, gate and memory evidence; report that Git SHA as the final accepted head without a self-referential follow-up commit.",
+  "doc_refs": [
+    "dev-notes/plans/PLAN-20260718-002-S4-contract.md#acceptance_governance_correction_2026_07_26"
+  ],
+  "evidence": [
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-A-gate.json",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-A-acceptance-review.json"
+  ]
+}

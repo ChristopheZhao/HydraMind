@@ -1,0 +1,67 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S4-0",
+  "title": "S4 production child trajectory and reuse boundary",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "WP0 confirms the exact S3 accepted base, traces both production child paths, reproduces five owner-boundary failures, and freezes a reuse-first correction with no production-source or S5 expansion.",
+  "updated_at": "2026-07-25T15:45:16+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S4-0-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-07-25T15:37:00+08:00",
+      "finished_at": "2026-07-25T15:45:16+08:00",
+      "validation_results": [
+        {
+          "command": "git merge-base --is-ancestor 3811be67f5028a964b30911653a04a795d91ae20 HEAD",
+          "exit_code": 0,
+          "passed": true,
+          "output": "The accepted S3 head is the S4 implementation base; HEAD remains exact at checkpoint time."
+        },
+        {
+          "command": "PYTHONPATH=src python -m pytest --collect-only -q tests/orchestration/test_s4_owner_boundary_red.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "5 tests collected in 0.73s"
+        },
+        {
+          "command": "PYTHONPATH=src python -m pytest -q tests/orchestration/test_s4_owner_boundary_red.py",
+          "exit_code": 1,
+          "passed": true,
+          "output": "Expected WP0 RED: 5 failed in 1.68s, one for each recorded production failure window."
+        },
+        {
+          "command": "PYTHONPATH=src python -m pytest -q tests/control/test_durable_interaction.py tests/control/test_interaction_turn_lease.py tests/orchestration/test_collaboration.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "29 passed in 1.40s"
+        },
+        {
+          "command": "python -m ruff check tests/orchestration/test_s4_owner_boundary_red.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "git status --short -- src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Empty: WP0 did not modify production source."
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors."
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "review_path": "docs/checkpoints/PLAN-20260718-002/CHK-S4-0-production-child-trajectory-and-reuse.md",
+  "implementation_base": "3811be67f5028a964b30911653a04a795d91ae20",
+  "rollback_point": "3811be67f5028a964b30911653a04a795d91ae20"
+}

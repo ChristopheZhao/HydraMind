@@ -1,0 +1,78 @@
+{
+  "plan_id": "PLAN-20260718-002",
+  "checkpoint": "CHK-S4-1",
+  "title": "S4 pre-effect Control claim",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "WP1 makes Control persist and validate the existing interaction/turn/attempt/lease facts before both production child entrypoints can spawn or execute a model/tool effect, with idempotent replay and conflict/store-failure zero pollution.",
+  "updated_at": "2026-07-25T16:19:30+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260718-002/CHK-S4-1-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-07-25T15:50:00+08:00",
+      "finished_at": "2026-07-25T16:19:30+08:00",
+      "validation_results": [
+        {
+          "command": "pytest -q tests/control/test_child_execution_admission.py tests/orchestration/test_s4_owner_boundary_red.py -k 'child_admission or child_has_control_claim or conflicting_interaction_identity'",
+          "exit_code": 0,
+          "passed": true,
+          "output": "11 passed, 3 deselected in 0.76s"
+        },
+        {
+          "command": "pytest -q durable interaction, lease, collaboration, resume, Harness, and S4 RED matrix",
+          "exit_code": 1,
+          "passed": true,
+          "output": "65 passed; only the exact three deferred WP2/WP3 RED tests failed."
+        },
+        {
+          "command": "pytest -q full suite with seven accepted baseline and three exact later-WP RED deselections",
+          "exit_code": 0,
+          "passed": true,
+          "output": "973 passed, 10 deselected in 20.99s"
+        },
+        {
+          "command": "ruff check src tests",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "mypy --strict src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Success: no issues found in 149 source files"
+        },
+        {
+          "command": "git merge-base --is-ancestor 3811be67f5028a964b30911653a04a795d91ae20 HEAD",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Exact accepted S3 base remains the S4 worktree HEAD and rollback point."
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors; Git emitted only LF-to-CRLF working-copy warnings."
+        },
+        {
+          "command": "agentic-mas-review WP1 owner-boundary review",
+          "exit_code": 0,
+          "passed": true,
+          "output": "ROOT_CAUSE_FIX_FOR_WP1; S4 remains partial until recursive Harness/Gate commit and cancel/split closure."
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "review_path": "docs/checkpoints/PLAN-20260718-002/CHK-S4-1-pre-effect-control-claim.md",
+  "implementation_base": "3811be67f5028a964b30911653a04a795d91ae20",
+  "rollback_point": "3811be67f5028a964b30911653a04a795d91ae20",
+  "deferred_red_nodeids": [
+    "tests/orchestration/test_s4_owner_boundary_red.py::test_s4_red_spawn_act_does_not_own_a_provider_execution_loop",
+    "tests/orchestration/test_s4_owner_boundary_red.py::test_s4_red_completed_turn_cannot_split_from_authoritative_message",
+    "tests/orchestration/test_s4_owner_boundary_red.py::test_s4_red_cancel_rejects_late_child_success"
+  ]
+}

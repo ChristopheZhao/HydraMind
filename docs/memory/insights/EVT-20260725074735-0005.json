@@ -1,0 +1,16 @@
+{
+  "id": "INS-EVT-20260725074735-0005",
+  "event_id": "EVT-20260725074735-0005",
+  "timestamp": "2026-07-25T07:47:35Z",
+  "hypothesis": "The existing durable interaction/turn/lease vocabulary can be minimally generalized to close the owner boundary without a new durable aggregate family.",
+  "attempt": "Traced both production paths to the first provider effect, reproduced five failure windows as RED tests, and reviewed the reuse matrix against MAS ownership rules.",
+  "outcome": "WP0 gate passed with production source untouched; exact S3 accepted head remains the rollback point.",
+  "lesson": "Correct the decision and persistence owner at the shared child-execution seam; do not wrap the provider bypass in another state machine.",
+  "next_action": "WP1: add the minimum Control pre-effect admission shared by SUBAGENT and TEAM; do not add provider FSMs, orchestration durability, or S5 facilities.",
+  "doc_refs": [
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-0-production-child-trajectory-and-reuse.md"
+  ],
+  "evidence": [
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-0-gate.json"
+  ]
+}
