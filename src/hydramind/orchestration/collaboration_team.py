@@ -4,10 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from hydramind.control.episode_contracts import (
-    ModelInvocationEvidence,
-    ToolCallEvidence,
-)
 from hydramind.control.interaction_state import (
     DurableInteraction,
     durable_interaction_id,
@@ -20,6 +16,7 @@ from hydramind.mas import (
     require_executed_team,
 )
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
+from hydramind.orchestration.agent_execution import AgentExecutionRuntime
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
     CollaborationInvocationResult,
@@ -36,11 +33,9 @@ from hydramind.orchestration.collaboration_interaction import (
 )
 from hydramind.orchestration.collaboration_logging import NativeTeamInteractionLogger
 from hydramind.orchestration.collaboration_member import NativeTeamMemberRunner
-from hydramind.orchestration.collaboration_member_strategy import MemberTurnStrategy
 from hydramind.orchestration.collaboration_runtime import (
     NativeTeamInteractionRuntime,
 )
-from hydramind.orchestration.subagent_spawn import SubagentSpawner
 
 
 class NativeTeamExecutor:
@@ -49,7 +44,7 @@ class NativeTeamExecutor:
     def __init__(
         self,
         *,
-        subagent_spawner: SubagentSpawner,
+        execution: AgentExecutionRuntime,
         model_hint: ModelHint,
         emit_trace: TraceEmitterFn,
         record_interaction_event: InteractionLogRecorderFn | None = None,
@@ -60,7 +55,7 @@ class NativeTeamExecutor:
             emit_trace=emit_trace,
         )
         self._member_runner = NativeTeamMemberRunner(
-            subagent_spawner=subagent_spawner,
+            execution=execution,
         )
         self._interaction_log = NativeTeamInteractionLogger(record_interaction_event)
         # Authoritative durable interaction state seam (S5a). Distinct from the
@@ -72,8 +67,6 @@ class NativeTeamExecutor:
     async def invoke(
         self,
         request: CollaborationExecutionRequest,
-        *,
-        member_strategy: MemberTurnStrategy,
     ) -> CollaborationInvocationResult:
         team = _team_spec_from_config(request.node_config)
         require_executed_team(team)
@@ -94,8 +87,6 @@ class NativeTeamExecutor:
         interaction_id = durable_interaction_id(request.session_id, request.node_key)
         resume_from = await self._resumable_interaction(request)
         results: list[dict[str, Any]] = []
-        model_invocations: list[ModelInvocationEvidence] = []
-        tool_evidence: list[ToolCallEvidence] = []
         if resume_from is not None:
             runtime = NativeTeamInteractionRuntime.seed_from_durable(
                 team=team,
@@ -113,26 +104,12 @@ class NativeTeamExecutor:
             interaction_id=runtime.interaction_id,
             workspace_id=runtime.workspace_id,
         )
-        if self._durable is not None:
-            # Idempotent: a replayed start returns the existing aggregate, so the
-            # resume case does not reset recorded turns. A fresh case creates it.
-            await self._durable.start_interaction(
+        if self._durable is not None and resume_from is not None:
+            await self._durable.mark_interaction_resumed(
                 request.session_id,
                 interaction_id=runtime.interaction_id,
-                node_key=request.node_key,
-                execution_id=request.execution_id,
-                team_id=team.id,
-                protocol_mode=team.protocol.mode.value,
-                topology=team.protocol.topology.value,
-                member_ids=tuple(member.id for member in team.members),
-                workspace_id=runtime.workspace_id,
+                recovered_from_turn_index=runtime.completed_turn_count,
             )
-            if resume_from is not None:
-                await self._durable.mark_interaction_resumed(
-                    request.session_id,
-                    interaction_id=runtime.interaction_id,
-                    recovered_from_turn_index=runtime.completed_turn_count,
-                )
         try:
             scheduled_turn = runtime.next_turn()
             while scheduled_turn is not None:
@@ -167,14 +144,13 @@ class NativeTeamExecutor:
                     member=member,
                     team=team,
                     request=request,
+                    interaction_id=runtime.interaction_id,
+                    turn_index=turn_index,
                     available_tools=request.tools,
                     seed_messages=scheduled_turn.seed_messages,
-                    member_strategy=member_strategy,
                 )
                 member_result = member_turn.payload
                 results.append(member_result)
-                model_invocations.extend(member_turn.model_invocations)
-                tool_evidence.extend(member_turn.tool_evidence)
                 member_content = team_member_content(member_result)
                 await self._events.turn_completed(
                     request=request,
@@ -208,24 +184,6 @@ class NativeTeamExecutor:
                     content=member_content,
                     detail=turn_detail,
                 )
-                if self._durable is not None:
-                    # Authoritative durable state (S5a): the completed turn and
-                    # the message with FULL content (not the bounded preview).
-                    # record_interaction_turn defaults to TurnStatus.COMPLETED;
-                    # the executor stays free of kernel scheduling status types.
-                    await self._durable.record_interaction_turn(
-                        request.session_id,
-                        interaction_id=runtime.interaction_id,
-                        turn_index=turn_index,
-                        agent_id=member.id,
-                    )
-                    await self._durable.record_interaction_message(
-                        request.session_id,
-                        interaction_id=runtime.interaction_id,
-                        turn_index=turn_index,
-                        sender=member.id,
-                        content=member_content,
-                    )
                 if team.protocol.mode is CollaborationMode.VOTE:
                     # First-class per-voter observability (ADR-0007): each member's turn
                     # in VOTE mode is a vote; the S99 AGENT_VOTE vocabulary is wired here.
@@ -255,22 +213,7 @@ class NativeTeamExecutor:
                 coordinator_role=request.agent_role,
                 results=results,
             )
-            if self._durable is not None:
-                # Authoritative typed protocol outcome (S5a), reusing the S3b
-                # VoteOutcome/CoordinatorOutcome builders.
-                outcome = team_typed_outcome(team, results)
-                if isinstance(outcome, VoteOutcome):
-                    await self._durable.record_interaction_outcome(
-                        request.session_id,
-                        interaction_id=runtime.interaction_id,
-                        vote=outcome,
-                    )
-                elif isinstance(outcome, CoordinatorOutcome):
-                    await self._durable.record_interaction_outcome(
-                        request.session_id,
-                        interaction_id=runtime.interaction_id,
-                        coordinator=outcome,
-                    )
+            protocol_outcome = team_typed_outcome(team, results)
         except Exception as exc:
             await self._interaction_log.interaction_failed(
                 request=request,
@@ -299,15 +242,25 @@ class NativeTeamExecutor:
             invocation=invocation,
         )
         if self._durable is not None:
-            # Defaults to InteractionStatus.COMPLETED (no kernel enum named here).
-            await self._durable.complete_interaction(
+            await self._durable.commit_interaction_result(
                 request.session_id,
                 interaction_id=runtime.interaction_id,
+                execution_id=request.execution_id,
+                vote=(
+                    protocol_outcome
+                    if isinstance(protocol_outcome, VoteOutcome)
+                    else None
+                ),
+                coordinator=(
+                    protocol_outcome
+                    if isinstance(protocol_outcome, CoordinatorOutcome)
+                    else None
+                ),
             )
         return CollaborationInvocationResult(
             invocation=invocation,
-            model_invocations=tuple(model_invocations),
-            tool_evidence=tuple(tool_evidence),
+            model_invocations=(),
+            tool_evidence=(),
         )
 
     async def _resumable_interaction(

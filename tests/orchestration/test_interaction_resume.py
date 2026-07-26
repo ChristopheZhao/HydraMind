@@ -12,37 +12,38 @@ is set.
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
     ControlPlane,
+    ExecutionLeaseMode,
     SessionService,
     WorkflowBlueprint,
     WorkflowNodeSpec,
     durable_interaction_id,
 )
 from hydramind.control.store import InMemorySessionStore
+from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
     Message,
     MessageRole,
     ModelHint,
     StopReason,
-    ToolResultBlock,
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
 from hydramind.kernel.contracts import InteractionStatus, TurnStatus
 from hydramind.mas import AgentSpec, TeamSpec
+from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
-from hydramind.orchestration.execution_harness import ProviderExecutionHarnessRuntime
-from hydramind.orchestration.subagent_spawn import SubagentSpawner
-from hydramind.tools import ToolContext
 
 NODE_KEY = "collaborate"
 
@@ -82,7 +83,11 @@ class _Harness(ModelProvider):
         del system, tools, model_hint, max_tokens
         # role == agent id here (members declare role == id below).
         agent_id = role or "unknown"
-        self._seen_seed_by_id[agent_id] = tuple(m.content for m in messages[:-1])
+        self._seen_seed_by_id[agent_id] = tuple(
+            message.content
+            for message in messages
+            if message.role is MessageRole.ASSISTANT
+        )
         if agent_id in self._crash_ids:
             raise _Crash("worker killed mid-turn")
         self._side_effects[agent_id] = self._side_effects.get(agent_id, 0) + 1
@@ -109,17 +114,23 @@ class _Harness(ModelProvider):
 def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="resume-wf",
-        nodes=(WorkflowNodeSpec(key=NODE_KEY, role="coordinator"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key=NODE_KEY,
+                role="coordinator",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
     )
 
 
-def _team() -> TeamSpec:
+def _team(*, m2_instructions: str = "") -> TeamSpec:
     # PIPELINE so member N reads members 1..N-1 (proves context reload on resume).
     return TeamSpec(
         id="pipeline-3",
         members=(
             AgentSpec(id="m1", role="m1"),
-            AgentSpec(id="m2", role="m2"),
+            AgentSpec(id="m2", role="m2", instructions=m2_instructions),
             AgentSpec(id="m3", role="m3"),
         ),
         protocol={"topology": "pipeline"},
@@ -132,43 +143,106 @@ async def _run(
     session_id: str,
     provider: ModelProvider,
     execution_id: str,
+    team: TeamSpec | None = None,
 ) -> InvocationResult:
-    async def emit_trace(*_: Any, **__: Any) -> None:
-        return None
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
+    agent = OrchestratorAgent(
+        provider=provider,
+        control=control,
+        workflow=_blueprint(),
+    )
+    trace_id = f"trace-{execution_id}"
+    execution = await control.open_node_execution(
+        session_id,
+        NODE_KEY,
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id=trace_id,
+    )
+    await control.grant_node_execution_lease(
+        session_id,
+        NODE_KEY,
+        execution.id,
+        owner=execution_id,
+        ttl_seconds=1,
+    )
     executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(provider)),
+        execution=agent._execution,
         model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(
-            node_key=node_key, role=role
-        ),
+        emit_trace=agent._execution.emit_trace,
         record_interaction_event=control.record_interaction_event,
-        durable_recorder=control,
     )
     request = CollaborationExecutionRequest(
         session_id=session_id,
         node_key=NODE_KEY,
-        execution_id=execution_id,
-        trace_id="trace",
+        execution_id=execution.id,
+        trace_id=trace_id,
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
         tools=None,
         agent_role="coordinator",
-        node_config={"mas_team": _team().model_dump(mode="json")},
+        node_config={
+            "execution_mode": "team",
+            "mas_team": (team or _team()).model_dump(mode="json"),
+        },
+        harness_id=agent._execution_harness.name,
+        child_harness=agent._execution_harness,
     )
     return await executor.invoke_team(request)
+
+
+async def _run_subagent(
+    *,
+    control: ControlPlane,
+    session_id: str,
+    provider: ModelProvider,
+    worker_id: str,
+) -> InvocationResult:
+    agent = OrchestratorAgent(
+        provider=provider,
+        control=control,
+        workflow=_blueprint(),
+    )
+    trace_id = f"trace-{worker_id}"
+    execution = await control.open_node_execution(
+        session_id,
+        NODE_KEY,
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id=trace_id,
+    )
+    await control.grant_node_execution_lease(
+        session_id,
+        NODE_KEY,
+        execution.id,
+        owner=worker_id,
+        ttl_seconds=1,
+    )
+    return await agent._execution.invoke_subagent(
+        session_id=session_id,
+        node_key=NODE_KEY,
+        execution_id=execution.id,
+        trace_id=trace_id,
+        messages=[Message(role=MessageRole.USER, content="work")],
+        system="system",
+        tools=None,
+        role="m1",
+        harness_id=agent._execution_harness.name,
+        node_config={"execution_mode": "subagent"},
+        child_harness=agent._execution_harness,
+    )
 
 
 @pytest.mark.asyncio
 async def test_team_resumes_from_durable_state_without_replaying_node() -> None:
     service = SessionService(InMemorySessionStore())
-    control = ControlPlane(service)
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
     session = await service.create_session(_blueprint())
     session_id = session.id
     interaction_id = durable_interaction_id(session_id, NODE_KEY)
@@ -197,12 +271,23 @@ async def test_team_resumes_from_durable_state_without_replaying_node() -> None:
     mid = await control.get_durable_interaction(session_id, interaction_id)
     assert mid is not None
     assert mid.status is InteractionStatus.RUNNING
-    assert [t.turn_index for t in mid.turns] == [0]
+    assert [t.turn_index for t in mid.turns] == [0, 1]
     assert mid.turns[0].agent_id == "m1"
     assert mid.turns[0].status is TurnStatus.COMPLETED
+    assert mid.turns[1].agent_id == "m2"
+    assert mid.turns[1].status is TurnStatus.PENDING
+    assert mid.turns[1].turn_lease_token is not None
     assert mid.messages[0].content == "m1-output"
 
     # --- Attempt 2 (fresh execution_id): RESUME ------------------------------
+    await service.recover_expired_turn_leases(
+        session_id,
+        as_of=datetime.now(UTC) + timedelta(seconds=180),
+    )
+    await service.recover_expired_node_executions(
+        session_id,
+        as_of=datetime.now(UTC) + timedelta(seconds=180),
+    )
     seen_seed.clear()
     resume_harness = _Harness(
         content_by_id={"m1": "m1-output", "m2": "m2-output", "m3": "m3-output"},
@@ -244,9 +329,73 @@ async def test_team_resumes_from_durable_state_without_replaying_node() -> None:
 
 
 @pytest.mark.asyncio
+async def test_recovered_turn_rejects_changed_child_request_without_side_effect() -> None:
+    service = SessionService(InMemorySessionStore())
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
+    session = await service.create_session(_blueprint())
+    session_id = session.id
+    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    side_effects: dict[str, int] = {}
+
+    with pytest.raises(_Crash):
+        await _run(
+            control=control,
+            session_id=session_id,
+            provider=_Harness(
+                content_by_id={"m1": "m1-output"},
+                side_effects=side_effects,
+                crash_ids={"m2"},
+                seen_seed_by_id={},
+            ),
+            execution_id="exec-1",
+        )
+
+    future = datetime.now(UTC) + timedelta(seconds=180)
+    await service.recover_expired_turn_leases(session_id, as_of=future)
+    await service.recover_expired_node_executions(session_id, as_of=future)
+    recovered = await control.get_durable_interaction(session_id, interaction_id)
+    assert recovered is not None
+    recovered_turn = recovered.turn_by_index(1)
+    assert recovered_turn is not None
+
+    with pytest.raises(RuntimeError, match="request_digest"):
+        await _run(
+            control=control,
+            session_id=session_id,
+            provider=_Harness(
+                content_by_id={},
+                side_effects=side_effects,
+                crash_ids=set(),
+                seen_seed_by_id={},
+            ),
+            execution_id="exec-2",
+            team=_team(m2_instructions="changed after recovery"),
+        )
+
+    assert side_effects == {"m1": 1}
+    rejected = await control.get_durable_interaction(session_id, interaction_id)
+    assert rejected is not None
+    assert rejected.turn_by_index(1) == recovered_turn
+
+
+@pytest.mark.asyncio
 async def test_no_resumable_interaction_starts_fresh() -> None:
     service = SessionService(InMemorySessionStore())
-    control = ControlPlane(service)
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
     session = await service.create_session(_blueprint())
     session_id = session.id
     interaction_id = durable_interaction_id(session_id, NODE_KEY)
@@ -270,3 +419,96 @@ async def test_no_resumable_interaction_starts_fresh() -> None:
     # Fresh start: no recovery marker, all members ran once.
     assert interaction.recovered_from_turn_index is None
     assert side_effects == {"m1": 1, "m2": 1, "m3": 1}
+
+
+@pytest.mark.asyncio
+async def test_fresh_parent_reuses_all_committed_children_after_outer_commit_crash() -> None:
+    service = SessionService(InMemorySessionStore())
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
+    session = await service.create_session(_blueprint())
+    side_effects: dict[str, int] = {}
+
+    await _run(
+        control=control,
+        session_id=session.id,
+        provider=_Harness(
+            content_by_id={"m1": "m1-output", "m2": "m2-output", "m3": "m3-output"},
+            side_effects=side_effects,
+            crash_ids=set(),
+            seen_seed_by_id={},
+        ),
+        execution_id="exec-before-outer-commit-crash",
+    )
+    assert side_effects == {"m1": 1, "m2": 1, "m3": 1}
+
+    await service.recover_expired_node_executions(
+        session.id,
+        as_of=datetime.now(UTC) + timedelta(seconds=180),
+    )
+    await _run(
+        control=control,
+        session_id=session.id,
+        provider=_Harness(
+            content_by_id={},
+            side_effects=side_effects,
+            crash_ids=set(),
+            seen_seed_by_id={},
+        ),
+        execution_id="exec-after-outer-commit-crash",
+    )
+
+    assert side_effects == {"m1": 1, "m2": 1, "m3": 1}
+
+
+@pytest.mark.asyncio
+async def test_fresh_parent_reuses_committed_subagent_after_outer_commit_crash() -> None:
+    service = SessionService(InMemorySessionStore())
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
+    session = await service.create_session(_blueprint())
+    side_effects: dict[str, int] = {}
+
+    await _run_subagent(
+        control=control,
+        session_id=session.id,
+        provider=_Harness(
+            content_by_id={"m1": "subagent-output"},
+            side_effects=side_effects,
+            crash_ids=set(),
+            seen_seed_by_id={},
+        ),
+        worker_id="subagent-before-outer-commit-crash",
+    )
+    assert side_effects == {"m1": 1}
+
+    await service.recover_expired_node_executions(
+        session.id,
+        as_of=datetime.now(UTC) + timedelta(seconds=180),
+    )
+    result = await _run_subagent(
+        control=control,
+        session_id=session.id,
+        provider=_Harness(
+            content_by_id={},
+            side_effects=side_effects,
+            crash_ids=set(),
+            seen_seed_by_id={},
+        ),
+        worker_id="subagent-after-outer-commit-crash",
+    )
+
+    assert result.content == "subagent-output"
+    assert side_effects == {"m1": 1}

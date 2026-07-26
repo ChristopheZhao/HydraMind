@@ -231,7 +231,7 @@ def mark_dispatched_requests_unknown(
         request.status = EffectRequestStatus.UNKNOWN
         request.error = "effect outcome unknown after execution lease expired"
         request.finished_at = now
-        attempt, _ = execution_bookkeeping.find_attempt_by_id(
+        attempt, _ = execution_bookkeeping.find_effect_execution_owner(
             session,
             request.execution_id,
         )
@@ -259,7 +259,10 @@ def _find_request(session: RuntimeSession, request_id: str) -> EffectRequest:
 
 def _require_execution(session: RuntimeSession, execution_id: str) -> NodeAttempt:
     try:
-        attempt, _ = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        attempt, _ = execution_bookkeeping.find_effect_execution_owner(
+            session,
+            execution_id,
+        )
     except execution_bookkeeping.ExecutionLeaseError as exc:
         raise EffectRequestError(str(exc)) from exc
     return attempt

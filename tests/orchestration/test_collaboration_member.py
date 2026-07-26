@@ -73,6 +73,8 @@ def test_member_parent_metadata_preserves_team_context_shape() -> None:
         tools=None,
         agent_role="coordinator",
         node_config={"mas_team": team.model_dump(mode="json")},
+        harness_id="HydraMindExecutionHarness",
+        child_harness=None,
     )
 
     assert member_parent_metadata(

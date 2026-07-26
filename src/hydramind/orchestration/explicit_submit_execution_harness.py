@@ -90,6 +90,11 @@ class ExplicitSubmitExecutionHarness:
     async def run_episode(
         self, request: ExecutionEpisodeRequest
     ) -> ExecutionEpisodeOutcome:
+        if request.delegation is not None:
+            return await self._run_submit_loop(
+                request,
+                mode=NodeExecutionMode.DIRECT,
+            )
         mode = resolve_node_execution_mode(request.node_config)
         if mode is NodeExecutionMode.TEAM:
             return await self._run_team(request)
@@ -115,10 +120,9 @@ class ExplicitSubmitExecutionHarness:
                 tools=tools or None,
                 agent_role=request.agent_role,
                 node_config=request.node_config,
+                harness_id=self.name,
+                child_harness=self,
             ),
-            # Swap reaches each MAS member: this harness drives every member turn
-            # through the explicit-submit strategy, not the default batch drain (M1).
-            member_strategy=self._collaboration.explicit_submit_member_strategy,
         )
         invocation = collaboration_result.invocation
         report = await self._build_report(
@@ -150,13 +154,22 @@ class ExplicitSubmitExecutionHarness:
         *,
         mode: NodeExecutionMode,
     ) -> ExecutionEpisodeOutcome:
-        system, user = await self._context_builder.compose_messages(
-            request.session,
-            request.node_key,
-            request.agent_role,
-        )
-        tools = self._tools.tools_for(request.node_key) if self._tools else []
-        messages = [Message(role=MessageRole.USER, content=user)]
+        if request.delegation is not None:
+            system = request.delegation.instructions
+            tools = list(request.delegation.tools)
+            messages = list(
+                request.delegation.parent_context.seed_messages
+                if request.delegation.parent_context is not None
+                else ()
+            )
+        else:
+            system, user = await self._context_builder.compose_messages(
+                request.session,
+                request.node_key,
+                request.agent_role,
+            )
+            tools = self._tools.tools_for(request.node_key) if self._tools else []
+            messages = [Message(role=MessageRole.USER, content=user)]
         max_turns = request.policy.constraints.max_turns or self._max_tool_rounds
         current = await self._invoke_first(
             request=request,
@@ -309,6 +322,9 @@ class ExplicitSubmitExecutionHarness:
                 system=system,
                 tools=tools,
                 role=request.agent_role,
+                harness_id=self.name,
+                node_config=request.node_config,
+                child_harness=self,
             )
         return await self._execution.invoke_model(
             session_id=request.session.id,
@@ -330,7 +346,11 @@ class ExplicitSubmitExecutionHarness:
         model_invocations: tuple[ModelInvocationEvidence, ...],
         tool_evidence: tuple[ToolCallEvidence, ...],
     ) -> ExecutionEpisodeOutcome | None:
-        final_content = _explicit_submit(current.content)
+        final_content = (
+            current.content
+            if current.subagent_id is not None
+            else _explicit_submit(current.content)
+        )
         if final_content is None:
             return None
         final = current.model_copy(update={"content": final_content, "tool_calls": ()})
@@ -375,7 +395,7 @@ class ExplicitSubmitExecutionHarness:
                 "harness_id": self.name,
             }
         )
-        if self._verifier_runner is not None:
+        if self._verifier_runner is not None and request.delegation is None:
             report = await self._verifier_runner.verify(
                 session=request.session,
                 node_config=request.node_config,

@@ -32,6 +32,8 @@ def team_request() -> CollaborationExecutionRequest:
         tools=[ToolSpec(name="search.web", description="search")],
         agent_role="coordinator",
         node_config={},
+        harness_id="HydraMindExecutionHarness",
+        child_harness=None,
     )
 
 

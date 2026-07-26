@@ -1,4 +1,4 @@
-"""Durable, control-owned native MAS interaction state (S5a).
+"""Durable, control-owned native MAS interaction state.
 
 This module introduces the AUTHORITATIVE durable form of native MAS interaction
 state, distinct from the :class:`InteractionLogRecord` projection in
@@ -14,10 +14,9 @@ state, distinct from the :class:`InteractionLogRecord` projection in
   recovery marker. They are persisted on ``RuntimeSession`` and mutated ONLY by
   ``SessionService`` (single-writer rule, AGENTS.md §3).
 
-S5a is RECORD-ONLY: these records are written through the control boundary as a
-team runs, but they do not yet change scheduling, turn selection, or recovery.
-The ``DurableTurn`` lease fields are present (so S5b can populate them without a
-schema migration) but UNUSED in S5a.
+Child execution claims, outcome evidence, GateResult, and authoritative
+messages are stored on these aggregates. Scheduling and actor selection remain
+outside Control.
 
 Protocol outcomes reuse the S3b typed contracts
 (``hydramind.mas.protocol_outcomes``) as the payload — the canonicalization /
@@ -26,11 +25,19 @@ tally logic is not duplicated here.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
+from hydramind.control.gate_contracts import (
+    BUILTIN_NO_GATE_POLICY,
+    GateResult,
+    NodeGatePolicy,
+)
 from hydramind.kernel.contracts import (
     InteractionStatus,
     MessageRole,
@@ -41,6 +48,9 @@ from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+DurableInteractionKind = Literal["subagent", "team"]
 
 
 class DurableMessage(BaseModel):
@@ -64,13 +74,7 @@ class DurableMessage(BaseModel):
 
 
 class DurableTurn(BaseModel):
-    """Authoritative durable record for one scheduled interaction turn.
-
-    The lease fields (``turn_lease_token``/``turn_lease_owner``/
-    ``turn_lease_expires_at``/``last_heartbeat_at``) are present so S5b can add
-    turn-level lease + resumability without a schema change. They are ALWAYS
-    ``None`` in S5a (record-only; no lease logic here).
-    """
+    """Authoritative durable record for one child-episode occurrence."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -78,10 +82,18 @@ class DurableTurn(BaseModel):
     interaction_id: str
     turn_index: int = Field(ge=0)
     agent_id: str
+    attempt_id: str | None = None
+    parent_execution_id: str | None = None
+    harness_id: str | None = None
+    trace_id: str | None = None
+    request_digest: str | None = None
+    gate_policy: NodeGatePolicy = BUILTIN_NO_GATE_POLICY
+    admitted_outcome_digest: str | None = None
+    admitted_outcome: ExecutionEpisodeOutcome | None = None
+    committed_gate_result: GateResult | None = None
     status: TurnStatus = TurnStatus.PENDING
     created_at: datetime = Field(default_factory=_utc_now)
     completed_at: datetime | None = None
-    # --- S5b lease fields (declared now, unused in S5a) -------------------
     turn_lease_token: str | None = None
     turn_lease_owner: str | None = None
     turn_lease_expires_at: datetime | None = None
@@ -108,8 +120,7 @@ class DurableInteraction(BaseModel):
     Mutated only by ``SessionService``. ``version`` is a monotonic append/
     sequence counter bumped on every durable write (start/turn/message/outcome/
     completion), so a reader can detect how many authoritative appends have
-    occurred. ``recovered_from_turn_index`` is a recovery marker reserved for
-    S5b (always ``None`` in S5a record-only mode).
+    occurred. ``recovered_from_turn_index`` records bounded turn-lease recovery.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -118,9 +129,10 @@ class DurableInteraction(BaseModel):
     session_id: str
     node_key: str
     execution_id: str
-    team_id: str
-    protocol_mode: str
-    topology: str
+    interaction_kind: DurableInteractionKind = "team"
+    team_id: str | None = None
+    protocol_mode: str | None = None
+    topology: str | None = None
     member_ids: tuple[str, ...] = ()
     workspace_id: str | None = None
     status: InteractionStatus = InteractionStatus.PENDING
@@ -152,8 +164,20 @@ def durable_interaction_payload(interaction: DurableInteraction) -> dict[str, An
     return interaction.model_dump(mode="json")
 
 
+def canonical_child_request_digest(request_payload: dict[str, Any]) -> str:
+    """Return the stable identity digest for one typed child delegation request."""
+
+    canonical = json.dumps(
+        request_payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def durable_interaction_id(session_id: str, node_key: str) -> str:
-    """Stable durable-interaction id keyed by ``(session_id, node_key)`` (S5b).
+    """Stable durable-interaction id keyed by ``(session_id, node_key)``.
 
     The durable interaction belongs to the NODE, not to a single node attempt.
     Attempts of the same node (each with its own ``execution_id``) share/continue
@@ -166,9 +190,11 @@ def durable_interaction_id(session_id: str, node_key: str) -> str:
 
 __all__ = [
     "DurableInteraction",
+    "DurableInteractionKind",
     "DurableMessage",
     "DurableProtocolOutcome",
     "DurableTurn",
+    "canonical_child_request_digest",
     "durable_interaction_id",
     "durable_interaction_payload",
 ]

@@ -148,6 +148,8 @@ async def test_emitted_agent_turn_events_carry_schema_version() -> None:
         tools=None,
         agent_role="writer",
         node_config={},
+        harness_id="HydraMindExecutionHarness",
+        child_harness=None,
     )
     turn_detail = _turn_detail()
 

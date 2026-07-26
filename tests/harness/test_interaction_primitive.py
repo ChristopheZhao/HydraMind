@@ -51,18 +51,21 @@ def _env() -> dict[str, str]:
 async def test_mock_subagent_threads_seed_messages() -> None:
     provider = MockProvider()
     spawner = SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(provider))
-    sub = await spawner.spawn(
-        SubagentSpawnRequest(
-            role="executor",
-            instructions="do work",
-            parent_context=SubagentContext(seed_messages=SEED),
-        )
+    request = SubagentSpawnRequest(
+        role="executor",
+        instructions="do work",
+        parent_context=SubagentContext(seed_messages=SEED),
     )
-    # honesty regression guard: the handle must expose the threaded seed messages.
-    assert sub.messages == list(SEED)  # type: ignore[attr-defined]
-    await sub.send(Message(role=MessageRole.USER, content="go"))
-    assert sub.messages[-2].content == "go"  # type: ignore[attr-defined]
-    assert sub.messages[-1].content == "mock-echo: go"  # type: ignore[attr-defined]
+    spawned = await spawner.spawn(
+        request,
+        child_id="child-mock",
+        harness_name="HydraMindExecutionHarness",
+    )
+
+    assert spawned.id == "child-mock"
+    assert spawned.request is request
+    assert spawned.request.parent_context is not None
+    assert spawned.request.parent_context.seed_messages == SEED
 
 
 @pytest.mark.asyncio
@@ -87,23 +90,19 @@ async def test_openai_compatible_subagent_threads_seed_messages() -> None:
         transport=fake_transport,
     )
     spawner = SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(provider))
-    sub = await spawner.spawn(
-        SubagentSpawnRequest(
-            role="executor",
-            instructions="do work",
-            parent_context=SubagentContext(seed_messages=SEED),
-        )
+    request = SubagentSpawnRequest(
+        role="executor",
+        instructions="do work",
+        parent_context=SubagentContext(seed_messages=SEED),
     )
-    await sub.send(Message(role=MessageRole.USER, content="go"))
-    # The seeded peer messages must be on the wire, in order, before the send.
-    wire = calls[0]["messages"]
-    contents = [m.get("content") for m in wire]
-    assert "prior peer message" in contents
-    assert "peer reply" in contents
-    # Message.name carried end-to-end through the seam.
-    by_content = {m.get("content"): m for m in wire}
-    assert by_content["prior peer message"]["name"] == "planner"
-    assert by_content["peer reply"]["name"] == "researcher"
+    spawned = await spawner.spawn(
+        request,
+        child_id="child-openai",
+        harness_name="HydraMindExecutionHarness",
+    )
+
+    assert spawned.request is request
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -118,20 +117,19 @@ async def test_claude_subagent_threads_seed_messages() -> None:
     fake = _FakeSdk()
     provider._sdk = fake  # inject stub, no real SDK
     spawner = SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(provider))
-    sub = await spawner.spawn(
-        SubagentSpawnRequest(
-            role="executor",
-            instructions="do work",
-            parent_context=SubagentContext(seed_messages=SEED),
-        )
+    request = SubagentSpawnRequest(
+        role="executor",
+        instructions="do work",
+        parent_context=SubagentContext(seed_messages=SEED),
     )
-    assert sub.messages == list(SEED)  # type: ignore[attr-defined]
-    await sub.send(Message(role=MessageRole.USER, content="go"))
-    # full transcript composed into the prompt, with speaker names + system.
-    assert "[system] do work" in fake.last_prompt
-    assert "[planner] prior peer message" in fake.last_prompt
-    assert "[researcher] peer reply" in fake.last_prompt
-    assert "go" in fake.last_prompt
+    spawned = await spawner.spawn(
+        request,
+        child_id="child-claude",
+        harness_name="HydraMindExecutionHarness",
+    )
+
+    assert spawned.request is request
+    assert not hasattr(fake, "last_prompt")
 
 
 # --- provider purity + runtime capability honesty ---------------------------

@@ -16,8 +16,11 @@ from typing import Any
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
     ControlPlane,
     DurableInteraction,
+    ExecutionLeaseMode,
     InteractionLogRecord,
     SessionService,
     SqliteSessionStore,
@@ -26,25 +29,23 @@ from hydramind.control import (
 )
 from hydramind.control.interaction_state import durable_interaction_id
 from hydramind.control.store import InMemorySessionStore
+from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
     Message,
     MessageRole,
     ModelHint,
     StopReason,
-    ToolResultBlock,
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
 from hydramind.kernel.contracts import InteractionStatus, TurnStatus
 from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec
+from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
-from hydramind.orchestration.execution_harness import ProviderExecutionHarnessRuntime
-from hydramind.orchestration.subagent_spawn import SubagentSpawner
-from hydramind.tools import ToolContext
 
 NODE_KEY = "collaborate"
 EXECUTION_ID = "exec"
@@ -97,7 +98,13 @@ class _ContentHarness(ModelProvider):
 def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="durable-interaction-wf",
-        nodes=(WorkflowNodeSpec(key=NODE_KEY, role="coordinator"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key=NODE_KEY,
+                role="coordinator",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
+        ),
     )
 
 
@@ -108,14 +115,7 @@ async def _run_team(
     team: TeamSpec,
     provider: ModelProvider,
     records: list[InteractionLogRecord] | None = None,
-    execution_id: str = EXECUTION_ID,
 ) -> InvocationResult:
-    async def emit_trace(*_: Any, **__: Any) -> None:
-        return None
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
     async def record_interaction_event(
         record: InteractionLogRecord,
     ) -> InteractionLogRecord:
@@ -126,35 +126,50 @@ async def _run_team(
             records.append(recorded)
         return recorded
 
+    agent = OrchestratorAgent(
+        provider=provider,
+        control=control,
+        workflow=_blueprint(),
+    )
+    execution = await control.open_node_execution(
+        session_id,
+        NODE_KEY,
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace",
+    )
     executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(provider)),
+        execution=agent._execution,
         model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(
-            node_key=node_key, role=role
-        ),
+        emit_trace=agent._execution.emit_trace,
         record_interaction_event=record_interaction_event,
-        durable_recorder=control,
     )
     request = CollaborationExecutionRequest(
         session_id=session_id,
         node_key=NODE_KEY,
-        execution_id=execution_id,
+        execution_id=execution.id,
         trace_id="trace",
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
         tools=None,
         agent_role="coordinator",
         node_config={"mas_team": team.model_dump(mode="json")},
+        harness_id=agent._execution_harness.name,
+        child_harness=agent._execution_harness,
     )
     return await executor.invoke_team(request)
 
 
 async def _make_control(store: Any) -> tuple[ControlPlane, SessionService, str]:
     service = SessionService(store)
-    control = ControlPlane(service)
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
     session = await service.create_session(_blueprint())
     return control, service, session.id
 
@@ -185,7 +200,7 @@ async def test_durable_authoritative_state_recorded_with_full_content() -> None:
     assert interaction.status is InteractionStatus.COMPLETED
     assert interaction.team_id == "pipeline-team"
     assert interaction.node_key == NODE_KEY
-    assert interaction.execution_id == EXECUTION_ID
+    assert interaction.execution_id == interaction.turns[0].parent_execution_id
     assert interaction.workspace_id == "draft-room"
     assert interaction.member_ids == ("writer", "reviewer")
     assert interaction.recovered_from_turn_index is None  # S5a is not recovery
@@ -242,9 +257,10 @@ async def test_version_increments_per_durable_append() -> None:
 
     interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
     assert interaction is not None
-    # version 1 = start; +1 per turn (2) + per message (2) + complete (1) = 6.
-    # COLLECT aggregation records no outcome, so no extra bump there.
-    assert interaction.version == 6
+    # version 1 = interaction start; +2 per pre-effect child admission (turn +
+    # lease); +1 per atomic outcome/GateResult/message commit; +1 complete.
+    # COLLECT aggregation records no protocol outcome, so the final version is 8.
+    assert interaction.version == 8
 
 
 @pytest.mark.asyncio
@@ -373,63 +389,67 @@ async def test_durable_state_survives_fresh_session_service(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_duplicate_delivery_does_not_double_durable_state() -> None:
-    """S4c idempotency composes with S5a: a replayed turn/message is not doubled."""
+async def test_duplicate_team_result_commit_is_idempotent() -> None:
+    control, _service, session_id = await _make_control(InMemorySessionStore())
+    team = TeamSpec(
+        id="dup-team",
+        members=(AgentSpec(id="writer", role="writer"),),
+        protocol={"topology": "pipeline"},
+    )
+    await _run_team(
+        control=control,
+        session_id=session_id,
+        team=team,
+        provider=_ContentHarness({"writer": LONG_BODY}),
+    )
+    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    before = await control.get_durable_interaction(session_id, interaction_id)
+    assert before is not None
 
+    again = await control.commit_interaction_result(
+        session_id,
+        interaction_id=interaction_id,
+        execution_id=before.execution_id,
+    )
+
+    assert again == before
+    assert len(again.turns) == 1
+    assert len(again.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_team_result_cannot_complete_without_gated_child_facts() -> None:
     service = SessionService(InMemorySessionStore())
     control = ControlPlane(service)
     session = await service.create_session(_blueprint())
-    session_id = session.id
-
+    interaction_id = durable_interaction_id(session.id, NODE_KEY)
+    parent = await control.open_node_execution(
+        session.id,
+        NODE_KEY,
+        harness_id="HydraMindExecutionHarness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-raw-complete-blocked",
+    )
     await control.start_interaction(
-        session_id,
-        interaction_id=durable_interaction_id(session_id, NODE_KEY),
+        session.id,
+        interaction_id=interaction_id,
         node_key=NODE_KEY,
-        execution_id=EXECUTION_ID,
-        team_id="dup-team",
+        execution_id=parent.id,
+        team_id="raw-complete-blocked",
         protocol_mode="team",
         topology="pipeline",
         member_ids=("writer",),
     )
-    first = await control.record_interaction_turn(
-        session_id,
-        interaction_id=durable_interaction_id(session_id, NODE_KEY),
-        turn_index=0,
-        agent_id="writer",
-        status=TurnStatus.COMPLETED,
-    )
-    await control.record_interaction_message(
-        session_id,
-        interaction_id=durable_interaction_id(session_id, NODE_KEY),
-        turn_index=0,
-        sender="writer",
-        content=LONG_BODY,
-    )
-    version_after_first_round = (
-        await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
-    ).version
+    before = (await service.get_session(session.id)).model_dump(mode="json")
 
-    # Duplicate delivery of the SAME logical turn + message.
-    again_turn = await control.record_interaction_turn(
-        session_id,
-        interaction_id=durable_interaction_id(session_id, NODE_KEY),
-        turn_index=0,
-        agent_id="writer",
-        status=TurnStatus.COMPLETED,
-    )
-    again_msg = await control.record_interaction_message(
-        session_id,
-        interaction_id=durable_interaction_id(session_id, NODE_KEY),
-        turn_index=0,
-        sender="writer",
-        content=LONG_BODY,
-    )
+    with pytest.raises(RuntimeError, match="every declared member turn"):
+        await control.commit_interaction_result(
+            session.id,
+            interaction_id=interaction_id,
+            execution_id=parent.id,
+        )
 
-    assert first.turns[0].turn_index == 0
-    # No double-append: still exactly one turn + one message, version unchanged.
-    assert len(again_turn.turns) == 1
-    assert len(again_msg.messages) == 1
-    assert again_msg.version == version_after_first_round
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
 
 
 @pytest.mark.asyncio

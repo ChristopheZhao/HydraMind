@@ -160,14 +160,10 @@ class OrchestratorAgent:
             max_tool_rounds=self._max_tool_rounds,
         )
         self._collaboration = CollaborationExecutor(
-            subagent_spawner=self._subagent_spawner,
+            execution=self._execution,
             model_hint=self._model_hint,
-            max_tool_rounds=self._max_tool_rounds,
             emit_trace=self._execution.emit_trace,
-            execute_tool_round=self._tool_loop.execute_tool_round,
-            tool_context_for=self._tool_loop.tool_context_for,
             record_interaction_event=self._control.record_interaction_event,
-            durable_recorder=self._control,
         )
         self._node_invoker = AgentNodeInvoker(
             execution=self._execution,

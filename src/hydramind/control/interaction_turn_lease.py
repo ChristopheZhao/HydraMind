@@ -7,7 +7,6 @@ This mirrors the node-execution lease pattern in ``session_execution.py`` /
 - ``grant_durable_turn_lease`` hands a not-yet-completed turn to a worker
   (token/owner/expiry/last_heartbeat_at).
 - ``heartbeat_durable_turn_lease`` extends the lease while the worker runs.
-- ``release_durable_turn_lease`` clears the lease on success / handoff.
 - ``recover_expired_durable_turn_leases`` finds turns whose lease has expired
   (a crashed worker) and marks the owning interaction RESUMABLE by setting
   ``recovered_from_turn_index`` to the lowest not-yet-completed turn index.
@@ -89,6 +88,11 @@ def _ensure_turn(
     *,
     turn_index: int,
     agent_id: str,
+    attempt_id: str | None,
+    parent_execution_id: str | None,
+    harness_id: str | None,
+    trace_id: str | None,
+    request_digest: str | None,
     now: datetime,
 ) -> tuple[DurableInteraction, DurableTurn]:
     """Return (interaction, turn) for ``turn_index``, creating a PENDING turn.
@@ -106,6 +110,11 @@ def _ensure_turn(
         interaction_id=interaction.id,
         turn_index=turn_index,
         agent_id=agent_id,
+        attempt_id=attempt_id,
+        parent_execution_id=parent_execution_id,
+        harness_id=harness_id,
+        trace_id=trace_id,
+        request_digest=request_digest,
         status=TurnStatus.PENDING,
         created_at=now,
     )
@@ -128,11 +137,24 @@ def grant_durable_turn_lease(
     owner: str,
     ttl_seconds: int,
     lease_token: str | None,
+    attempt_id: str | None = None,
+    parent_execution_id: str | None = None,
+    harness_id: str | None = None,
+    trace_id: str | None = None,
+    request_digest: str | None = None,
     now: datetime,
 ) -> DurableInteraction:
     interaction = _require(session, interaction_id)
     interaction, turn = _ensure_turn(
-        interaction, turn_index=turn_index, agent_id=agent_id, now=now
+        interaction,
+        turn_index=turn_index,
+        agent_id=agent_id,
+        attempt_id=attempt_id,
+        parent_execution_id=parent_execution_id,
+        harness_id=harness_id,
+        trace_id=trace_id,
+        request_digest=request_digest,
+        now=now,
     )
     if turn.status is TurnStatus.COMPLETED:
         raise TurnLeaseError(
@@ -224,31 +246,32 @@ def clear_turn_lease(turn: DurableTurn) -> DurableTurn:
     )
 
 
-def release_durable_turn_lease(
+def clear_session_turn_leases(
     session: RuntimeSession,
     *,
-    interaction_id: str,
-    turn_index: int,
-    lease_token: str,
-    completed: bool,
     now: datetime,
-) -> DurableInteraction:
-    interaction = _require(session, interaction_id)
-    turn = interaction.turn_by_index(turn_index)
-    if turn is None:
-        raise TurnLeaseError(
-            f"turn {turn_index} not found in interaction {interaction_id!r}"
+) -> None:
+    """Revoke every outstanding child-turn claim in one session mutation."""
+
+    for interaction_id, interaction in list(session.durable_interactions.items()):
+        changed = False
+        turns: list[DurableTurn] = []
+        for turn in interaction.turns:
+            if has_turn_lease_metadata(turn):
+                turns.append(clear_turn_lease(turn))
+                changed = True
+            else:
+                turns.append(turn)
+        if not changed:
+            continue
+        session.durable_interactions[interaction_id] = interaction.model_copy(
+            update={
+                "turns": tuple(turns),
+                "version": interaction.version + 1,
+                "updated_at": now,
+            }
         )
-    assert_durable_turn_lease(turn, lease_token, as_of=now, allow_expired=True)
-    cleared = clear_turn_lease(turn)
-    if completed:
-        cleared = cleared.model_copy(
-            update={"status": TurnStatus.COMPLETED, "completed_at": now}
-        )
-    updated = _replace_turn(interaction, cleared, now=now)
-    session.durable_interactions[interaction_id] = updated
-    session.updated_at = now
-    return updated
+        session.updated_at = now
 
 
 @dataclass(frozen=True)
@@ -333,12 +356,12 @@ __all__ = [
     "RecoveredDurableTurn",
     "TurnLeaseError",
     "assert_durable_turn_lease",
+    "clear_session_turn_leases",
     "clear_turn_lease",
     "grant_durable_turn_lease",
     "has_turn_lease_metadata",
     "heartbeat_durable_turn_lease",
     "is_turn_lease_live",
     "recover_expired_durable_turn_leases",
-    "release_durable_turn_lease",
     "turn_lease_ttl",
 ]

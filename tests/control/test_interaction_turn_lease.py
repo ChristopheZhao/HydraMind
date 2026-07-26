@@ -53,7 +53,7 @@ async def _control() -> tuple[ControlPlane, SessionService, str, str]:
 
 
 @pytest.mark.asyncio
-async def test_grant_heartbeat_release_turn_lease() -> None:
+async def test_grant_and_heartbeat_turn_lease() -> None:
     control, _service, session_id, interaction_id = await _control()
 
     granted = await control.grant_turn_lease(
@@ -102,55 +102,20 @@ async def test_grant_heartbeat_release_turn_lease() -> None:
             ttl_seconds=120,
         )
 
-    # Release on success clears the lease and marks the turn COMPLETED.
-    released = await control.release_turn_lease(
-        session_id,
-        interaction_id=interaction_id,
-        turn_index=0,
-        lease_token=token,
-        completed=True,
-    )
-    done = released.turn_by_index(0)
-    assert done is not None
-    assert done.status is TurnStatus.COMPLETED
-    assert done.turn_lease_token is None
-    assert done.turn_lease_owner is None
-    assert done.turn_lease_expires_at is None
-    assert done.completed_at is not None
-
-
 @pytest.mark.asyncio
 async def test_expired_turn_lease_is_recovered_and_marks_resumable() -> None:
     control, service, session_id, interaction_id = await _control()
 
-    # Turn 0 already completed in a prior attempt.
-    await control.release_turn_lease(
-        session_id,
-        interaction_id=interaction_id,
-        turn_index=0,
-        lease_token=(
-            await control.grant_turn_lease(
-                session_id,
-                interaction_id=interaction_id,
-                turn_index=0,
-                agent_id="writer",
-                owner="worker-a",
-                ttl_seconds=120,
-            )
-        ).turn_by_index(0).turn_lease_token,
-        completed=True,
-    )
-
-    # Turn 1 leased with a SHORT ttl, then time advances past expiry (crash).
+    # Turn 0 leased with a SHORT ttl, then time advances past expiry (crash).
     granted = await control.grant_turn_lease(
         session_id,
         interaction_id=interaction_id,
-        turn_index=1,
-        agent_id="reviewer",
+        turn_index=0,
+        agent_id="writer",
         owner="worker-b",
         ttl_seconds=1,
     )
-    leased_turn = granted.turn_by_index(1)
+    leased_turn = granted.turn_by_index(0)
     assert leased_turn is not None
     # Force expiry by rewinding the lease expiry into the past via the service
     # helper (use as_of in the future for recovery instead — see below).
@@ -167,51 +132,17 @@ async def test_expired_turn_lease_is_recovered_and_marks_resumable() -> None:
     assert len(recovered) == 1
     rec = recovered[0]
     assert rec.interaction_id == interaction_id
-    assert rec.turn_index == 1
+    assert rec.turn_index == 0
     assert rec.lease_owner == "worker-b"
-    # The lowest not-yet-completed turn index is 1 (turn 0 is completed).
-    assert rec.recovered_from_turn_index == 1
+    assert rec.recovered_from_turn_index == 0
 
     interaction = await control.get_durable_interaction(session_id, interaction_id)
     assert interaction is not None
     # The expired turn is reverted to PENDING with its lease cleared.
-    reverted = interaction.turn_by_index(1)
+    reverted = interaction.turn_by_index(0)
     assert reverted is not None
     assert reverted.status is TurnStatus.PENDING
     assert reverted.turn_lease_token is None
     assert reverted.turn_lease_owner is None
     # The interaction is now marked resumable.
-    assert interaction.recovered_from_turn_index == 1
-    # Turn 0 remains COMPLETED (not reverted).
-    assert interaction.turn_by_index(0).status is TurnStatus.COMPLETED
-
-
-@pytest.mark.asyncio
-async def test_cannot_lease_completed_turn() -> None:
-    control, _service, session_id, interaction_id = await _control()
-    token = (
-        await control.grant_turn_lease(
-            session_id,
-            interaction_id=interaction_id,
-            turn_index=0,
-            agent_id="writer",
-            owner="worker-a",
-            ttl_seconds=120,
-        )
-    ).turn_by_index(0).turn_lease_token
-    await control.release_turn_lease(
-        session_id,
-        interaction_id=interaction_id,
-        turn_index=0,
-        lease_token=token,
-        completed=True,
-    )
-    with pytest.raises(TurnLeaseError, match="completed"):
-        await control.grant_turn_lease(
-            session_id,
-            interaction_id=interaction_id,
-            turn_index=0,
-            agent_id="writer",
-            owner="worker-c",
-            ttl_seconds=120,
-        )
+    assert interaction.recovered_from_turn_index == 0

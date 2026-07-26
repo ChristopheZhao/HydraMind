@@ -34,7 +34,6 @@ from hydramind.control import (
 )
 from hydramind.control.models import VerifierResult
 from hydramind.gating import GateRegistry
-from hydramind.harness import Message, MessageRole
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration import OrchestratorAgent
@@ -330,16 +329,18 @@ async def test_orchestration_spawner_instantiates_subagent_from_harness_capabili
     # instantiates the sub-agent; the harness surface no longer spawns.
     runtime = ProviderExecutionHarnessRuntime(MockProvider())
     spawner = SubagentSpawner.from_runtime(runtime)
+    request = SubagentSpawnRequest(
+        role="researcher",
+        instructions="Find references.",
+    )
     subagent = await spawner.spawn(
-        SubagentSpawnRequest(role="researcher", instructions="Find references.")
+        request,
+        child_id="child-1",
+        harness_name=HydraMindExecutionHarness.name,
     )
 
-    result = await subagent.send(Message(role=MessageRole.USER, content="go"))
-    summary = await subagent.close()
-
-    assert subagent.role == "researcher"
-    assert result.content == "mock-echo: go"
-    assert summary == "mock-echo: go"
+    assert subagent.id == "child-1"
+    assert subagent.request == request
 
 
 @pytest.mark.asyncio
@@ -748,12 +749,16 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
     }
     provider = MockProvider(
         scripted=[
-            ScriptedTurn(content="research done"),
-            ScriptedTurn(content="writer done"),
+            ScriptedTurn(
+                content='{"done": true, "submit": "research done"}'
+            ),
+            ScriptedTurn(
+                content='{"done": true, "submit": "writer done"}'
+            ),
         ]
     )
     service = SessionService(InMemorySessionStore())
-    control = ControlPlane(service)
+    control = _no_gate_control(service)
     agent = OrchestratorAgent(
         provider=provider,
         control=control,
@@ -763,6 +768,7 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
                 WorkflowNodeSpec(
                     key="collaborate",
                     role="coordinator",
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
                     config=node_config,
                 ),
             ),
@@ -915,6 +921,17 @@ async def test_both_harnesses_admit_all_team_member_tool_evidence(
         "execution_mode": "team",
         "mas_team": team.model_dump(mode="json"),
     }
+    submitted = harness_factory is not None
+    research_final = (
+        '{"done": true, "submit": "research done"}'
+        if submitted
+        else "research done"
+    )
+    writer_final = (
+        '{"done": true, "submit": "writer done"}'
+        if submitted
+        else "writer done"
+    )
     provider = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -928,7 +945,7 @@ async def test_both_harnesses_admit_all_team_member_tool_evidence(
                 ),
                 stop_reason=StopReason.TOOL_USE,
             ),
-            ScriptedTurn(content="research done"),
+            ScriptedTurn(content=research_final),
             ScriptedTurn(
                 content="writer tool",
                 tool_calls=(
@@ -940,7 +957,7 @@ async def test_both_harnesses_admit_all_team_member_tool_evidence(
                 ),
                 stop_reason=StopReason.TOOL_USE,
             ),
-            ScriptedTurn(content="writer done"),
+            ScriptedTurn(content=writer_final),
         ]
     )
 
@@ -985,14 +1002,25 @@ async def test_both_harnesses_admit_all_team_member_tool_evidence(
     assert attempt.harness_id == harness_id
     assert attempt.admitted_outcome is not None
     outcome = attempt.admitted_outcome
-    assert len(outcome.model_invocations) == 4
-    assert all(item.trace_id == outcome.trace_id for item in outcome.model_invocations)
-    assert len(outcome.tool_evidence) == 2
-    assert [item.tool_call_id for item in outcome.tool_evidence] == [
+    assert outcome.model_invocations == ()
+    assert outcome.tool_evidence == ()
+
+    interaction = next(iter(stored.durable_interactions.values()))
+    child_outcomes = tuple(turn.admitted_outcome for turn in interaction.turns)
+    assert all(item is not None for item in child_outcomes)
+    assert all(turn.committed_gate_result is not None for turn in interaction.turns)
+    assert sum(len(item.model_invocations) for item in child_outcomes if item) == 4
+    child_tool_evidence = tuple(
+        evidence
+        for item in child_outcomes
+        if item is not None
+        for evidence in item.tool_evidence
+    )
+    assert [item.tool_call_id for item in child_tool_evidence] == [
         "provider-reused-id",
         "provider-reused-id",
     ]
-    request_ids = [item.effect_request_id for item in outcome.tool_evidence]
+    request_ids = [item.effect_request_id for item in child_tool_evidence]
     assert all(item is not None for item in request_ids)
     assert len(set(request_ids)) == 2
     assert set(request_ids) == set(stored.effect_requests)

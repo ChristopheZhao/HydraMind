@@ -33,7 +33,6 @@ AUTHORIZES transitions.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -52,11 +51,7 @@ from hydramind.control.episode_contracts import (
     VerifierProofStatus,
 )
 from hydramind.control.models import RuntimeSession
-from hydramind.harness.base import (
-    InvocationResult,
-    Message,
-    ToolSpec,
-)
+from hydramind.harness.base import Message, ToolSpec
 from hydramind.harness.provider import ModelProvider
 
 if TYPE_CHECKING:
@@ -81,26 +76,6 @@ class SubagentContext(BaseModel):
 
     seed_messages: tuple[Message, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class SubagentHandle(ABC):
-    """Opaque handle to a harness-owned subagent/team member.
-
-    The subagent owns its own context window. Parent-to-child isolation is
-    relaxed within an interaction: when seed messages are provided, every
-    conformant execution runtime threads them into the child's context before it
-    acts. The relaxation is scoped to the interaction and does not move provider
-    or vendor SDK concerns above the harness boundary.
-    """
-
-    id: str
-    role: str
-
-    @abstractmethod
-    async def send(self, message: Message) -> InvocationResult: ...
-
-    @abstractmethod
-    async def close(self, *, return_summary: bool = True) -> str: ...
 
 
 # --- typed execution-policy surface (broad harness inputs, §0.4) --------------
@@ -310,18 +285,6 @@ class ProviderExecutionHarnessRuntime:
             ),
         )
 
-    @property
-    def provider(self) -> ModelProvider:
-        """The wrapped model provider used to back orchestration-spawned sub-agents.
-
-        Read-only accessor so the orchestration ``SubagentSpawner`` can be built
-        straight from this runtime (provider + capability policy) without
-        re-instantiating it. The provider is not promoted above the harness
-        boundary — orchestration already holds it directly.
-        """
-
-        return self._provider
-
     async def compact_context(
         self,
         request: ContextCompactionRequest,
@@ -413,6 +376,7 @@ class ExecutionEpisodeRequest(BaseModel):
     lease_token: str | None = None
     policy: ExecutionHarnessPolicy = Field(default_factory=ExecutionHarnessPolicy)
     resume: ResumeContext | None = None
+    delegation: SubagentSpawnRequest | None = None
 
 
 @runtime_checkable
@@ -464,15 +428,29 @@ class HydraMindExecutionHarness:
             if request.resume is not None and request.resume.lease_token is not None
             else request.lease_token
         )
-        invocation_outcome = await self._node_invoker.invoke(
-            session=request.session,
-            node_key=request.node_key,
-            agent_role=request.agent_role,
-            node_config=request.node_config,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
-            lease_token=lease_token,
-        )
+        if request.delegation is None:
+            invocation_outcome = await self._node_invoker.invoke(
+                session=request.session,
+                node_key=request.node_key,
+                agent_role=request.agent_role,
+                node_config=request.node_config,
+                execution_id=request.execution_id,
+                trace_id=request.trace_id,
+                harness_id=self.name,
+                lease_token=lease_token,
+                child_harness=self,
+            )
+        else:
+            invocation_outcome = await self._node_invoker.invoke_delegation(
+                session=request.session,
+                node_key=request.node_key,
+                node_config=request.node_config,
+                execution_id=request.execution_id,
+                trace_id=request.trace_id,
+                harness_id=self.name,
+                lease_token=lease_token,
+                delegation=request.delegation,
+            )
         report = invocation_outcome.report
         report = _with_harness_identity(report, self.name)
         failure = _classify_report_failure(report)
@@ -585,7 +563,6 @@ __all__ = [
     "RecoverySignalKind",
     "ResumeContext",
     "SubagentContext",
-    "SubagentHandle",
     "SubagentPolicy",
     "SubagentSpawnRequest",
     "ToolCallEvidence",

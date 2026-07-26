@@ -117,11 +117,26 @@ nodes:
     )
 
 
-def _swap_provider() -> MockProvider:
+def _swap_provider(*, explicit_submit: bool = False) -> MockProvider:
+    research = (
+        '{"done": true, "submit": "research facts"}'
+        if explicit_submit
+        else "research facts"
+    )
+    analysis = (
+        '{"done": true, "submit": "analysis insights"}'
+        if explicit_submit
+        else "analysis insights"
+    )
+    writer = (
+        '{"done": true, "submit": "writer done"}'
+        if explicit_submit
+        else "writer done"
+    )
     return MockProvider(
         scripted=[
-            ScriptedTurn(content="research facts"),
-            ScriptedTurn(content="analysis insights"),
+            ScriptedTurn(content=research),
+            ScriptedTurn(content=analysis),
             ScriptedTurn(
                 content="writing brief",
                 tool_calls=(
@@ -136,7 +151,7 @@ def _swap_provider() -> MockProvider:
                 ),
                 stop_reason=StopReason.TOOL_USE,
             ),
-            ScriptedTurn(content="writer done"),
+            ScriptedTurn(content=writer),
         ]
     )
 
@@ -219,7 +234,7 @@ async def test_same_native_team_swaps_execution_harness_with_fixed_layers(
     )
     submit_session = await run_workflow_file(
         workflow,
-        provider=_swap_provider(),
+        provider=_swap_provider(explicit_submit=True),
         env_file=None,
         artifact_root=artifact_root,
         session_store=shared_store,
@@ -253,11 +268,13 @@ async def test_same_native_team_swaps_execution_harness_with_fixed_layers(
     assert _trace_harness_ids(default_observer) == {"HydraMindExecutionHarness"}
     assert _trace_harness_ids(submit_observer) == {"ExplicitSubmitExecutionHarness"}
 
-    # M1: the swap reaches EVERY MAS member — each member turn is driven by the
-    # swapped harness's strategy, not the fixed default drain. This is the proof
-    # that the orchestration layer coordinates multiple per-agent harness
-    # strategies (concept-map boundary), not just the outer team node.
+    # The selected Harness recursively reaches every member without a separate
+    # orchestration-owned member strategy.
     default_members = default_session.summary_output["collaboration"]["results"]
     submit_members = submit_session.summary_output["collaboration"]["results"]
-    assert {m["member_strategy"] for m in default_members} == {"default-drain"}
-    assert {m["member_strategy"] for m in submit_members} == {"explicit-submit"}
+    assert {m["execution_harness"] for m in default_members} == {
+        "HydraMindExecutionHarness"
+    }
+    assert {m["execution_harness"] for m in submit_members} == {
+        "ExplicitSubmitExecutionHarness"
+    }

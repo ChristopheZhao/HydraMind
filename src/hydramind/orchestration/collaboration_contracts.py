@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
     ModelInvocationEvidence,
     ToolCallEvidence,
 )
-from hydramind.control.interaction_state import DurableInteraction
+from hydramind.control.interaction_state import (
+    DurableInteraction,
+    DurableInteractionKind,
+    DurableTurn,
+)
 from hydramind.control.models import InteractionLogRecord
 from hydramind.harness.base import (
     InvocationResult,
@@ -18,14 +23,12 @@ from hydramind.harness.base import (
     ToolResultBlock,
     ToolSpec,
 )
-from hydramind.kernel.contracts import (
-    InteractionStatus,
-    MessageRole,
-    TurnStatus,
-)
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
 from hydramind.observability import ObservationEventKind
 from hydramind.tools.base import ToolContext
+
+if TYPE_CHECKING:
+    from hydramind.orchestration.execution_harness import ExecutionHarness
 
 
 class TraceEmitterFn(Protocol):
@@ -54,9 +57,8 @@ class DurableInteractionRecorder(Protocol):
     """Control-owned seam for writing AUTHORITATIVE durable interaction state.
 
     Distinct from ``InteractionLogRecorderFn`` (preview projection). The team
-    executor records authoritative turn/message/outcome state through this seam
-    as it runs (S5a, record-only). Implemented by a thin adapter over the
-    control plane so only Control mutates the durable state.
+    executor admits child claims and records authoritative results through this
+    seam so only Control mutates durable state.
     """
 
     async def start_interaction(
@@ -73,44 +75,46 @@ class DurableInteractionRecorder(Protocol):
         workspace_id: str | None = None,
     ) -> DurableInteraction: ...
 
-    async def record_interaction_turn(
+    async def admit_child_execution(
+        self,
+        session_id: str,
+        *,
+        interaction_id: str,
+        node_key: str,
+        execution_id: str,
+        interaction_kind: DurableInteractionKind,
+        turn_index: int,
+        actor_id: str,
+        request_payload: dict[str, Any],
+        harness_id: str,
+        trace_id: str,
+        lease_owner: str,
+        lease_ttl_seconds: int = 120,
+        lease_token: str | None = None,
+        team_id: str | None = None,
+        protocol_mode: str | None = None,
+        topology: str | None = None,
+        member_ids: tuple[str, ...] = (),
+        workspace_id: str | None = None,
+    ) -> DurableInteraction: ...
+
+    async def consume_child_execution_outcome(
         self,
         session_id: str,
         *,
         interaction_id: str,
         turn_index: int,
-        agent_id: str,
-        status: TurnStatus = TurnStatus.COMPLETED,
-    ) -> DurableInteraction: ...
+        outcome: ExecutionEpisodeOutcome,
+    ) -> DurableTurn: ...
 
-    async def record_interaction_message(
+    async def commit_interaction_result(
         self,
         session_id: str,
         *,
         interaction_id: str,
-        turn_index: int,
-        sender: str,
-        content: str,
-        role: MessageRole = MessageRole.AGENT,
-        in_reply_to: str | None = None,
-    ) -> DurableInteraction: ...
-
-    async def record_interaction_outcome(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
+        execution_id: str,
         vote: VoteOutcome | None = None,
         coordinator: CoordinatorOutcome | None = None,
-    ) -> DurableInteraction: ...
-
-    async def complete_interaction(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        status: InteractionStatus = InteractionStatus.COMPLETED,
-        error: str | None = None,
     ) -> DurableInteraction: ...
 
     async def fail_interaction(
@@ -168,6 +172,8 @@ class CollaborationExecutionRequest:
     tools: list[ToolSpec] | None
     agent_role: str
     node_config: dict[str, Any]
+    harness_id: str
+    child_harness: ExecutionHarness | None
 
 
 @dataclass(frozen=True)

@@ -39,7 +39,7 @@ def record_tool_execution_started(
 ) -> ToolExecution:
     """Record that a tool call started inside a node execution envelope."""
 
-    attempt, node = find_attempt_by_id(session, execution_id)
+    attempt, node = find_effect_execution_owner(session, execution_id)
     tool = find_tool_execution(attempt, effect_request_id)
     redacted_arguments = redact_value(arguments or {})
     if not isinstance(redacted_arguments, dict):
@@ -47,8 +47,8 @@ def record_tool_execution_started(
     if tool is None:
         tool = ToolExecution(
             effect_request_id=effect_request_id,
-            node_key=attempt.node_key,
-            execution_id=attempt.id,
+            node_key=node.key,
+            execution_id=execution_id,
             trace_id=trace_id or attempt.trace_id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
@@ -87,7 +87,7 @@ def record_tool_execution_completed(
 ) -> ToolExecution:
     """Record a tool result under the control-owned node execution."""
 
-    attempt, node = find_attempt_by_id(session, execution_id)
+    attempt, node = find_effect_execution_owner(session, execution_id)
     tool = find_tool_execution(attempt, effect_request_id)
     if tool is None:
         raise ExecutionLeaseError(
@@ -223,6 +223,37 @@ def find_attempt_by_id(
             if attempt.id == execution_id:
                 return attempt, node
     raise ExecutionLeaseError(f"execution {execution_id!r} not found")
+
+
+def find_effect_execution_owner(
+    session: RuntimeSession,
+    execution_id: str,
+) -> tuple[NodeAttempt, NodeState]:
+    """Locate the node-attempt ledger that owns a node or child tool occurrence."""
+
+    try:
+        return find_attempt_by_id(session, execution_id)
+    except ExecutionLeaseError:
+        pass
+    matches = [
+        (interaction, turn)
+        for interaction in session.durable_interactions.values()
+        for turn in interaction.turns
+        if turn.attempt_id == execution_id
+    ]
+    if len(matches) != 1:
+        raise ExecutionLeaseError(f"execution {execution_id!r} not found")
+    interaction, turn = matches[0]
+    if turn.parent_execution_id is None:
+        raise ExecutionLeaseError(
+            f"child execution {execution_id!r} has no parent execution"
+        )
+    parent, node = find_attempt_by_id(session, turn.parent_execution_id)
+    if interaction.node_key != node.key or parent.node_key != node.key:
+        raise ExecutionLeaseError(
+            f"child execution {execution_id!r} parent/node binding is inconsistent"
+        )
+    return parent, node
 
 
 def find_tool_execution(

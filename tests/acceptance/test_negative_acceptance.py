@@ -26,18 +26,25 @@ from typing import Any
 import pytest
 
 from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    AgentReport,
     ControlPlane,
+    ExecutionEpisodeOutcome,
     ExecutionLeaseError,
     ExecutionLeaseMode,
+    FailureCategory,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     SessionService,
     SessionStoreConflictError,
     WorkflowBlueprint,
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.gating import GateRegistry
 from hydramind.governance import (
     AcceptanceClass,
     AcceptanceFailureCategory,
@@ -48,7 +55,7 @@ from hydramind.governance import (
     TaskRef,
     require_offline_class,
 )
-from hydramind.kernel.contracts import MessageRole, TurnStatus
+from hydramind.kernel.contracts import TurnStatus
 from hydramind.mas import ArbitrationStrategy, build_vote_outcome, member_vote_record
 from hydramind.memory import (
     AgentTurnMemoryObserver,
@@ -271,40 +278,86 @@ async def test_negative_c_duplicate_delivery_is_idempotent() -> None:
 
 @pytest.mark.asyncio
 async def test_negative_d_crash_resumes_from_durable_state() -> None:
-    # Durable interaction state survives a "restart": a fresh SessionService over
-    # the SAME store re-reads completed turns + authoritative messages.
     store = InMemorySessionStore()
     service = SessionService(store)
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
     session = await service.create_session(_single_node_workflow())
     interaction_id = durable_interaction_id(session.id, "work")
-
-    interaction = await service.start_interaction(
+    await service.mark_session_running(session.id)
+    await service.start_node(session.id, "work")
+    parent = await service.start_node_execution(
+        session.id,
+        "work",
+        harness_id="HydraMindExecutionHarness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-parent",
+    )
+    interaction = await control.admit_child_execution(
         session.id,
         interaction_id=interaction_id,
         node_key="work",
-        execution_id="exec-1",
+        execution_id=parent.id,
+        interaction_kind="team",
+        turn_index=0,
+        actor_id="writer",
+        request_payload={
+            "role": "writer",
+            "instructions": "work",
+            "tools": [],
+            "parent_context": None,
+        },
+        harness_id="HydraMindExecutionHarness",
+        trace_id="trace-child",
+        lease_owner=parent.id,
+        lease_token="lease-child",
         team_id="team-1",
-        protocol_mode="vote",
-        topology="all_to_all",
-        member_ids=("writer", "reviewer"),
+        protocol_mode="team",
+        topology="pipeline",
+        member_ids=("writer",),
     )
-    await service.record_interaction_turn(
-        session.id,
-        interaction_id=interaction_id,
-        turn_index=0,
+    turn = interaction.turn_by_index(0)
+    assert turn is not None and turn.attempt_id is not None
+    report = AgentReport(
+        node_key="work",
         agent_id="writer",
-        status=TurnStatus.COMPLETED,
+        harness_id="HydraMindExecutionHarness",
+        execution_id=turn.attempt_id,
+        trace_id="trace-child",
+        lease_token="lease-child",
+        output={"text": "full authoritative content for member-1"},
     )
-    await service.record_interaction_message(
+    await control.consume_child_execution_outcome(
         session.id,
         interaction_id=interaction_id,
         turn_index=0,
-        sender="writer",
-        content="full authoritative content for member-1",
-        role=MessageRole.AGENT,
+        outcome=ExecutionEpisodeOutcome(
+            session_id=session.id,
+            node_key="work",
+            execution_id=turn.attempt_id,
+            trace_id="trace-child",
+            harness_id="HydraMindExecutionHarness",
+            lease_token="lease-child",
+            report=report,
+            failure=FailureCategory.NONE,
+            final_result="full authoritative content for member-1",
+            trace_event_refs=(
+                "trace-child:episode:HydraMindExecutionHarness",
+            ),
+            proposed_transitions=(
+                ProposedStateTransition(
+                    node_key="work",
+                    kind=ProposedTransitionKind.COMPLETE,
+                ),
+            ),
+        ),
     )
 
-    # Simulate worker restart: a brand-new service instance over the same store.
     restarted = SessionService(store)
     resumed = await restarted.find_resumable_interaction(session.id, "work")
     assert resumed is not None

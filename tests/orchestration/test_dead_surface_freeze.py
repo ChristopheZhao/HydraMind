@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from hydramind.harness import ModelHint
+from hydramind.control import (
+    ControlPlane,
+    InMemorySessionStore,
+    SessionService,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
+)
 from hydramind.mas import (
     AgentSpec,
     CollaborationProtocol,
@@ -12,18 +18,15 @@ from hydramind.mas import (
     TeamSpec,
     UnexecutedProtocolError,
 )
+from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
-    CollaborationExecutor,
 )
-from hydramind.orchestration.execution_harness import ProviderExecutionHarnessRuntime
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
     PlanTaskSpec,
 )
-from hydramind.orchestration.subagent_spawn import SubagentSpawner
 from hydramind.testing import MockProvider
-from hydramind.tools import ToolContext
 
 
 def _members() -> tuple[AgentSpec, ...]:
@@ -82,19 +85,13 @@ async def test_executor_backstop_rejects_unexecuted_team(
     # envelope so the guard fires (see the projection test for rationale).
     monkeypatch.setattr("hydramind.mas.capability.EXECUTED_MODES", frozenset())
 
-    async def emit_trace(*args: object, **kwargs: object) -> None:
-        return None
-
-    async def execute_tool_round(*args: object, **kwargs: object) -> list:
-        raise AssertionError("must fail closed before tool execution")
-
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(MockProvider())),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=1,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
+    agent = OrchestratorAgent(
+        provider=MockProvider(),
+        control=ControlPlane(SessionService(InMemorySessionStore())),
+        workflow=WorkflowBlueprint(
+            name="dead-surface-backstop",
+            nodes=(WorkflowNodeSpec(key="collaborate", role="coordinator"),),
+        ),
     )
     request = CollaborationExecutionRequest(
         session_id="sess",
@@ -106,6 +103,8 @@ async def test_executor_backstop_rejects_unexecuted_team(
         tools=[],
         agent_role="coordinator",
         node_config={"mas_team": _team().model_dump(mode="json")},
+        harness_id=agent._execution_harness.name,
+        child_harness=agent._execution_harness,
     )
     with pytest.raises(UnexecutedProtocolError):
-        await executor.invoke_team(request)
+        await agent._collaboration.invoke_team(request)

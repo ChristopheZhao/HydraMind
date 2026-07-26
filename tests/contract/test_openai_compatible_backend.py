@@ -19,7 +19,6 @@ from hydramind.harness import (
     ProviderRuntimeKind,
     StopReason,
     ToolCall,
-    ToolResultBlock,
     ToolSpec,
     create_model_provider_from_env,
 )
@@ -527,7 +526,7 @@ async def test_openai_compatible_provider_replays_safe_tool_names_in_messages() 
 
 
 @pytest.mark.asyncio
-async def test_openai_compatible_subagent_preserves_tool_call_transcript() -> None:
+async def test_openai_compatible_spawn_preserves_delegation_without_provider_call() -> None:
     calls: list[dict[str, Any]] = []
 
     async def fake_transport(
@@ -575,48 +574,30 @@ async def test_openai_compatible_subagent_preserves_tool_call_transcript() -> No
         transport=fake_transport,
     )
     spawner = SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(provider))
-    subagent = await spawner.spawn(
-        SubagentSpawnRequest(
-            role="executor",
-            instructions="Use tools when needed.",
-            tools=(
-                ToolSpec(
-                    name="search.web",
-                    description="searches sources",
-                    input_schema={
-                        "type": "object",
-                        "properties": {"query": {"type": "string"}},
-                    },
-                ),
+    request = SubagentSpawnRequest(
+        role="executor",
+        instructions="Use tools when needed.",
+        tools=(
+            ToolSpec(
+                name="search.web",
+                description="searches sources",
+                input_schema={
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
             ),
-        )
+        ),
+    )
+    spawned = await spawner.spawn(
+        request,
+        child_id="child-openai-tool",
+        harness_name="HydraMindExecutionHarness",
     )
 
-    first = await subagent.send(Message(role=MessageRole.USER, content="search"))
-    second = await subagent.send(
-        Message(
-            role=MessageRole.TOOL,
-            tool_results=(
-                ToolResultBlock(
-                    tool_call_id="call-search",
-                    content='{"success": true}',
-                ),
-            ),
-        )
-    )
-
-    assert first.stop_reason is StopReason.TOOL_USE
-    assert second.content == '{"done": true}'
-    assistant = calls[1]["messages"][2]
-    tool_result = calls[1]["messages"][3]
-    assert assistant["role"] == "assistant"
-    assert assistant["tool_calls"][0]["id"] == "call-search"
-    assert assistant["tool_calls"][0]["function"]["name"] == "search_web"
-    assert tool_result == {
-        "role": "tool",
-        "tool_call_id": "call-search",
-        "content": '{"success": true}',
-    }
+    assert spawned.id == "child-openai-tool"
+    assert spawned.request is request
+    assert spawned.request.tools[0].name == "search.web"
+    assert calls == []
 
 
 @pytest.mark.asyncio

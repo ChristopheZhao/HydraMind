@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
 from hydramind.control.models import (
     NodeState,
@@ -79,6 +80,8 @@ def transition_session(
     session.updated_at = now
     if to_ in _TERMINAL_SESSION_STATUSES:
         execution_bookkeeping.clear_session_execution_leases(session)
+    if to_ is SessionStatus.CANCELLED:
+        turn_lease_bookkeeping.clear_session_turn_leases(session, now=now)
 
 
 __all__ = [

@@ -1112,46 +1112,57 @@ async def test_subagent_tool_call_records_child_origin(tmp_path) -> None:
     session = await agent.start_session(input_payload={"task": "write child output"})
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
-    ledger = stored.nodes["delegate"].latest_attempt().tool_executions
+    parent_attempt = stored.nodes["delegate"].latest_attempt()
+    assert parent_attempt is not None
+    ledger = parent_attempt.tool_executions
+    interaction = next(iter(stored.durable_interactions.values()))
+    turn = interaction.turns[0]
+    assert turn.attempt_id is not None
+    assert turn.admitted_outcome is not None
+    child_execution_id = turn.attempt_id
     started = next(
-        event for event in observer.events if event.kind is ObservationEventKind.TOOL_CALL_STARTED
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.TOOL_CALL_STARTED
+        and event.execution_id == child_execution_id
     )
     completed = next(
-        event for event in observer.events if event.kind is ObservationEventKind.TOOL_CALL_COMPLETED
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.TOOL_CALL_COMPLETED
+        and event.execution_id == child_execution_id
     )
     model_started = next(
         event
         for event in observer.events
         if event.kind is ObservationEventKind.MODEL_INVOKE_STARTED
-        and event.detail.get("execution_mode") == "subagent"
+        and event.execution_id == child_execution_id
     )
     model_completed = next(
         event
         for event in observer.events
         if event.kind is ObservationEventKind.MODEL_INVOKE_COMPLETED
-        and event.detail.get("execution_mode") == "subagent"
+        and event.execution_id == child_execution_id
     )
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert (tmp_path / "child" / "out.txt").read_text(encoding="utf-8") == "ok"
     assert ledger[0].tool_name == "artifact.write_text"
     assert ledger[0].status is ToolExecutionStatus.SUCCEEDED
-    assert {
-        key: ledger[0].metadata[key] for key in ("execution_mode", "subagent_id", "subagent_role")
-    } == {
-        "execution_mode": "subagent",
-            "subagent_id": "provider-sub-tool_child",
-        "subagent_role": "tool_child",
-    }
+    assert ledger[0].execution_id == child_execution_id
+    assert ledger[0].trace_id == turn.trace_id
     assert ledger[0].metadata["risk_class"] == "write_artifact"
     assert ledger[0].effect_request_id in stored.effect_requests
     assert ledger[0].metadata["effect_request_id"] == ledger[0].effect_request_id
-    assert started.detail["origin"]["subagent_id"] == "provider-sub-tool_child"
-    assert completed.detail["origin"]["subagent_id"] == "provider-sub-tool_child"
+    assert (
+        stored.effect_requests[ledger[0].effect_request_id].execution_id
+        == child_execution_id
+    )
+    assert turn.admitted_outcome.tool_evidence[0].effect_request_id == ledger[0].effect_request_id
     assert started.detail["execution_metadata"] == ledger[0].metadata
     assert completed.detail["execution_metadata"] == ledger[0].metadata
-    assert model_started.detail["subagent_id"] == "provider-sub-tool_child"
-    assert model_completed.detail["subagent_id"] == "provider-sub-tool_child"
+    assert model_started.trace_id == turn.trace_id
+    assert model_completed.trace_id == turn.trace_id
 
 
 @pytest.mark.asyncio
@@ -1206,10 +1217,14 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
         "writer",
         "reviewer",
     ]
-    assert all(
-        item["subagent_id"].startswith("provider-sub-")
-        for item in collaboration["results"]
+    interaction = next(iter(stored.durable_interactions.values()))
+    child_execution_ids = {turn.attempt_id for turn in interaction.turns}
+    assert {item["subagent_id"] for item in collaboration["results"]} == (
+        child_execution_ids
     )
+    assert {item["execution_harness"] for item in collaboration["results"]} == {
+        "HydraMindExecutionHarness"
+    }
     assert started.detail["team_id"] == "review-team"
     assert started.detail["protocol"]["coordinator_id"] == "reviewer"
     assert completed.detail["workspace_id"] == "shared-draft"

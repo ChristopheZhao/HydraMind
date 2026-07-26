@@ -1,4 +1,4 @@
-"""Control-owned durable interaction state bookkeeping (S5a).
+"""Control-owned durable interaction state bookkeeping.
 
 Pure helpers that mutate a ``RuntimeSession`` in place, mirroring
 ``session_interactions.py``. They are invoked ONLY by ``SessionService`` (the
@@ -12,21 +12,40 @@ content); the ``InteractionLogRecord`` projection is unaffected.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
+import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
+import hydramind.control.session_execution as execution_bookkeeping
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ProposedTransitionKind,
+)
+from hydramind.control.gate_contracts import (
+    GateDisposition,
+    GateResult,
+    GateVerdict,
+)
 from hydramind.control.interaction_state import (
     DurableInteraction,
+    DurableInteractionKind,
     DurableMessage,
     DurableProtocolOutcome,
     DurableTurn,
 )
 from hydramind.control.models import RuntimeSession
+from hydramind.control.states import AttemptStatus
 from hydramind.kernel.contracts import (
     InteractionStatus,
     MessageRole,
     TurnStatus,
 )
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
+
+
+class DurableInteractionConflictError(RuntimeError):
+    """Raised when one durable identity is replayed with different bindings."""
 
 
 def _bumped(
@@ -50,9 +69,10 @@ def start_durable_interaction(
     interaction_id: str,
     node_key: str,
     execution_id: str,
-    team_id: str,
-    protocol_mode: str,
-    topology: str,
+    interaction_kind: DurableInteractionKind = "team",
+    team_id: str | None,
+    protocol_mode: str | None,
+    topology: str | None,
     member_ids: tuple[str, ...],
     workspace_id: str | None,
     now: datetime,
@@ -65,12 +85,27 @@ def start_durable_interaction(
 
     existing = session.durable_interactions.get(interaction_id)
     if existing is not None:
+        _assert_interaction_binding(
+            existing,
+            session_id=session.id,
+            node_key=node_key,
+            execution_id=execution_id,
+            interaction_kind=interaction_kind,
+            team_id=team_id,
+            protocol_mode=protocol_mode,
+            topology=topology,
+            member_ids=member_ids,
+            workspace_id=workspace_id,
+            include_execution_id=True,
+            conflict_prefix="durable interaction conflict",
+        )
         return existing
     interaction = DurableInteraction(
         id=interaction_id,
         session_id=session.id,
         node_key=node_key,
         execution_id=execution_id,
+        interaction_kind=interaction_kind,
         team_id=team_id,
         protocol_mode=protocol_mode,
         topology=topology,
@@ -86,6 +121,474 @@ def start_durable_interaction(
     return interaction
 
 
+def _assert_interaction_binding(
+    interaction: DurableInteraction,
+    *,
+    session_id: str,
+    node_key: str,
+    execution_id: str,
+    interaction_kind: DurableInteractionKind,
+    team_id: str | None,
+    protocol_mode: str | None,
+    topology: str | None,
+    member_ids: tuple[str, ...],
+    workspace_id: str | None,
+    include_execution_id: bool,
+    conflict_prefix: str,
+) -> None:
+    expected: dict[str, object] = {
+        "session_id": session_id,
+        "node_key": node_key,
+        "interaction_kind": interaction_kind,
+        "team_id": team_id,
+        "protocol_mode": protocol_mode,
+        "topology": topology,
+        "member_ids": member_ids,
+        "workspace_id": workspace_id,
+    }
+    if include_execution_id:
+        expected["execution_id"] = execution_id
+    for field_name, expected_value in expected.items():
+        actual_value = getattr(interaction, field_name)
+        if actual_value != expected_value:
+            raise DurableInteractionConflictError(
+                f"{conflict_prefix}: {field_name} is "
+                f"{actual_value!r}, not {expected_value!r}"
+            )
+
+
+def _assert_turn_binding(
+    turn: DurableTurn,
+    *,
+    actor_id: str,
+    attempt_id: str,
+    execution_id: str,
+    harness_id: str,
+    trace_id: str,
+    request_digest: str,
+) -> None:
+    expected = {
+        "agent_id": actor_id,
+        "attempt_id": attempt_id,
+        "parent_execution_id": execution_id,
+        "harness_id": harness_id,
+        "trace_id": trace_id,
+        "request_digest": request_digest,
+    }
+    for field_name, expected_value in expected.items():
+        actual_value = getattr(turn, field_name)
+        if actual_value != expected_value:
+            raise DurableInteractionConflictError(
+                f"child execution admission conflict: {field_name} is "
+                f"{actual_value!r}, not {expected_value!r}"
+            )
+
+
+def _assert_recovered_turn_payload(
+    turn: DurableTurn,
+    *,
+    actor_id: str,
+    harness_id: str,
+    request_digest: str,
+) -> None:
+    """Keep logical child input immutable while rebinding a recovered claim."""
+
+    expected = {
+        "agent_id": actor_id,
+        "harness_id": harness_id,
+        "request_digest": request_digest,
+    }
+    for field_name, expected_value in expected.items():
+        actual_value = getattr(turn, field_name)
+        if actual_value != expected_value:
+            raise DurableInteractionConflictError(
+                f"child execution admission conflict: {field_name} is "
+                f"{actual_value!r}, not {expected_value!r}"
+            )
+
+
+def _assert_committed_turn_reusable(
+    session: RuntimeSession,
+    interaction: DurableInteraction,
+    turn: DurableTurn,
+    *,
+    actor_id: str,
+    execution_id: str,
+    harness_id: str,
+    trace_id: str,
+    request_digest: str,
+) -> None:
+    """Validate a complete child authority before returning it without replay."""
+
+    _assert_recovered_turn_payload(
+        turn,
+        actor_id=actor_id,
+        harness_id=harness_id,
+        request_digest=request_digest,
+    )
+    outcome = turn.admitted_outcome
+    gate_result = turn.committed_gate_result
+    if (
+        turn.status is not TurnStatus.COMPLETED
+        or turn.completed_at is None
+        or turn.attempt_id is None
+        or turn.parent_execution_id is None
+        or turn.trace_id is None
+        or turn.admitted_outcome_digest is None
+        or outcome is None
+        or gate_result is None
+    ):
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: committed child authority is incomplete"
+        )
+    if (
+        outcome.canonical_digest() != turn.admitted_outcome_digest
+        or outcome.session_id != session.id
+        or outcome.node_key != interaction.node_key
+        or outcome.execution_id != turn.attempt_id
+        or outcome.harness_id != turn.harness_id
+        or outcome.trace_id != turn.trace_id
+        or outcome.report.execution_id != turn.attempt_id
+        or outcome.report.harness_id != turn.harness_id
+        or outcome.report.trace_id != turn.trace_id
+    ):
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: committed child outcome is inconsistent"
+        )
+    proposal = outcome.proposed_transitions[0]
+    subject = gate_result.subject
+    if (
+        gate_result.disposition is not GateDisposition.AUTHORIZE_PROPOSAL
+        or gate_result.verdict
+        not in {GateVerdict.PASS, GateVerdict.NO_GATE_REQUIRED}
+        or outcome.failure is not FailureCategory.NONE
+        or proposal.kind is not ProposedTransitionKind.COMPLETE
+        or subject.kind != "episode"
+        or subject.session_id != session.id
+        or subject.node_key != interaction.node_key
+        or subject.execution_id != turn.attempt_id
+        or subject.trace_id != turn.trace_id
+        or subject.outcome_digest != turn.admitted_outcome_digest
+    ):
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: committed child GateResult "
+            "does not authorize the stored outcome"
+        )
+    message = interaction.message_by_id(
+        f"msg-{interaction.id}-{turn.turn_index}-{turn.agent_id}"
+    )
+    if (
+        message is None
+        or message.turn_index != turn.turn_index
+        or message.sender != turn.agent_id
+        or message.content != _child_result_content(outcome)
+    ):
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: committed child message is incomplete"
+        )
+    if turn.parent_execution_id == execution_id:
+        _assert_turn_binding(
+            turn,
+            actor_id=actor_id,
+            attempt_id=turn.attempt_id,
+            execution_id=execution_id,
+            harness_id=harness_id,
+            trace_id=trace_id,
+            request_digest=request_digest,
+        )
+        return
+    try:
+        old_parent, old_node = execution_bookkeeping.find_attempt_by_id(
+            session,
+            turn.parent_execution_id,
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: prior parent execution is missing"
+        ) from exc
+    if (
+        old_node.key != interaction.node_key
+        or old_parent.status is not AttemptStatus.ABORTED
+    ):
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: prior parent execution is not aborted"
+        )
+
+
+def admit_durable_child_execution(
+    session: RuntimeSession,
+    *,
+    interaction_id: str,
+    node_key: str,
+    execution_id: str,
+    interaction_kind: DurableInteractionKind,
+    turn_index: int,
+    actor_id: str,
+    request_digest: str,
+    harness_id: str,
+    trace_id: str,
+    lease_owner: str,
+    lease_token: str | None,
+    lease_ttl_seconds: int,
+    team_id: str | None,
+    protocol_mode: str | None,
+    topology: str | None,
+    member_ids: tuple[str, ...],
+    workspace_id: str | None,
+    now: datetime,
+) -> tuple[DurableInteraction, bool]:
+    """Atomically prepare one child occurrence and its pre-effect lease."""
+
+    interaction = session.durable_interactions.get(interaction_id)
+    if interaction is None:
+        interaction = start_durable_interaction(
+            session,
+            interaction_id=interaction_id,
+            node_key=node_key,
+            execution_id=execution_id,
+            interaction_kind=interaction_kind,
+            team_id=team_id,
+            protocol_mode=protocol_mode,
+            topology=topology,
+            member_ids=member_ids,
+            workspace_id=workspace_id,
+            now=now,
+        )
+    else:
+        _assert_interaction_binding(
+            interaction,
+            session_id=session.id,
+            node_key=node_key,
+            execution_id=execution_id,
+            interaction_kind=interaction_kind,
+            team_id=team_id,
+            protocol_mode=protocol_mode,
+            topology=topology,
+            member_ids=member_ids,
+            workspace_id=workspace_id,
+            include_execution_id=False,
+            conflict_prefix="child execution admission conflict",
+        )
+
+    attempt_id = f"attempt-{interaction_id}-{turn_index}-{execution_id}"
+    existing_turn = interaction.turn_by_index(turn_index)
+    if existing_turn is not None:
+        if existing_turn.status is TurnStatus.COMPLETED:
+            _assert_committed_turn_reusable(
+                session,
+                interaction,
+                existing_turn,
+                actor_id=actor_id,
+                execution_id=execution_id,
+                harness_id=harness_id,
+                trace_id=trace_id,
+                request_digest=request_digest,
+            )
+            return interaction, False
+        binding_execution_id = execution_id
+        binding_attempt_id = attempt_id
+        if existing_turn.parent_execution_id != execution_id:
+            resumable_claim = (
+                interaction.recovered_from_turn_index == turn_index
+                and existing_turn.status is TurnStatus.PENDING
+                and not turn_lease_bookkeeping.has_turn_lease_metadata(existing_turn)
+                and existing_turn.admitted_outcome_digest is None
+                and existing_turn.admitted_outcome is None
+                and existing_turn.committed_gate_result is None
+                and existing_turn.completed_at is None
+            )
+            if not resumable_claim:
+                raise DurableInteractionConflictError(
+                    "child execution admission conflict: parent_execution_id is "
+                    f"{existing_turn.parent_execution_id!r}, not {execution_id!r}"
+                )
+            _assert_recovered_turn_payload(
+                existing_turn,
+                actor_id=actor_id,
+                harness_id=harness_id,
+                request_digest=request_digest,
+            )
+            existing_turn = existing_turn.model_copy(
+                update={
+                    "attempt_id": attempt_id,
+                    "parent_execution_id": execution_id,
+                    "trace_id": trace_id,
+                }
+            )
+            interaction = _bumped(
+                interaction,
+                now=now,
+                turns=tuple(
+                    existing_turn
+                    if turn.turn_index == turn_index
+                    else turn
+                    for turn in interaction.turns
+                ),
+            )
+            session.durable_interactions[interaction_id] = interaction
+            session.updated_at = now
+            binding_execution_id = execution_id
+            binding_attempt_id = attempt_id
+        _assert_turn_binding(
+            existing_turn,
+            actor_id=actor_id,
+            attempt_id=binding_attempt_id,
+            execution_id=binding_execution_id,
+            harness_id=harness_id,
+            trace_id=trace_id,
+            request_digest=request_digest,
+        )
+        if turn_lease_bookkeeping.is_turn_lease_live(existing_turn, as_of=now):
+            if existing_turn.turn_lease_owner != lease_owner:
+                raise DurableInteractionConflictError(
+                    "child execution admission conflict: live lease owner is "
+                    f"{existing_turn.turn_lease_owner!r}, not {lease_owner!r}"
+                )
+            if (
+                lease_token is not None
+                and existing_turn.turn_lease_token != lease_token
+            ):
+                raise DurableInteractionConflictError(
+                    "child execution admission conflict: live lease token differs"
+                )
+            return interaction, False
+
+    admitted = turn_lease_bookkeeping.grant_durable_turn_lease(
+        session,
+        interaction_id=interaction_id,
+        turn_index=turn_index,
+        agent_id=actor_id,
+        owner=lease_owner,
+        ttl_seconds=lease_ttl_seconds,
+        lease_token=lease_token,
+        attempt_id=attempt_id,
+        parent_execution_id=execution_id,
+        harness_id=harness_id,
+        trace_id=trace_id,
+        request_digest=request_digest,
+        now=now,
+    )
+    return admitted, True
+
+
+def commit_durable_child_execution(
+    session: RuntimeSession,
+    *,
+    interaction_id: str,
+    turn_index: int,
+    outcome: ExecutionEpisodeOutcome,
+    outcome_digest: str,
+    gate_result: GateResult,
+    now: datetime,
+) -> tuple[DurableInteraction, bool]:
+    """Atomically retain child outcome/GateResult and its authoritative result."""
+
+    interaction = _require(session, interaction_id)
+    turn = interaction.turn_by_index(turn_index)
+    if turn is None:
+        raise DurableInteractionConflictError(
+            f"child turn {interaction_id!r}:{turn_index} is missing"
+        )
+    if turn.admitted_outcome_digest is not None:
+        expected_message = _child_result_content(outcome)
+        message = interaction.message_by_id(
+            f"msg-{interaction_id}-{turn_index}-{turn.agent_id}"
+        )
+        exact = (
+            turn.admitted_outcome_digest == outcome_digest
+            and turn.admitted_outcome == outcome
+            and turn.committed_gate_result == gate_result
+            and (
+                turn.status is not TurnStatus.COMPLETED
+                or (message is not None and message.content == expected_message)
+            )
+        )
+        if not exact:
+            raise DurableInteractionConflictError(
+                f"child execution {turn.attempt_id!r} already has a different commit"
+            )
+        return interaction, False
+
+    proposal = outcome.proposed_transitions[0]
+    authorizing = gate_result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
+    completed = (
+        authorizing
+        and gate_result.verdict in {
+            GateVerdict.PASS,
+            GateVerdict.NO_GATE_REQUIRED,
+        }
+        and outcome.failure is FailureCategory.NONE
+        and proposal.kind is ProposedTransitionKind.COMPLETE
+    )
+    failed = (
+        gate_result.verdict is GateVerdict.BLOCK
+        or (
+            authorizing
+            and (
+                outcome.failure is not FailureCategory.NONE
+                or proposal.kind is not ProposedTransitionKind.COMPLETE
+            )
+        )
+    )
+    committed_turn = turn_lease_bookkeeping.clear_turn_lease(turn).model_copy(
+        update={
+            "status": (
+                TurnStatus.COMPLETED
+                if completed
+                else TurnStatus.FAILED
+                if failed
+                else TurnStatus.PENDING
+            ),
+            "completed_at": now if completed else None,
+            "admitted_outcome_digest": outcome_digest,
+            "admitted_outcome": ExecutionEpisodeOutcome.model_validate_json(
+                outcome.canonical_json()
+            ),
+            "committed_gate_result": gate_result,
+        }
+    )
+    turns = tuple(
+        committed_turn if item.turn_index == turn_index else item
+        for item in interaction.turns
+    )
+    messages = interaction.messages
+    if completed:
+        content = _child_result_content(outcome)
+        message = DurableMessage(
+            id=f"msg-{interaction_id}-{turn_index}-{turn.agent_id}",
+            interaction_id=interaction_id,
+            turn_index=turn_index,
+            sender=turn.agent_id,
+            role=MessageRole.AGENT,
+            content=content,
+            created_at=now,
+        )
+        messages = (*messages, message)
+    updated = _bumped(
+        interaction,
+        now=now,
+        turns=turns,
+        messages=messages,
+    )
+    session.durable_interactions[interaction_id] = updated
+    session.updated_at = now
+    return updated, True
+
+
+def _child_result_content(outcome: ExecutionEpisodeOutcome) -> str:
+    if outcome.final_result is not None:
+        return outcome.final_result
+    text = outcome.report.output.get("text")
+    if isinstance(text, str):
+        return text
+    return json.dumps(
+        outcome.report.output,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
 def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction:
     interaction = session.durable_interactions.get(interaction_id)
     if interaction is None:
@@ -96,92 +599,7 @@ def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction
     return interaction
 
 
-def record_durable_turn(
-    session: RuntimeSession,
-    *,
-    interaction_id: str,
-    turn_index: int,
-    agent_id: str,
-    status: TurnStatus,
-    now: datetime,
-) -> DurableInteraction:
-    """Append or complete a durable turn (idempotent by ``turn_index``).
-
-    A duplicate delivery of the same logical turn (same ``turn_index`` already
-    in the target ``status``) is a no-op, so no double turn is appended.
-    """
-
-    interaction = _require(session, interaction_id)
-    existing = interaction.turn_by_index(turn_index)
-    completed_at = now if status is TurnStatus.COMPLETED else None
-    if existing is not None:
-        if existing.status is status:
-            return interaction
-        turn = existing.model_copy(
-            update={"status": status, "completed_at": completed_at}
-        )
-        turns = tuple(
-            turn if t.turn_index == turn_index else t for t in interaction.turns
-        )
-    else:
-        turn = DurableTurn(
-            id=f"turn-{interaction_id}-{turn_index}",
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            agent_id=agent_id,
-            status=status,
-            created_at=now,
-            completed_at=completed_at,
-        )
-        turns = (*interaction.turns, turn)
-    updated = _bumped(interaction, now=now, turns=turns)
-    session.durable_interactions[interaction_id] = updated
-    session.updated_at = now
-    return updated
-
-
-def record_durable_message(
-    session: RuntimeSession,
-    *,
-    interaction_id: str,
-    turn_index: int,
-    sender: str,
-    content: str,
-    role: MessageRole = MessageRole.AGENT,
-    in_reply_to: str | None = None,
-    now: datetime,
-) -> DurableInteraction:
-    """Append an authoritative durable message with FULL content.
-
-    Idempotent by stable message id (``msg-{interaction}-{turn}-{sender}``): a
-    duplicate delivery of the same logical message is a no-op.
-    """
-
-    interaction = _require(session, interaction_id)
-    message_id = f"msg-{interaction_id}-{turn_index}-{sender}"
-    if interaction.message_by_id(message_id) is not None:
-        return interaction
-    message = DurableMessage(
-        id=message_id,
-        interaction_id=interaction_id,
-        turn_index=turn_index,
-        sender=sender,
-        role=role,
-        content=content,
-        in_reply_to=in_reply_to,
-        created_at=now,
-    )
-    updated = _bumped(
-        interaction,
-        now=now,
-        messages=(*interaction.messages, message),
-    )
-    session.durable_interactions[interaction_id] = updated
-    session.updated_at = now
-    return updated
-
-
-def record_durable_outcome(
+def commit_durable_interaction_result(
     session: RuntimeSession,
     *,
     interaction_id: str,
@@ -189,22 +607,77 @@ def record_durable_outcome(
     coordinator: CoordinatorOutcome | None = None,
     now: datetime,
 ) -> DurableInteraction:
-    """Record the typed protocol outcome on the durable interaction.
-
-    Idempotent: if an outcome is already recorded it is left in place.
-    """
+    """Atomically complete a team only from fully gated child facts."""
 
     interaction = _require(session, interaction_id)
-    if interaction.outcome is not None:
-        return interaction
-    if vote is None and coordinator is None:
-        return interaction
-    outcome = DurableProtocolOutcome(
-        vote=vote,
-        coordinator=coordinator,
-        recorded_at=now,
+    if vote is not None and coordinator is not None:
+        raise DurableInteractionConflictError(
+            "durable interaction result cannot contain vote and coordinator outcomes"
+        )
+    requested_outcome = (
+        DurableProtocolOutcome(
+            vote=vote,
+            coordinator=coordinator,
+            recorded_at=now,
+        )
+        if vote is not None or coordinator is not None
+        else None
     )
-    updated = _bumped(interaction, now=now, outcome=outcome)
+    if interaction.status is InteractionStatus.COMPLETED:
+        same_outcome = (
+            interaction.outcome is None
+            if requested_outcome is None
+            else interaction.outcome is not None
+            and interaction.outcome.vote == requested_outcome.vote
+            and interaction.outcome.coordinator == requested_outcome.coordinator
+        )
+        if not same_outcome:
+            raise DurableInteractionConflictError(
+                "durable interaction result conflicts with its committed outcome"
+            )
+        return interaction
+    if interaction.status is not InteractionStatus.RUNNING:
+        raise DurableInteractionConflictError(
+            f"durable interaction cannot complete while {interaction.status.value}"
+        )
+    ordered_turns = tuple(sorted(interaction.turns, key=lambda item: item.turn_index))
+    if (
+        not interaction.member_ids
+        or not ordered_turns
+        or tuple(turn.turn_index for turn in ordered_turns)
+        != tuple(range(len(ordered_turns)))
+        or {turn.agent_id for turn in ordered_turns} != set(interaction.member_ids)
+    ):
+        raise DurableInteractionConflictError(
+            "durable interaction cannot complete before every declared member turn"
+        )
+    for turn in ordered_turns:
+        if (
+            turn.parent_execution_id is None
+            or turn.harness_id is None
+            or turn.trace_id is None
+            or turn.request_digest is None
+        ):
+            raise DurableInteractionConflictError(
+                "durable interaction cannot complete from an incomplete child binding"
+            )
+        _assert_committed_turn_reusable(
+            session,
+            interaction,
+            turn,
+            actor_id=turn.agent_id,
+            execution_id=turn.parent_execution_id,
+            harness_id=turn.harness_id,
+            trace_id=turn.trace_id,
+            request_digest=turn.request_digest,
+        )
+    updated = _bumped(
+        interaction,
+        now=now,
+        outcome=requested_outcome,
+        status=InteractionStatus.COMPLETED,
+        error=None,
+    )
     session.durable_interactions[interaction_id] = updated
     session.updated_at = now
     return updated
@@ -236,30 +709,42 @@ def mark_durable_interaction_resumed(
     return updated
 
 
-def complete_durable_interaction(
+def fail_durable_interaction(
     session: RuntimeSession,
     *,
     interaction_id: str,
-    status: InteractionStatus,
-    error: str | None = None,
+    error: str,
     now: datetime,
 ) -> DurableInteraction:
-    """Mark the durable interaction COMPLETED/FAILED (idempotent on status)."""
+    """Persist conservative failure without exposing a raw success transition."""
 
     interaction = _require(session, interaction_id)
-    if interaction.status is status:
+    if interaction.status is InteractionStatus.COMPLETED:
+        raise DurableInteractionConflictError(
+            "completed durable interaction cannot be overwritten as failed"
+        )
+    if interaction.status is InteractionStatus.FAILED:
+        if interaction.error != error:
+            raise DurableInteractionConflictError(
+                "durable interaction failure conflicts with its recorded error"
+            )
         return interaction
-    updated = _bumped(interaction, now=now, status=status, error=error)
+    updated = _bumped(
+        interaction,
+        now=now,
+        status=InteractionStatus.FAILED,
+        error=error,
+    )
     session.durable_interactions[interaction_id] = updated
     session.updated_at = now
     return updated
 
 
 __all__ = [
-    "complete_durable_interaction",
+    "DurableInteractionConflictError",
+    "admit_durable_child_execution",
+    "commit_durable_interaction_result",
+    "fail_durable_interaction",
     "mark_durable_interaction_resumed",
-    "record_durable_message",
-    "record_durable_outcome",
-    "record_durable_turn",
     "start_durable_interaction",
 ]

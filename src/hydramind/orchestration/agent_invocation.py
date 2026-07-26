@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from hydramind.control.episode_contracts import (
     AgentReport,
@@ -40,6 +40,12 @@ from hydramind.orchestration.planning_contracts import (
     resolve_node_execution_mode,
 )
 from hydramind.orchestration.verification import VerifierRunner
+
+if TYPE_CHECKING:
+    from hydramind.orchestration.execution_harness import (
+        ExecutionHarness,
+        SubagentSpawnRequest,
+    )
 
 
 @runtime_checkable
@@ -139,6 +145,8 @@ class AgentNodeInvoker:
         node_config: dict[str, Any],
         execution_id: str,
         trace_id: str,
+        harness_id: str,
+        child_harness: ExecutionHarness | None = None,
         lease_token: str | None = None,
     ) -> AgentNodeInvocationResult:
         system, user = await self._context_builder.compose_messages(
@@ -159,6 +167,8 @@ class AgentNodeInvoker:
             tools=tools,
             agent_role=agent_role,
             node_config=node_config,
+            harness_id=harness_id,
+            child_harness=child_harness,
         )
         handler = self.dispatch_table()[mode]
         dispatched = await handler(
@@ -170,6 +180,7 @@ class AgentNodeInvoker:
             system=system,
             tools=tools,
             role=agent_role,
+            harness_id=harness_id,
             collaboration_request=collaboration_request,
         )
         if isinstance(dispatched, CollaborationInvocationResult):
@@ -228,6 +239,79 @@ class AgentNodeInvoker:
             tool_evidence=tool_evidence,
         )
 
+    async def invoke_delegation(
+        self,
+        *,
+        session: RuntimeSession,
+        node_key: str,
+        node_config: dict[str, Any],
+        execution_id: str,
+        trace_id: str,
+        harness_id: str,
+        lease_token: str | None,
+        delegation: SubagentSpawnRequest,
+    ) -> AgentNodeInvocationResult:
+        """Run an admitted child delegation as a direct episode in this Harness."""
+
+        tools = list(delegation.tools) or None
+        messages = list(
+            delegation.parent_context.seed_messages
+            if delegation.parent_context is not None
+            else ()
+        )
+        invocation = await self._execution.invoke_model(
+            session_id=session.id,
+            node_key=node_key,
+            execution_id=execution_id,
+            trace_id=trace_id,
+            messages=messages,
+            system=delegation.instructions,
+            tools=tools,
+            role=delegation.role,
+            round_no=0,
+        )
+        model_invocations: tuple[ModelInvocationEvidence, ...] = (
+            _model_invocation_evidence(invocation, round_no=0, trace_id=trace_id),
+        )
+        tool_evidence: tuple[ToolCallEvidence, ...] = ()
+        if tools:
+            drained = await self._tool_loop.drain_tool_calls(
+                session_id=session.id,
+                node_key=node_key,
+                execution_id=execution_id,
+                trace_id=trace_id,
+                invocation=invocation,
+                messages=messages,
+                system=delegation.instructions,
+                tools=tools,
+                agent_role=delegation.role,
+            )
+            invocation = drained.invocation
+            model_invocations = drained.model_invocations
+            tool_evidence = drained.tool_evidence
+        if invocation.tool_calls:
+            raise RuntimeError(
+                f"unresolved tool calls: {_tool_call_names(invocation.tool_calls)}"
+            )
+        built = self._report_builder(node_key, delegation.role, invocation)
+        report = built if isinstance(built, AgentReport) else await built
+        report = report.model_copy(
+            update={
+                "execution_id": execution_id,
+                "trace_id": trace_id,
+                "harness_id": harness_id,
+                "lease_token": lease_token,
+            }
+        )
+        # A team member may be only one partial contribution. Task-level
+        # verification stays on the outer node episode; the child GateResult
+        # still proves execution integrity and any persisted child gate policy.
+        return AgentNodeInvocationResult(
+            report=report,
+            model_invocations=model_invocations,
+            tool_evidence=tool_evidence,
+        )
+
     async def _dispatch_direct(
         self,
         *,
@@ -239,9 +323,10 @@ class AgentNodeInvoker:
         system: str,
         tools: list[ToolSpec] | None,
         role: str,
+        harness_id: str,
         collaboration_request: CollaborationExecutionRequest,
     ) -> InvocationResult:
-        del collaboration_request
+        del collaboration_request, harness_id
         return await self._execution.invoke_model(
             session_id=session_id,
             node_key=node_key,
@@ -265,9 +350,12 @@ class AgentNodeInvoker:
         system: str,
         tools: list[ToolSpec] | None,
         role: str,
+        harness_id: str,
         collaboration_request: CollaborationExecutionRequest,
     ) -> InvocationResult:
-        del collaboration_request
+        child_harness = collaboration_request.child_harness
+        if child_harness is None:
+            raise RuntimeError("subagent execution requires the selected Harness")
         return await self._execution.invoke_subagent(
             session_id=session_id,
             node_key=node_key,
@@ -277,6 +365,9 @@ class AgentNodeInvoker:
             system=system,
             tools=tools,
             role=role,
+            harness_id=harness_id,
+            node_config=collaboration_request.node_config,
+            child_harness=child_harness,
         )
 
     async def _dispatch_team(
@@ -290,9 +381,22 @@ class AgentNodeInvoker:
         system: str,
         tools: list[ToolSpec] | None,
         role: str,
+        harness_id: str,
         collaboration_request: CollaborationExecutionRequest,
     ) -> CollaborationInvocationResult:
-        del session_id, node_key, execution_id, trace_id, messages, system, tools, role
+        if collaboration_request.child_harness is None:
+            raise RuntimeError("team execution requires the selected Harness")
+        del (
+            session_id,
+            node_key,
+            execution_id,
+            trace_id,
+            messages,
+            system,
+            tools,
+            role,
+            harness_id,
+        )
         return await self._collaboration.invoke_team(collaboration_request)
 
 

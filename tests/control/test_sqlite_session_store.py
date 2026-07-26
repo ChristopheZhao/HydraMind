@@ -22,8 +22,10 @@ from hydramind.control import (
     TransitionAuthorizationScope,
     WorkflowBlueprint,
     WorkflowNodeSpec,
+    durable_interaction_id,
 )
 from hydramind.gating import GateRegistry
+from hydramind.kernel.contracts import TurnStatus
 
 
 def _blueprint() -> WorkflowBlueprint:
@@ -52,6 +54,26 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
 
     created = await service.create_session(_blueprint(), input_payload={"topic": "x"})
     await service.mark_session_running(created.id)
+    plane = ControlPlane(service)
+    interaction_id = durable_interaction_id(created.id, "plan")
+    await plane.start_interaction(
+        created.id,
+        interaction_id=interaction_id,
+        node_key="plan",
+        execution_id="exec-before-cancel",
+        team_id="team-before-cancel",
+        protocol_mode="team",
+        topology="pipeline",
+        member_ids=("writer",),
+    )
+    leased = await plane.grant_turn_lease(
+        created.id,
+        interaction_id=interaction_id,
+        turn_index=0,
+        agent_id="writer",
+        owner="worker-before-cancel",
+    )
+    assert leased.turn_by_index(0).turn_lease_token is not None
     await service.cancel_session(created.id)
 
     reloaded_service = SessionService(SqliteSessionStore(db_path))
@@ -60,6 +82,12 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
     assert reloaded.status is SessionStatus.CANCELLED
     assert reloaded.input_payload == {"topic": "x"}
     assert reloaded.summary_output == {}
+    cancelled_turn = reloaded.durable_interactions[interaction_id].turn_by_index(0)
+    assert cancelled_turn is not None
+    assert cancelled_turn.status is TurnStatus.PENDING
+    assert cancelled_turn.turn_lease_token is None
+    assert cancelled_turn.turn_lease_owner is None
+    assert cancelled_turn.turn_lease_expires_at is None
     assert await store.all_ids() == [created.id]
 
 

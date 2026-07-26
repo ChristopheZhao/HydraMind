@@ -8,17 +8,27 @@ import pytest
 
 import hydramind.orchestration.collaboration as collaboration_module
 import hydramind.orchestration.collaboration_contracts as collaboration_contracts
-from hydramind.control import InteractionLogEventKind, InteractionLogRecord
+from hydramind.control import (
+    BUILTIN_NO_GATE_POLICY,
+    BUILTIN_REQUIRED_GATE_POLICY,
+    ControlPlane,
+    ExecutionLeaseMode,
+    InMemorySessionStore,
+    InteractionLogEventKind,
+    InteractionLogRecord,
+    SessionService,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
+)
+from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
     Message,
     MessageRole,
     ModelHint,
     StopReason,
-    ToolResultBlock,
     ToolSpec,
 )
-from hydramind.harness.base import ToolCall
 from hydramind.harness.provider import ModelProvider
 from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec
 from hydramind.memory import (
@@ -35,9 +45,6 @@ from hydramind.orchestration.collaboration import (
 )
 from hydramind.orchestration.collaboration_logging import NativeTeamInteractionLogger
 from hydramind.orchestration.collaboration_team import NativeTeamExecutor
-from hydramind.orchestration.execution_harness import ProviderExecutionHarnessRuntime
-from hydramind.orchestration.subagent_spawn import SubagentSpawner
-from hydramind.tools import ToolContext
 
 
 class _RecordingHarness(ModelProvider):
@@ -103,7 +110,11 @@ class _SeedRecordingHarness(ModelProvider):
     ) -> InvocationResult:
         del system, tools, model_hint, max_tokens
         role = role or "unknown"
-        self.seed_by_role[role] = tuple(messages[:-1])
+        self.seed_by_role[role] = tuple(
+            message
+            for message in messages
+            if message.role is MessageRole.ASSISTANT
+        )
         return InvocationResult(
             provider_id=self.name,
             content=f"done-{role}",
@@ -122,6 +133,82 @@ class _SeedRecordingHarness(ModelProvider):
     def context_limit(self, role: str | None = None) -> int:
         del role
         return 10_000
+
+
+async def _wired_team_request(
+    *,
+    backend: ModelProvider,
+    team: TeamSpec,
+    emitter: Emitter | None = None,
+    record_interaction_event=None,
+    tools: list[ToolSpec] | None = None,
+) -> tuple[CollaborationExecutor, CollaborationExecutionRequest]:
+    """Wire an executor through the real child Harness and Control boundary."""
+
+    service = SessionService(InMemorySessionStore())
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            (),
+            profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
+    node_config = {
+        "execution_mode": "team",
+        "mas_team": team.model_dump(mode="json"),
+        "tools": [tool.name for tool in tools or ()],
+    }
+    workflow = WorkflowBlueprint(
+        name=f"{team.id}-workflow",
+        nodes=(
+            WorkflowNodeSpec(
+                key="collaborate",
+                role="coordinator",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+                config=node_config,
+            ),
+        ),
+    )
+    agent = OrchestratorAgent(
+        provider=backend,
+        control=control,
+        workflow=workflow,
+        emitter=emitter,
+    )
+    session = await agent.start_session()
+    trace_id = "trace"
+    execution = await control.open_node_execution(
+        session.id,
+        "collaborate",
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id=trace_id,
+    )
+    executor = CollaborationExecutor(
+        execution=agent._execution,
+        model_hint=ModelHint.BALANCED,
+        emit_trace=agent._execution.emit_trace,
+        record_interaction_event=(
+            record_interaction_event
+            if record_interaction_event is not None
+            else control.record_interaction_event
+        ),
+    )
+    request = CollaborationExecutionRequest(
+        session_id=session.id,
+        node_key="collaborate",
+        execution_id=execution.id,
+        trace_id=trace_id,
+        messages=[Message(role=MessageRole.USER, content="work")],
+        system="system",
+        tools=tools,
+        agent_role="coordinator",
+        node_config=node_config,
+        harness_id=agent._execution_harness.name,
+        child_harness=agent._execution_harness,
+    )
+    return executor, request
 
 
 async def _collect_team_events(
@@ -148,33 +235,6 @@ async def _collect_team_events(
 
     emitter = Emitter([_Collector()])
 
-    async def emit_trace(
-        kind: ObservationEventKind,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        detail: dict[str, Any] | None = None,
-        level: str = "info",
-        actor: str | None = None,
-    ) -> None:
-        await emitter.emit(
-            ObservationEvent(
-                kind=kind,
-                session_id=session_id,
-                node_key=node_key,
-                execution_id=execution_id,
-                trace_id=trace_id,
-                level=level,
-                actor=actor,
-                detail=detail or {},
-            )
-        )
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
     async def record_interaction_event(
         record: InteractionLogRecord,
     ) -> InteractionLogRecord:
@@ -183,33 +243,19 @@ async def _collect_team_events(
         records.append(record)
         return record
 
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(backend)),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
-        record_interaction_event=(
-            record_interaction_event if records is not None else None
-        ),
-    )
     team = TeamSpec(
         id=f"{topology}-events-team",
         members=members,
         protocol=protocol or {"topology": topology},
         workspace=workspace,
     )
-    request = CollaborationExecutionRequest(
-        session_id="sess",
-        node_key="collaborate",
-        execution_id="exec",
-        trace_id="trace",
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
-        tools=None,
-        agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
+    executor, request = await _wired_team_request(
+        backend=backend,
+        team=team,
+        emitter=emitter,
+        record_interaction_event=(
+            record_interaction_event if records is not None else None
+        ),
     )
     await executor.invoke_team(request)
     return collected
@@ -238,12 +284,15 @@ async def test_multi_member_interaction_emits_per_member_turn_events() -> None:
     assert [e.actor for e in messages] == ["writer", "reviewer"]
     # Per-turn detail carries interaction identity + turn index (DEV-34).
     assert [e.detail["turn_index"] for e in started] == [0, 1]
-    assert all(
-        e.detail["interaction_id"] == "interaction-sess-collaborate" for e in started
-    )
-    # Backward-compat: the MODEL_INVOKE pair is still emitted.
+    assert len({e.detail["interaction_id"] for e in started}) == 1
+    # The team envelope remains observable separately from child model calls.
     assert (
-        sum(1 for e in events if e.kind is ObservationEventKind.MODEL_INVOKE_STARTED)
+        sum(
+            1
+            for e in events
+            if e.kind is ObservationEventKind.MODEL_INVOKE_STARTED
+            and e.detail.get("execution_mode") == "team"
+        )
         == 1
     )
 
@@ -296,13 +345,11 @@ async def test_native_team_records_control_owned_interaction_log() -> None:
         InteractionLogEventKind.MESSAGE_SENT,
         InteractionLogEventKind.INTERACTION_COMPLETED,
     ]
-    assert {record.session_id for record in records} == {"sess"}
+    assert len({record.session_id for record in records}) == 1
     assert {record.node_key for record in records} == {"collaborate"}
-    assert {record.execution_id for record in records} == {"exec"}
+    assert len({record.execution_id for record in records}) == 1
     assert {record.trace_id for record in records} == {"trace"}
-    assert {record.interaction_id for record in records} == {
-        "interaction-sess-collaborate"
-    }
+    assert len({record.interaction_id for record in records}) == 1
     assert {record.team_id for record in records} == {"pipeline-events-team"}
     assert {record.workspace_id for record in records} == {"draft-room"}
 
@@ -344,6 +391,8 @@ async def test_interaction_log_records_bounded_message_preview() -> None:
         tools=None,
         agent_role="coordinator",
         node_config={"mas_team": team.model_dump(mode="json")},
+        harness_id="HydraMindExecutionHarness",
+        child_harness=None,
     )
 
     await NativeTeamInteractionLogger(record_interaction_event).message_sent(
@@ -391,41 +440,6 @@ async def test_agent_turn_observer_writes_agent_scoped_memory() -> None:
     store = InMemoryMemoryStore()
     emitter = Emitter([AgentTurnMemoryObserver(MemoryWriteAuthority(store))])
 
-    async def emit_trace(
-        kind: ObservationEventKind,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        detail: dict[str, Any] | None = None,
-        level: str = "info",
-        actor: str | None = None,
-    ) -> None:
-        await emitter.emit(
-            ObservationEvent(
-                kind=kind,
-                session_id=session_id,
-                node_key=node_key,
-                execution_id=execution_id,
-                trace_id=trace_id,
-                level=level,
-                actor=actor,
-                detail=detail or {},
-            )
-        )
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(backend)),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
-    )
     team = TeamSpec(
         id="agent-memory-team",
         members=(
@@ -434,16 +448,10 @@ async def test_agent_turn_observer_writes_agent_scoped_memory() -> None:
         ),
         protocol={"topology": "pipeline"},
     )
-    request = CollaborationExecutionRequest(
-        session_id="sess",
-        node_key="collaborate",
-        execution_id="exec",
-        trace_id="trace",
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
-        tools=None,
-        agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
+    executor, request = await _wired_team_request(
+        backend=backend,
+        team=team,
+        emitter=emitter,
     )
 
     await executor.invoke_team(request)
@@ -462,30 +470,6 @@ async def _run_team_topology(
 ) -> tuple[_SeedRecordingHarness, InvocationResult]:
     backend = _SeedRecordingHarness()
 
-    async def emit_trace(
-        kind: ObservationEventKind,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        detail: dict[str, Any] | None = None,
-        level: str = "info",
-        actor: str | None = None,
-    ) -> None:
-        del kind, session_id, node_key, execution_id, trace_id, detail, level, actor
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(backend)),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
-    )
     team = TeamSpec(
         id=f"{topology}-team",
         members=(
@@ -494,17 +478,7 @@ async def _run_team_topology(
         ),
         protocol={"topology": topology},
     )
-    request = CollaborationExecutionRequest(
-        session_id="sess",
-        node_key="collaborate",
-        execution_id="exec",
-        trace_id="trace",
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
-        tools=None,
-        agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
-    )
+    executor, request = await _wired_team_request(backend=backend, team=team)
     result = await executor.invoke_team(request)
     return backend, result
 
@@ -539,30 +513,6 @@ async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> N
     # the coordinator's output (distinct from COLLECT's all-member list).
     backend = _SeedRecordingHarness()
 
-    async def emit_trace(
-        kind: ObservationEventKind,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        detail: dict[str, Any] | None = None,
-        level: str = "info",
-        actor: str | None = None,
-    ) -> None:
-        del kind, session_id, node_key, execution_id, trace_id, detail, level, actor
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(backend)),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
-    )
     team = TeamSpec(
         id="coordinator-team",
         members=(
@@ -576,17 +526,7 @@ async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> N
             "coordinator_id": "lead",
         },
     )
-    request = CollaborationExecutionRequest(
-        session_id="sess",
-        node_key="collaborate",
-        execution_id="exec",
-        trace_id="trace",
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
-        tools=None,
-        agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
-    )
+    executor, request = await _wired_team_request(backend=backend, team=team)
 
     result = await executor.invoke_team(request)
 
@@ -622,42 +562,8 @@ async def _run_team(
 ) -> tuple[_SeedRecordingHarness, InvocationResult]:
     backend = _SeedRecordingHarness()
 
-    async def emit_trace(
-        kind: ObservationEventKind,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        detail: dict[str, Any] | None = None,
-        level: str = "info",
-        actor: str | None = None,
-    ) -> None:
-        del kind, session_id, node_key, execution_id, trace_id, detail, level, actor
-
-    async def execute_tool_round(**_: Any) -> list[ToolResultBlock]:
-        raise AssertionError("no tool calls expected")
-
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(backend)),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
-    )
     team = TeamSpec(id="mode-team", members=members, protocol=protocol)
-    request = CollaborationExecutionRequest(
-        session_id="sess",
-        node_key="collaborate",
-        execution_id="exec",
-        trace_id="trace",
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
-        tools=None,
-        agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
-    )
+    executor, request = await _wired_team_request(backend=backend, team=team)
     result = await executor.invoke_team(request)
     return backend, result
 
@@ -826,55 +732,11 @@ async def test_team_execution_filters_tools_per_member() -> None:
     backend = _RecordingHarness()
     events: list[tuple[ObservationEventKind, dict[str, Any]]] = []
 
-    async def emit_trace(
-        kind: ObservationEventKind,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        detail: dict[str, Any] | None = None,
-        level: str = "info",
-        actor: str | None = None,
-    ) -> None:
-        del session_id, node_key, execution_id, trace_id, level, actor
-        events.append((kind, detail or {}))
+    class _Collector:
+        async def on_event(self, event: ObservationEvent) -> None:
+            events.append((event.kind, event.detail))
 
-    async def execute_tool_round(
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        tool_calls: tuple[ToolCall, ...],
-        round_no: int,
-        tools: list[ToolSpec],
-        agent_role: str,
-        tool_context: ToolContext,
-        origin: dict[str, Any] | None,
-    ) -> list[ToolResultBlock]:
-        del (
-            session_id,
-            node_key,
-            execution_id,
-            trace_id,
-            tool_calls,
-            round_no,
-            tools,
-            agent_role,
-            tool_context,
-            origin,
-        )
-        raise AssertionError("tool-drain callback should not run without tool calls")
-
-    executor = CollaborationExecutor(
-        subagent_spawner=SubagentSpawner.from_runtime(ProviderExecutionHarnessRuntime(backend)),
-        model_hint=ModelHint.BALANCED,
-        max_tool_rounds=2,
-        emit_trace=emit_trace,
-        execute_tool_round=execute_tool_round,
-        tool_context_for=lambda node_key, role: ToolContext(node_key=node_key, role=role),
-    )
+    emitter = Emitter([_Collector()])
     team = TeamSpec(
         id="tool-team",
         tools=("search.web", "image.generate"),
@@ -883,19 +745,14 @@ async def test_team_execution_filters_tools_per_member() -> None:
             AgentSpec(id="designer", role="designer", tools=("image.generate",)),
         ),
     )
-    request = CollaborationExecutionRequest(
-        session_id="sess",
-        node_key="collaborate",
-        execution_id="exec",
-        trace_id="trace",
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
+    executor, request = await _wired_team_request(
+        backend=backend,
+        team=team,
+        emitter=emitter,
         tools=[
             ToolSpec(name="search.web", description="search"),
             ToolSpec(name="image.generate", description="image"),
         ],
-        agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
     )
 
     result = await executor.invoke_team(request)
@@ -909,4 +766,5 @@ async def test_team_execution_filters_tools_per_member() -> None:
         detail["execution_mode"]
         for kind, detail in events
         if kind is ObservationEventKind.MODEL_INVOKE_STARTED
+        and "execution_mode" in detail
     ] == ["team"]
