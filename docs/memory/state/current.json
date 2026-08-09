@@ -1,18 +1,18 @@
 {
   "version": 1,
-  "updated_at": "2026-07-26T02:23:49Z",
-  "plan_id": "PLAN-20260718-002",
+  "updated_at": "2026-08-09T15:43:54Z",
+  "plan_id": "PLAN-20260726-001",
   "topic_id": null,
-  "stage": "S4 CHK-S4-A passed; final evidence commit authorized",
-  "goal": "Close S4 with one Control-owned durable native MAS child authority chain and no governance or S5 side path.",
+  "stage": "completed",
+  "goal": "Keep accepted S1-S4 integrated while correcting remaining agent decision, execution truth, and runtime SoT roots without bypass expansion.",
   "blockers": [],
-  "next_action": "Commit the final checkpoint, independent review, gate and memory evidence; report that Git SHA as the final accepted head without a self-referential follow-up commit.",
-  "last_event_id": "EVT-20260726022349-0008",
+  "next_action": "Owner selects at most one of PLAN-20260809-001/002/003; then accept its execution contract before any worktree or production change.",
+  "last_event_id": "EVT-20260809154354-0010",
   "anchors": {
-    "branch": "codex/plan-20260718-002-s4",
-    "head_sha": "90285a769b2cc7c65092319c3d5caa25d9c96fe6",
-    "base_sha": "3811be67f5028a964b30911653a04a795d91ae20",
-    "files_fingerprint": "8b9a0b058f0895342bee98fdeb5f961b87e4d575",
+    "branch": "main",
+    "head_sha": "fd73ba5a5963126da97b79b5cfb1b443c5dd2dc8",
+    "base_sha": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
+    "files_fingerprint": null,
     "source": "git"
   }
 }

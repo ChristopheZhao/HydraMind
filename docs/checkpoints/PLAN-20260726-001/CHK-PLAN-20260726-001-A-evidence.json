@@ -1,0 +1,50 @@
+{
+  "plan_id": "PLAN-20260726-001",
+  "checkpoint": "CHK-PLAN-20260726-001-A",
+  "acceptance_target": "Confirm that main exactly contains accepted S1-S4 and still has one Control-owned agentic MAS authority chain without S5 expansion.",
+  "contract_ref": "dev-notes/plans/PLAN-20260726-001-contract.md",
+  "evidence_refs": [
+    "dev-notes/plans/active/PLAN-20260726-001.md",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-A-evidence.json",
+    "docs/checkpoints/PLAN-20260718-002/CHK-S4-A-acceptance-review.json",
+    "tests/control/test_child_execution_admission.py",
+    "tests/control/test_child_execution_commit.py",
+    "tests/orchestration/test_s4_owner_boundary_red.py",
+    "tests/contract/test_architecture_invariants.py"
+  ],
+  "changed_artifact_paths": [
+    "docs/checkpoints/PLAN-20260726-001/CHK-PLAN-20260726-001-A-checklist.md",
+    "docs/checkpoints/PLAN-20260726-001/CHK-PLAN-20260726-001-A-evidence.json",
+    "docs/checkpoints/PLAN-20260726-001/CHK-PLAN-20260726-001-A-acceptance-review.json",
+    "docs/checkpoints/PLAN-20260726-001/CHK-PLAN-20260726-001-A-gate.json"
+  ],
+  "negative_cases": [
+    "No child model/tool effect before Control persists delegation, attempt, turn and lease.",
+    "No child success without immutable GateResult authorization and atomic Control commit.",
+    "No provider-owned child loop, raw success recorder or Orchestration-owned durable state.",
+    "No late, cancelled, stale or mismatched child result may revive success."
+  ],
+  "declared_out_of_scope": [
+    "queue/outbox and cross-store convergence",
+    "memory/observer convergence",
+    "live-provider acceptance or provider expansion",
+    "new scheduler, topology or child state machine",
+    "Manifest, digest or release ledger"
+  ],
+  "executor_summary": "WP0/WP1 exactly fast-forwarded main to fd73ba5; WP2 verified the accepted authority chain without production changes. WP3 is read-only and uses zero auto-fix. Git remains the only version fact.",
+  "git_identity": {
+    "head": "fd73ba5a5963126da97b79b5cfb1b443c5dd2dc8",
+    "parent": "90285a769b2cc7c65092319c3d5caa25d9c96fe6",
+    "tree": "7a0263bdcfecd65a904fd83f62f472d3b8a93310",
+    "orig_head": "b59831436d01ca3d6a07a8f1ca41c4839bab73bc",
+    "integration": "single fast-forward"
+  },
+  "wp2_results": {
+    "integration_authority_matrix": "110 passed",
+    "raw_full": "991 passed, 7 exact accepted baseline failures",
+    "comparable_full": "991 passed, 7 deselected",
+    "ruff": "pass",
+    "mypy_strict": "pass",
+    "diff_check": "pass"
+  }
+}
