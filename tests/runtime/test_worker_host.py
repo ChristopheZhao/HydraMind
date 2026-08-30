@@ -1005,7 +1005,7 @@ async def test_worker_goal_once_halts_when_typed_quality_evidence_is_incomplete(
     assert verifier_gate.reason_code == "verifier_coverage_mismatch"
 
 
-async def test_create_queued_goal_session_persists_runtime_overrides(
+async def test_create_queued_goal_session_persists_resolved_execution_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "overrides-enqueue.sqlite"
@@ -1030,15 +1030,18 @@ async def test_create_queued_goal_session_persists_runtime_overrides(
     )
     stored = await SqliteSessionStore(store_path).get(session.id)
     assert stored is not None
-    overrides = stored.metadata.get("runtime_overrides")
-    assert overrides == {
-        "enable_episodic_memory": True,
-        "enable_agent_memory": True,
-        "max_tool_rounds": 8,
-    }
+    assert "runtime_overrides" not in stored.metadata
+    profile = stored.effective_execution_profile
+    assert profile is not None
+    assert profile.enable_episodic_memory is True
+    assert profile.enable_agent_memory is True
+    assert profile.memory_store_kind == "memory"
+    assert profile.memory_store_path is None
+    assert profile.max_tool_rounds == 8
+    assert profile.max_auto_repairs == 1
 
 
-async def test_create_queued_goal_session_persists_memory_store_overrides(
+async def test_create_queued_goal_session_persists_resolved_memory_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "memory-overrides.sqlite"
@@ -1063,11 +1066,15 @@ async def test_create_queued_goal_session_persists_memory_store_overrides(
 
     stored = await SqliteSessionStore(store_path).get(session.id)
     assert stored is not None
-    assert stored.metadata.get("runtime_overrides") == {
-        "enable_agent_memory": True,
-        "memory_store_kind": "sqlite",
-        "memory_store_path": str(memory_path),
-    }
+    assert "runtime_overrides" not in stored.metadata
+    profile = stored.effective_execution_profile
+    assert profile is not None
+    assert profile.enable_episodic_memory is False
+    assert profile.enable_agent_memory is True
+    assert profile.memory_store_kind == "sqlite"
+    assert profile.memory_store_path == str(memory_path)
+    assert profile.max_tool_rounds == 4
+    assert profile.max_auto_repairs == 1
 
 
 def _build_semantic_runtime_bundle_capture(
@@ -1086,7 +1093,7 @@ def _build_semantic_runtime_bundle_capture(
     return captured
 
 
-async def test_worker_goal_once_inherits_persisted_runtime_overrides(
+async def test_worker_goal_once_inherits_admitted_execution_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "worker-inherits-overrides.sqlite"
@@ -1119,7 +1126,7 @@ async def test_worker_goal_once_inherits_persisted_runtime_overrides(
     )
 
     captured = _build_semantic_runtime_bundle_capture(monkeypatch)
-    # Worker did NOT pass the flags — must inherit from session metadata.
+    # Worker omitted the optional assertions and must use the admitted profile.
     await run_queued_goal_session_once(
         session_id=session.id,
         provider_name="scripted",
@@ -1127,8 +1134,6 @@ async def test_worker_goal_once_inherits_persisted_runtime_overrides(
         session_store_kind="sqlite",
         store_path=store_path,
         planner_name="model",
-        enable_episodic_memory=False,
-        enable_agent_memory=False,
     )
     assert captured, "build_goal_runtime_bundle must be invoked once"
     kwargs = captured[-1]
@@ -1147,55 +1152,38 @@ async def test_worker_goal_once_inherits_persisted_runtime_overrides(
     assert entries
 
 
-async def test_persisted_overrides_missing_session_degrades_with_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A genuinely absent session means defaults — quietly, but logged.
-
-    Regression for PLAN-20260612-001 D2: the loader swallowed every exception,
-    so a missing session and a broken store were indistinguishable.
-    """
-    from hydramind.runtime_queue_goal import _persisted_runtime_overrides
-
-    store = InMemorySessionStore()
-    with caplog.at_level("WARNING", logger="hydramind.runtime.queue_goal"):
-        overrides = await _persisted_runtime_overrides(store, "no-such-session")
-
-    assert overrides == {}
-    assert any(
-        "no-such-session" in record.getMessage() for record in caplog.records
-    ), "missing session must leave a warning trail"
-
-
-async def test_persisted_overrides_propagates_store_failures() -> None:
-    """A failing store must propagate so the delivery is retried (D2).
-
-    Silently returning {} would run the queued goal with default runtime
-    configuration instead of the persisted one.
-    """
-    from hydramind.runtime_queue_goal import _persisted_runtime_overrides
-
+async def test_goal_worker_store_failure_is_nacked_for_retry() -> None:
     class BrokenStore(InMemorySessionStore):
         async def get(self, session_id: str) -> RuntimeSession | None:
             raise RuntimeError("store unavailable")
 
-    with pytest.raises(RuntimeError, match="store unavailable"):
-        await _persisted_runtime_overrides(BrokenStore(), "any-session")
+    result = await run_queued_goal_session_once(
+        session_id="any-session",
+        provider=MockProvider(),
+        env_file=None,
+        session_store=BrokenStore(),
+    )
+
+    assert result.status == "error"
+    assert result.delivery_action is WorkerDeliveryAction.NACK_RETRY
+    assert result.error_type == "RuntimeError"
 
 
-async def test_persisted_overrides_never_swallows_cancellation() -> None:
-    """CancelledError must pass through the override loader untouched (D2)."""
-    from hydramind.runtime_queue_goal import _persisted_runtime_overrides
-
+async def test_goal_worker_authoritative_read_never_swallows_cancellation() -> None:
     class CancelledStore(InMemorySessionStore):
         async def get(self, session_id: str) -> RuntimeSession | None:
             raise asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
-        await _persisted_runtime_overrides(CancelledStore(), "any-session")
+        await run_queued_goal_session_once(
+            session_id="any-session",
+            provider=MockProvider(),
+            env_file=None,
+            session_store=CancelledStore(),
+        )
 
 
-async def test_worker_goal_once_cli_flag_overrides_persisted_false(
+async def test_worker_goal_once_rejects_explicit_mismatch_without_effect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "worker-cli-overrides.sqlite"
@@ -1218,13 +1206,15 @@ async def test_worker_goal_once_cli_flag_overrides_persisted_false(
         store_path=store_path,
         planner_name="model",
     )
-    stored = await SqliteSessionStore(store_path).get(session.id)
+    store = SqliteSessionStore(store_path)
+    stored = await store.get(session.id)
     assert stored is not None
-    # Default (no overrides) — nothing persisted.
-    assert stored.metadata.get("runtime_overrides") is None
+    assert "runtime_overrides" not in stored.metadata
+    before = stored.model_dump(mode="json")
+    invocations_before = len(backend.invocations)
 
     captured = _build_semantic_runtime_bundle_capture(monkeypatch)
-    await run_queued_goal_session_once(
+    result = await run_queued_goal_session_once(
         session_id=session.id,
         provider_name="scripted",
         env_file=None,
@@ -1235,11 +1225,14 @@ async def test_worker_goal_once_cli_flag_overrides_persisted_false(
         enable_agent_memory=True,
         max_tool_rounds=12,
     )
-    assert captured
-    kwargs = captured[-1]
-    assert kwargs["enable_episodic_memory"] is True
-    assert kwargs["enable_agent_memory"] is True
-    assert kwargs["max_tool_rounds"] == 12
+    assert result.status == "error"
+    assert result.delivery_action is WorkerDeliveryAction.NACK_RETRY
+    assert result.error_type == "GoalExecutionBindingError"
+    assert captured == []
+    assert len(backend.invocations) == invocations_before
+    refreshed = await store.get(session.id)
+    assert refreshed is not None
+    assert refreshed.model_dump(mode="json") == before
 
 
 async def test_worker_goal_once_defaults_off_when_neither_side_specifies(
@@ -1278,8 +1271,8 @@ async def test_worker_goal_once_defaults_off_when_neither_side_specifies(
     kwargs = captured[-1]
     assert kwargs["enable_episodic_memory"] is False
     assert kwargs["enable_agent_memory"] is False
-    assert kwargs["max_tool_rounds"] is None
-    assert kwargs["max_auto_repairs"] is None
+    assert kwargs["max_tool_rounds"] == 4
+    assert kwargs["max_auto_repairs"] == 1
 
 
 async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(

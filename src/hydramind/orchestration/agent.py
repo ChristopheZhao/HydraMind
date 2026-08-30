@@ -24,11 +24,13 @@ from hydramind.control.episode_contracts import (
     SessionTransitionProposal,
 )
 from hydramind.control.models import (
+    EffectiveExecutionProfile,
     GateDecisionInput,
     RuntimeSession,
     WorkflowBlueprint,
 )
 from hydramind.control.states import ExecutionLeaseMode, NodeStatus, SessionStatus
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.harness.base import ModelHint
 from hydramind.harness.provider import ModelProvider
 from hydramind.observability import (
@@ -74,10 +76,15 @@ __all__ = [
     "ExecutionHarnessFactory",
     "OrchestratorAgent",
     "ReportBuilder",
+    "StaticExecutionBindingError",
     "ToolProvider",
     "ToolRunner",
     "default_report_builder",
 ]
+
+
+class StaticExecutionBindingError(RuntimeError):
+    """A static runtime does not match the session facts fixed at admission."""
 
 
 @dataclass(frozen=True)
@@ -124,6 +131,7 @@ class OrchestratorAgent:
         max_steps: int = 100,
         memory_retriever: MemoryContextRetriever | None = None,
         execution_harness_factory: ExecutionHarnessFactory | None = None,
+        effective_execution_profile: EffectiveExecutionProfile | None = None,
     ) -> None:
         self._provider = provider
         self._control = control
@@ -132,6 +140,7 @@ class OrchestratorAgent:
         self._model_hint = model_hint
         self._max_tool_rounds = max_tool_rounds
         self._max_steps = max_steps
+        self._effective_execution_profile = effective_execution_profile
         self._execution_harness_runtime = ProviderExecutionHarnessRuntime(self._provider)
         # ADR-0012: the harness DECLARES the sub-agent capability policy
         # (``execution_harness_runtime.capabilities``); ORCHESTRATION owns the
@@ -211,6 +220,7 @@ class OrchestratorAgent:
             self._workflow,
             input_payload=input_payload,
             metadata=metadata,
+            effective_execution_profile=self._effective_execution_profile,
         )
 
     async def run_session(
@@ -224,7 +234,7 @@ class OrchestratorAgent:
         """Drive the session forward until terminal or gate halt."""
         last_decision: RuntimeDecision | None = None
         for _ in range(self._max_steps):
-            session = await self._control.service.get_session(session_id)
+            session = await self._get_execution_session(session_id)
             if session.status in {
                 SessionStatus.COMPLETED,
                 SessionStatus.FAILED,
@@ -264,7 +274,7 @@ class OrchestratorAgent:
                 actor=execution_owner,
             )
             if recovered:
-                session = await self._control.service.get_session(session_id)
+                session = await self._get_execution_session(session_id)
 
             # S5b: recover expired DURABLE TURN leases on the same scheduling
             # pass, so a crashed mid-interaction turn (a member turn whose lease
@@ -274,7 +284,7 @@ class OrchestratorAgent:
             # actor/owner arg, unlike the node-execution recovery above.
             recovered_turns = await self._control.recover_expired_turn_leases(session_id)
             if recovered_turns:
-                session = await self._control.service.get_session(session_id)
+                session = await self._get_execution_session(session_id)
 
             ready = self._graph.ready_nodes(session)
             if not ready:
@@ -383,12 +393,43 @@ class OrchestratorAgent:
         decision: GateDecisionInput | None = None,
     ) -> RuntimeDecision:
         if decision is not None:
+            await self._get_execution_session(session_id)
             applied = await self._control.apply_decision(session_id, decision)
             if applied.kind is not RuntimeDecisionKind.CONTINUE:
                 return applied
         return await self.run_session(session_id)
 
     # ---- internal ----------------------------------------------------------
+
+    async def _get_execution_session(self, session_id: str) -> RuntimeSession:
+        session = await self._control.service.get_session(session_id)
+        self._validate_static_execution_binding(session)
+        return session
+
+    def _validate_static_execution_binding(self, session: RuntimeSession) -> None:
+        current_profile = self._effective_execution_profile
+        if current_profile is None:
+            return
+        if workflow_blueprint_digest(session.workflow_blueprint) != session.workflow_digest:
+            raise StaticExecutionBindingError(
+                "static execution binding mismatch: persisted workflow digest is invalid"
+            )
+        if session.workflow_blueprint != self._workflow:
+            raise StaticExecutionBindingError(
+                "static execution binding mismatch: current workflow differs from admission"
+            )
+        admitted_profile = session.effective_execution_profile
+        if admitted_profile is None:
+            raise StaticExecutionBindingError(
+                "static execution binding missing: no admitted effective execution profile"
+            )
+        if (
+            admitted_profile != current_profile
+            or admitted_profile.canonical_identity != current_profile.canonical_identity
+        ):
+            raise StaticExecutionBindingError(
+                "static execution binding mismatch: current prompt identity differs from admission"
+            )
 
     def _dispatch_table(
         self,

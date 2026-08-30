@@ -371,8 +371,8 @@ def handle_worker(args: argparse.Namespace) -> int:
                 allowed_process_argv_prefixes=_parse_process_argv_prefixes(
                     args.allow_process_argv_prefix
                 ),
-                enable_episodic_memory=bool(args.enable_episodic_memory),
-                enable_agent_memory=bool(args.enable_agent_memory),
+                enable_episodic_memory=args.enable_episodic_memory,
+                enable_agent_memory=args.enable_agent_memory,
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=getattr(args, "max_tool_rounds", None),

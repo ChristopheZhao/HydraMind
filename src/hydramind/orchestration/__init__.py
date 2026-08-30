@@ -27,6 +27,7 @@ from hydramind.mas import (
 from hydramind.orchestration.agent import (
     OrchestratorAgent,
     ReportBuilder,
+    StaticExecutionBindingError,
     ToolProvider,
     default_report_builder,
 )
@@ -91,6 +92,7 @@ __all__ = [
     "SemanticRubric",
     "SemanticRubricCheck",
     "SharedWorkspace",
+    "StaticExecutionBindingError",
     "StoreMemoryContextRetriever",
     "TaskContractVerifierRunner",
     "TeamSpec",

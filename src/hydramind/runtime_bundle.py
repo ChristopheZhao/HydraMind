@@ -9,6 +9,7 @@ from typing import Any
 
 from hydramind.control import (
     ControlPlane,
+    EffectiveExecutionProfile,
     GoalArtifactQualityContract,
     SessionService,
     SessionStore,
@@ -55,6 +56,7 @@ class RuntimeBundle:
 
     workflow_path: Path
     blueprint: WorkflowBlueprint
+    effective_execution_profile: EffectiveExecutionProfile
     service: SessionService
     control: ControlPlane
     provider: ModelProvider
@@ -68,6 +70,7 @@ class GoalRuntimeBundle:
 
     service: SessionService
     control: ControlPlane
+    effective_execution_profile: EffectiveExecutionProfile
     provider: ModelProvider
     emitter: Emitter | None
     agent: GoalDrivenOrchestratorAgent
@@ -107,12 +110,35 @@ def build_goal_runtime_bundle(
 ) -> GoalRuntimeBundle:
     if env_file is not None:
         load_env_file(env_file)
+    if memory_store is None and memory_store_kind is None and memory_store_path is not None:
+        raise ValueError("--memory-store-path requires --memory-store")
+    resolved_max_tool_rounds = max_tool_rounds if max_tool_rounds is not None else 4
+    resolved_max_auto_repairs = max_auto_repairs if max_auto_repairs is not None else 1
+    resolved_memory_store_kind = memory_store_kind
+    if (
+        memory_store is None
+        and resolved_memory_store_kind is None
+        and (enable_episodic_memory or enable_agent_memory)
+    ):
+        resolved_memory_store_kind = "memory"
+    goal_prompts = PromptLibrary()
+    effective_execution_profile = EffectiveExecutionProfile(
+        external_prompt_identity=goal_prompts.canonical_identity(),
+        enable_episodic_memory=enable_episodic_memory,
+        enable_agent_memory=enable_agent_memory,
+        memory_store_kind=resolved_memory_store_kind,
+        memory_store_path=(
+            str(Path(memory_store_path)) if memory_store_path is not None else None
+        ),
+        max_tool_rounds=resolved_max_tool_rounds,
+        max_auto_repairs=resolved_max_auto_repairs,
+    )
     memory_runtime = build_goal_memory_runtime(
         emitter=emitter,
         enable_episodic_memory=enable_episodic_memory,
         enable_agent_memory=enable_agent_memory,
         memory_store=memory_store,
-        memory_store_kind=memory_store_kind,
+        memory_store_kind=resolved_memory_store_kind,
         memory_store_path=memory_store_path,
         memory_retriever=memory_retriever,
     )
@@ -143,19 +169,21 @@ def build_goal_runtime_bundle(
         provider=selected_provider,
         control=control_runtime.control,
         planner=planner,
+        prompts=goal_prompts,
         tool_provider=tool_runtime.tools,
         tool_runner=tool_runtime.tools,
         verifier_runner=verifier_runner,
-        max_repair_attempts=max_auto_repairs if max_auto_repairs is not None else 1,
+        max_repair_attempts=resolved_max_auto_repairs,
         emitter=memory_runtime.emitter,
         memory_retriever=memory_runtime.memory_retriever,
+        max_tool_rounds=resolved_max_tool_rounds,
+        effective_execution_profile=effective_execution_profile,
     )
-    if max_tool_rounds is not None:
-        agent_kwargs["max_tool_rounds"] = max_tool_rounds
     agent = GoalDrivenOrchestratorAgent(**agent_kwargs)
     return GoalRuntimeBundle(
         service=control_runtime.service,
         control=control_runtime.control,
+        effective_execution_profile=effective_execution_profile,
         provider=selected_provider,
         emitter=memory_runtime.emitter,
         agent=agent,
@@ -183,6 +211,9 @@ def build_runtime_bundle(
     blueprint = load_workflow_blueprint(path)
     prompts_path = path.with_name("prompts.yaml")
     prompts = PromptLibrary.from_yaml(prompts_path) if prompts_path.exists() else PromptLibrary()
+    effective_execution_profile = EffectiveExecutionProfile(
+        external_prompt_identity=prompts.canonical_identity(),
+    )
     control_runtime = build_workflow_control_runtime(
         workflow_path=path,
         session_store=session_store,
@@ -217,10 +248,12 @@ def build_runtime_bundle(
         verifier_runner=verifier_runner,
         emitter=emitter,
         execution_harness_factory=execution_harness_factory,
+        effective_execution_profile=effective_execution_profile,
     )
     return RuntimeBundle(
         workflow_path=path,
         blueprint=blueprint,
+        effective_execution_profile=effective_execution_profile,
         service=control_runtime.service,
         control=control_runtime.control,
         provider=selected_provider,

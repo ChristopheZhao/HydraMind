@@ -93,6 +93,26 @@ class WorkflowBlueprint(BaseModel):
         raise KeyError(f"node spec {key!r} not in blueprint {self.name!r}")
 
 
+class EffectiveExecutionProfile(BaseModel):
+    """Immutable identity for execution-affecting inputs fixed at admission."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    external_prompt_identity: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    enable_episodic_memory: bool | None = None
+    enable_agent_memory: bool | None = None
+    memory_store_kind: str | None = None
+    memory_store_path: str | None = None
+    max_tool_rounds: int | None = Field(default=None, ge=1)
+    max_auto_repairs: int | None = Field(default=None, ge=0)
+
+    @property
+    def canonical_identity(self) -> str:
+        """Derive identity from the value; it is never a second stored ledger."""
+
+        return canonical_contract_digest(self.model_dump(mode="json"))
+
+
 class SemanticRubricCheck(BaseModel):
     """One named rubric check the semantic verifier should grade."""
 
@@ -468,6 +488,7 @@ class RuntimeSession(BaseModel):
     workflow_version: str = "1"
     workflow_blueprint: WorkflowBlueprint
     workflow_digest: str
+    effective_execution_profile: EffectiveExecutionProfile | None = None
     goal: dict[str, Any] | None = None
     goal_plan_annotations: dict[str, Any] = Field(default_factory=dict)
     version: int = 0

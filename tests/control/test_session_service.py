@@ -53,7 +53,7 @@ from hydramind.control.session_service import (
 )
 from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
 from hydramind.observability import Emitter, ListObserver
-from tests.goal_control import goal_session_service
+from tests.goal_control import goal_execution_profile, goal_session_service
 
 
 def test_session_execution_bookkeeping_boundary_is_internal() -> None:
@@ -744,7 +744,10 @@ async def test_goal_revision_rejects_goal_change_without_pollution() -> None:
     store = InMemorySessionStore()
     service = goal_session_service(store)
     proposal = _goal_proposal_variant("valid")
-    session = await service.create_goal_session(proposal)
+    session = await service.create_goal_session(
+        proposal,
+        effective_execution_profile=goal_execution_profile(),
+    )
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
     with pytest.raises(ValueError, match="cannot change"):
@@ -825,7 +828,10 @@ async def test_goal_create_rejects_invalid_proposal_without_pollution(
     service = goal_session_service(store, emitter=Emitter([observer]))
 
     with pytest.raises(ValueError, match=error):
-        await service.create_goal_session(_goal_proposal_variant(kind))
+        await service.create_goal_session(
+            _goal_proposal_variant(kind),
+            effective_execution_profile=goal_execution_profile(),
+        )
 
     assert await store.all_ids() == []
     assert observer.events == []
@@ -847,7 +853,10 @@ async def test_goal_revision_rejects_invalid_proposal_without_pollution(
     store = InMemorySessionStore()
     observer = ListObserver()
     service = goal_session_service(store, emitter=Emitter([observer]))
-    session = await service.create_goal_session(_goal_proposal_variant("valid"))
+    session = await service.create_goal_session(
+        _goal_proposal_variant("valid"),
+        effective_execution_profile=goal_execution_profile(),
+    )
     before = (await service.get_session(session.id)).model_dump(mode="json")
     events_before = list(observer.events)
 
@@ -871,11 +880,17 @@ async def test_goal_operations_require_explicit_admission_without_pollution() ->
     proposal = _goal_proposal_variant("valid")
 
     with pytest.raises(ValueError, match="admission is not configured"):
-        await generic_service.create_goal_session(proposal)
+        await generic_service.create_goal_session(
+            proposal,
+            effective_execution_profile=goal_execution_profile(),
+        )
     assert await store.all_ids() == []
 
     admitted_service = goal_session_service(store)
-    session = await admitted_service.create_goal_session(proposal)
+    session = await admitted_service.create_goal_session(
+        proposal,
+        effective_execution_profile=goal_execution_profile(),
+    )
     before = (await admitted_service.get_session(session.id)).model_dump(mode="json")
 
     with pytest.raises(ValueError, match="admission is not configured"):

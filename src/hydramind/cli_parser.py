@@ -423,31 +423,39 @@ def build_parser() -> argparse.ArgumentParser:
     goal_once.add_argument(
         "--enable-episodic-memory",
         action="store_true",
-        help="enable opt-in projection of a compact episodic-memory summary for this worker run",
+        default=None,
+        help=(
+            "assert that the admitted session enables episodic memory; omission "
+            "uses the admitted value"
+        ),
     )
     goal_once.add_argument(
         "--enable-agent-memory",
         action="store_true",
-        help="enable opt-in agent-turn memory for this worker run",
+        default=None,
+        help=(
+            "assert that the admitted session enables agent memory; omission "
+            "uses the admitted value"
+        ),
     )
     goal_once.add_argument(
         "--memory-store",
         default=None,
         choices=("memory", "sqlite"),
-        help="memory store backend for this goal worker run",
+        help="assert the admitted memory store backend; omission uses the admitted value",
     )
     goal_once.add_argument(
         "--memory-store-path",
         default=None,
-        help="SQLite database path when --memory-store=sqlite",
+        help="assert the admitted SQLite memory path; omission uses the admitted value",
     )
     goal_once.add_argument(
         "--max-tool-rounds",
         type=int,
         default=None,
         help=(
-            "override per-node tool-call drain budget for the worker run "
-            "(default: persisted session value, else 4)"
+            "assert the admitted per-node tool-call drain budget; omission "
+            "uses the admitted value"
         ),
     )
     goal_once.add_argument(
@@ -455,8 +463,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help=(
-            "override per-session verifier-feedback auto-repair budget for the "
-            "worker run (default: persisted session value, else 1)"
+            "assert the admitted verifier-feedback auto-repair budget; omission "
+            "uses the admitted value"
         ),
     )
     goal_once.add_argument(
@@ -518,31 +526,39 @@ def build_parser() -> argparse.ArgumentParser:
     goal_loop.add_argument(
         "--enable-episodic-memory",
         action="store_true",
-        help="enable opt-in projection of a compact episodic-memory summary for this worker run",
+        default=None,
+        help=(
+            "assert that the admitted session enables episodic memory; omission "
+            "uses the admitted value"
+        ),
     )
     goal_loop.add_argument(
         "--enable-agent-memory",
         action="store_true",
-        help="enable opt-in agent-turn memory for this worker run",
+        default=None,
+        help=(
+            "assert that the admitted session enables agent memory; omission "
+            "uses the admitted value"
+        ),
     )
     goal_loop.add_argument(
         "--memory-store",
         default=None,
         choices=("memory", "sqlite"),
-        help="memory store backend for this goal worker run",
+        help="assert the admitted memory store backend; omission uses the admitted value",
     )
     goal_loop.add_argument(
         "--memory-store-path",
         default=None,
-        help="SQLite database path when --memory-store=sqlite",
+        help="assert the admitted SQLite memory path; omission uses the admitted value",
     )
     goal_loop.add_argument(
         "--max-tool-rounds",
         type=int,
         default=None,
         help=(
-            "override per-node tool-call drain budget for the worker run "
-            "(default: persisted session value, else 4)"
+            "assert the admitted per-node tool-call drain budget; omission "
+            "uses the admitted value"
         ),
     )
     goal_loop.add_argument(
@@ -550,8 +566,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help=(
-            "override per-session verifier-feedback auto-repair budget for the "
-            "worker run (default: persisted session value, else 1)"
+            "assert the admitted verifier-feedback auto-repair budget; omission "
+            "uses the admitted value"
         ),
     )
     goal_loop.add_argument(
@@ -632,31 +648,39 @@ def build_parser() -> argparse.ArgumentParser:
     goal_daemon.add_argument(
         "--enable-episodic-memory",
         action="store_true",
-        help="enable opt-in projection of a compact episodic-memory summary for this worker run",
+        default=None,
+        help=(
+            "assert that the admitted session enables episodic memory; omission "
+            "uses the admitted value"
+        ),
     )
     goal_daemon.add_argument(
         "--enable-agent-memory",
         action="store_true",
-        help="enable opt-in agent-turn memory for this worker run",
+        default=None,
+        help=(
+            "assert that the admitted session enables agent memory; omission "
+            "uses the admitted value"
+        ),
     )
     goal_daemon.add_argument(
         "--memory-store",
         default=None,
         choices=("memory", "sqlite"),
-        help="memory store backend for this goal worker run",
+        help="assert the admitted memory store backend; omission uses the admitted value",
     )
     goal_daemon.add_argument(
         "--memory-store-path",
         default=None,
-        help="SQLite database path when --memory-store=sqlite",
+        help="assert the admitted SQLite memory path; omission uses the admitted value",
     )
     goal_daemon.add_argument(
         "--max-tool-rounds",
         type=int,
         default=None,
         help=(
-            "override per-node tool-call drain budget for the worker run "
-            "(default: persisted session value, else 4)"
+            "assert the admitted per-node tool-call drain budget; omission "
+            "uses the admitted value"
         ),
     )
     goal_daemon.add_argument(
@@ -664,8 +688,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help=(
-            "override per-session verifier-feedback auto-repair budget for the "
-            "worker run (default: persisted session value, else 1)"
+            "assert the admitted verifier-feedback auto-repair budget; omission "
+            "uses the admitted value"
         ),
     )
     goal_daemon.add_argument(

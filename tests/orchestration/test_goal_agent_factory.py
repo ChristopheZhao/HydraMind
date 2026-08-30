@@ -12,6 +12,7 @@ from hydramind.orchestration.goal_agent_factory import (
 )
 from hydramind.orchestration.planning import ExecutionPlan, GoalSpec, PlanTaskSpec
 from hydramind.testing import MockProvider
+from tests.goal_control import goal_execution_profile
 
 
 class BasicToolProvider:
@@ -81,6 +82,7 @@ def test_goal_agent_factory_builds_agent_from_plan() -> None:
     factory = GoalAgentFactory(
         provider=MockProvider(),
         control=ControlPlane(service),
+        effective_execution_profile=goal_execution_profile(),
     )
 
     agent = factory.build(
@@ -104,6 +106,7 @@ def test_goal_agent_factory_rejects_plan_outside_goal_tool_scope() -> None:
     factory = GoalAgentFactory(
         provider=MockProvider(),
         control=ControlPlane(SessionService(InMemorySessionStore())),
+        effective_execution_profile=goal_execution_profile(),
     )
 
     with pytest.raises(ValueError, match="undeclared tool"):

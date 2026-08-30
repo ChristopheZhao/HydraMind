@@ -52,6 +52,7 @@ from hydramind.control.interaction_turn_lease import (
     RecoveredDurableTurn,
 )
 from hydramind.control.models import (
+    EffectiveExecutionProfile,
     EffectRequest,
     EffectRequestScope,
     Gate,
@@ -199,12 +200,14 @@ class SessionService:
         *,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        effective_execution_profile: EffectiveExecutionProfile | None = None,
     ) -> RuntimeSession:
         self._reject_reserved_metadata(metadata or {}, operation="session create")
         return await self._create_session(
             blueprint,
             input_payload=input_payload,
             metadata=metadata,
+            effective_execution_profile=effective_execution_profile,
         )
 
     async def create_goal_session(
@@ -213,6 +216,7 @@ class SessionService:
         *,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        effective_execution_profile: EffectiveExecutionProfile,
     ) -> RuntimeSession:
         """Atomically persist an immutable goal with its admitted workflow."""
 
@@ -222,6 +226,7 @@ class SessionService:
             proposal.blueprint,
             input_payload=input_payload,
             metadata=metadata,
+            effective_execution_profile=effective_execution_profile,
             goal=proposal.goal,
             goal_plan_annotations=proposal.plan_annotations,
         )
@@ -232,6 +237,7 @@ class SessionService:
         *,
         input_payload: dict[str, Any] | None,
         metadata: dict[str, Any] | None,
+        effective_execution_profile: EffectiveExecutionProfile | None = None,
         goal: dict[str, Any] | None = None,
         goal_plan_annotations: dict[str, Any] | None = None,
     ) -> RuntimeSession:
@@ -240,6 +246,7 @@ class SessionService:
             blueprint,
             input_payload=input_payload or {},
             metadata=metadata or {},
+            effective_execution_profile=effective_execution_profile,
             goal=goal,
             goal_plan_annotations=goal_plan_annotations,
         )

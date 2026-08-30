@@ -71,7 +71,6 @@ async def create_queued_goal_session(
     goal: GoalSpec,
     *,
     build_goal_runtime_bundle: GoalRuntimeBundleBuilder,
-    runtime_overrides: dict[str, Any] | None,
     input_payload: dict[str, Any] | None = None,
     provider: ModelProvider | None = None,
     provider_name: str | None = None,
@@ -117,7 +116,6 @@ async def create_queued_goal_session(
     return await bundle.agent.start_goal(
         goal,
         input_payload=input_payload or {},
-        runtime_overrides=runtime_overrides,
     )
 
 
@@ -139,8 +137,8 @@ async def run_queued_goal_session_once(
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...] = (),
-    enable_episodic_memory: bool = False,
-    enable_agent_memory: bool = False,
+    enable_episodic_memory: bool | None = None,
+    enable_agent_memory: bool | None = None,
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
@@ -195,8 +193,8 @@ async def run_queued_goal_session_loop(
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...] = (),
-    enable_episodic_memory: bool = False,
-    enable_agent_memory: bool = False,
+    enable_episodic_memory: bool | None = None,
+    enable_agent_memory: bool | None = None,
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,

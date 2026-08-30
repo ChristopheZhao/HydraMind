@@ -13,6 +13,8 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field
 
+from hydramind.control.gate_contracts import canonical_contract_digest
+
 
 class PromptTemplate(BaseModel):
     """One named template with simple ``{name}`` interpolation."""
@@ -64,6 +66,16 @@ class PromptLibrary:
 
     def roles(self) -> tuple[str, ...]:
         return tuple(sorted(self._templates))
+
+    def canonical_identity(self) -> str:
+        """Return a content identity independent of file path and YAML order."""
+
+        return canonical_contract_digest(
+            {
+                role: self._templates[role].model_dump(mode="json")
+                for role in self.roles()
+            }
+        )
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> PromptLibrary:

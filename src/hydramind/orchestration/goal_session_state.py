@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from hydramind.control import ControlPlane, GoalWorkflowRevision, RuntimeSession
+from hydramind.control import (
+    ControlPlane,
+    EffectiveExecutionProfile,
+    GoalWorkflowRevision,
+    RuntimeSession,
+)
 from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
 )
@@ -29,13 +32,14 @@ class GoalSessionState:
         plan: ExecutionPlan,
         *,
         metadata: dict[str, object] | None = None,
-        runtime_overrides: dict[str, Any] | None = None,
     ) -> dict[str, object]:
         plan = admit_goal_plan(plan)
         if metadata:
             reserved = sorted(
                 CONTROL_OWNED_PLAN_METADATA_KEYS.intersection(metadata)
             )
+            if "runtime_overrides" in metadata:
+                reserved.append("runtime_overrides")
             if reserved:
                 raise ValueError(
                     "goal session metadata cannot override reserved "
@@ -44,13 +48,6 @@ class GoalSessionState:
         session_metadata: dict[str, object] = {}
         if metadata:
             session_metadata.update(metadata)
-        if runtime_overrides:
-            existing = session_metadata.get("runtime_overrides")
-            merged: dict[str, Any] = {}
-            if isinstance(existing, dict):
-                merged.update(existing)
-            merged.update(runtime_overrides)
-            session_metadata["runtime_overrides"] = merged
         return session_metadata
 
     async def create_session(
@@ -59,22 +56,27 @@ class GoalSessionState:
         *,
         input_payload: dict[str, object] | None = None,
         metadata: dict[str, object] | None = None,
-        runtime_overrides: dict[str, Any] | None = None,
+        effective_execution_profile: EffectiveExecutionProfile,
     ) -> RuntimeSession:
         admitted = admit_goal_plan(plan)
         session_metadata = self.session_metadata(
             admitted,
             metadata=metadata,
-            runtime_overrides=runtime_overrides,
         )
         return await self._control.create_goal_session(
             admitted.to_goal_workflow_proposal(),
             input_payload=input_payload,
             metadata=session_metadata,
+            effective_execution_profile=effective_execution_profile,
         )
 
     async def plan_for_session(self, session_id: str) -> ExecutionPlan:
         session = await self._control.service.get_session(session_id)
+        return self.plan_from_session(session)
+
+    def plan_from_session(self, session: RuntimeSession) -> ExecutionPlan:
+        """Project one already-read authoritative session into an execution plan."""
+
         return self._admitted_plan_projection(session)
 
     async def apply_plan_delta(

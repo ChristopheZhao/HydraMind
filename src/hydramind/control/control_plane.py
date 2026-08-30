@@ -31,6 +31,7 @@ from hydramind.control.interaction_state import (
 )
 from hydramind.control.interaction_turn_lease import RecoveredDurableTurn
 from hydramind.control.models import (
+    EffectiveExecutionProfile,
     EffectRequest,
     EffectRequestScope,
     GateDecisionInput,
@@ -99,6 +100,7 @@ class ControlPlane:
         *,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        effective_execution_profile: EffectiveExecutionProfile,
     ) -> RuntimeSession:
         """Commit an admitted goal and authoritative workflow as one unit."""
 
@@ -106,6 +108,7 @@ class ControlPlane:
             proposal,
             input_payload=input_payload,
             metadata=metadata,
+            effective_execution_profile=effective_execution_profile,
         )
 
     async def open_node_execution(

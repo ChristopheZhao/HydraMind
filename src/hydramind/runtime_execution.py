@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from hydramind import runtime_queue, runtime_queue_goal
+from hydramind import runtime_queue
 from hydramind.control import (
     GoalArtifactQualityContract,
     RuntimeSession,
@@ -138,18 +138,9 @@ async def run_goal(
         max_tool_rounds=max_tool_rounds,
         max_auto_repairs=max_auto_repairs,
     )
-    runtime_overrides = runtime_queue_goal.runtime_overrides_from_args(
-        enable_episodic_memory=enable_episodic_memory,
-        enable_agent_memory=enable_agent_memory,
-        memory_store_kind=memory_store_kind,
-        memory_store_path=memory_store_path,
-        max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
-    )
     return await bundle.agent.run_goal(
         goal_spec,
         input_payload=input_payload or {},
-        runtime_overrides=runtime_overrides,
     )
 
 
@@ -182,14 +173,6 @@ async def create_queued_goal_session(
     return await runtime_queue.create_queued_goal_session(
         goal_spec,
         build_goal_runtime_bundle=_goal_runtime_bundle_builder,
-        runtime_overrides=runtime_queue_goal.runtime_overrides_from_args(
-            enable_episodic_memory=enable_episodic_memory,
-            enable_agent_memory=enable_agent_memory,
-            memory_store_kind=memory_store_kind,
-            memory_store_path=memory_store_path,
-            max_tool_rounds=max_tool_rounds,
-            max_auto_repairs=max_auto_repairs,
-        ),
         input_payload=input_payload,
         provider=provider,
         provider_name=provider_name,
@@ -230,8 +213,8 @@ async def run_queued_goal_session_once(
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...] = (),
-    enable_episodic_memory: bool = False,
-    enable_agent_memory: bool = False,
+    enable_episodic_memory: bool | None = None,
+    enable_agent_memory: bool | None = None,
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
@@ -282,8 +265,8 @@ async def run_queued_goal_session_loop(
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...] = (),
-    enable_episodic_memory: bool = False,
-    enable_agent_memory: bool = False,
+    enable_episodic_memory: bool | None = None,
+    enable_agent_memory: bool | None = None,
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,

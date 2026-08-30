@@ -77,6 +77,7 @@ from hydramind.control.interaction_turn_lease import (
 )
 from hydramind.control.models import (
     AgentReport,
+    EffectiveExecutionProfile,
     EffectRequest,
     EffectRequestScope,
     FeedbackRecord,
@@ -145,6 +146,7 @@ __all__ = [
     "EffectRequestError",
     "EffectRequestScope",
     "EffectRequestStatus",
+    "EffectiveExecutionProfile",
     "EpisodeAdmissionConflictError",
     "EpisodeAdmissionError",
     "EpisodeAdmissionResult",

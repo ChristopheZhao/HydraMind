@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from hydramind.control import RuntimeDecision, RuntimeSession, SessionService, SessionStore
-from hydramind.control.session_service import SessionNotFoundError
+from hydramind.control import (
+    EffectiveExecutionProfile,
+    RuntimeDecision,
+    RuntimeSession,
+    SessionService,
+    SessionStore,
+)
+from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.harness import ModelProvider
-from hydramind.orchestration import GoalSpec
+from hydramind.orchestration import (
+    GoalSpec,
+    PromptLibrary,
+    StaticExecutionBindingError,
+)
 from hydramind.runtime_support import create_session_store, load_env_file
-
-_logger = logging.getLogger("hydramind.runtime.queue_goal")
 
 
 class GoalAgent(Protocol):
@@ -23,7 +30,6 @@ class GoalAgent(Protocol):
         *,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, object] | None = None,
-        runtime_overrides: dict[str, Any] | None = None,
     ) -> RuntimeSession: ...
 
     async def run_session(
@@ -60,8 +66,8 @@ def build_goal_session_orchestrator(
     approved_tools: tuple[str, ...],
     allowed_process_commands: tuple[str, ...],
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...],
-    enable_episodic_memory: bool,
-    enable_agent_memory: bool,
+    enable_episodic_memory: bool | None,
+    enable_agent_memory: bool | None,
     memory_store_kind: str | None,
     memory_store_path: str | Path | None,
     max_tool_rounds: int | None,
@@ -110,8 +116,8 @@ class QueuedGoalSessionOrchestrator:
         approved_tools: tuple[str, ...],
         allowed_process_commands: tuple[str, ...],
         allowed_process_argv_prefixes: tuple[tuple[str, ...], ...],
-        enable_episodic_memory: bool,
-        enable_agent_memory: bool,
+        enable_episodic_memory: bool | None,
+        enable_agent_memory: bool | None,
         memory_store_kind: str | None,
         memory_store_path: str | Path | None,
         max_tool_rounds: int | None,
@@ -145,35 +151,42 @@ class QueuedGoalSessionOrchestrator:
         lease_ttl_seconds: int = 300,
         lease_heartbeat_interval_seconds: float | None = None,
     ) -> RuntimeDecision:
-        persisted_overrides = await _persisted_runtime_overrides(
-            self._session_store,
-            session_id,
+        session = await SessionService(self._session_store).get_session(session_id)
+        admitted = _admitted_goal_profile(session)
+        _require_worker_match(
+            "enable_episodic_memory",
+            self._enable_episodic_memory,
+            admitted.enable_episodic_memory,
         )
-        effective_enable_episodic = self._enable_episodic_memory or bool(
-            persisted_overrides.get("enable_episodic_memory", False)
+        _require_worker_match(
+            "enable_agent_memory",
+            self._enable_agent_memory,
+            admitted.enable_agent_memory,
         )
-        effective_enable_agent = self._enable_agent_memory or bool(
-            persisted_overrides.get("enable_agent_memory", False)
+        _require_worker_match(
+            "memory_store_kind",
+            self._memory_store_kind,
+            admitted.memory_store_kind,
         )
-        effective_memory_store_kind = (
-            self._memory_store_kind
-            if self._memory_store_kind is not None
-            else coerce_str(persisted_overrides.get("memory_store_kind"))
-        )
-        effective_memory_store_path = (
-            Path(self._memory_store_path)
+        supplied_memory_path = (
+            str(Path(self._memory_store_path))
             if self._memory_store_path is not None
-            else coerce_path(persisted_overrides.get("memory_store_path"))
+            else None
         )
-        effective_max_tool_rounds = (
-            self._max_tool_rounds
-            if self._max_tool_rounds is not None
-            else coerce_int(persisted_overrides.get("max_tool_rounds"))
+        _require_worker_match(
+            "memory_store_path",
+            supplied_memory_path,
+            admitted.memory_store_path,
         )
-        effective_max_auto_repairs = (
-            self._max_auto_repairs
-            if self._max_auto_repairs is not None
-            else coerce_int(persisted_overrides.get("max_auto_repairs"))
+        _require_worker_match(
+            "max_tool_rounds",
+            self._max_tool_rounds,
+            admitted.max_tool_rounds,
+        )
+        _require_worker_match(
+            "max_auto_repairs",
+            self._max_auto_repairs,
+            admitted.max_auto_repairs,
         )
         bundle = self._build_goal_runtime_bundle(
             provider=self._provider,
@@ -189,12 +202,16 @@ class QueuedGoalSessionOrchestrator:
             approved_tools=self._approved_tools,
             allowed_process_commands=self._allowed_process_commands,
             allowed_process_argv_prefixes=self._allowed_process_argv_prefixes,
-            enable_episodic_memory=effective_enable_episodic,
-            enable_agent_memory=effective_enable_agent,
-            memory_store_kind=effective_memory_store_kind,
-            memory_store_path=effective_memory_store_path,
-            max_tool_rounds=effective_max_tool_rounds,
-            max_auto_repairs=effective_max_auto_repairs,
+            enable_episodic_memory=admitted.enable_episodic_memory,
+            enable_agent_memory=admitted.enable_agent_memory,
+            memory_store_kind=admitted.memory_store_kind,
+            memory_store_path=(
+                Path(admitted.memory_store_path)
+                if admitted.memory_store_path is not None
+                else None
+            ),
+            max_tool_rounds=admitted.max_tool_rounds,
+            max_auto_repairs=admitted.max_auto_repairs,
         )
         return await bundle.agent.run_session(
             session_id,
@@ -204,80 +221,46 @@ class QueuedGoalSessionOrchestrator:
         )
 
 
-def runtime_overrides_from_args(
-    *,
-    enable_episodic_memory: bool,
-    enable_agent_memory: bool,
-    memory_store_kind: str | None,
-    memory_store_path: str | Path | None,
-    max_tool_rounds: int | None,
-    max_auto_repairs: int | None,
-) -> dict[str, Any] | None:
-    """Capture only non-default args so persisted overrides stay minimal."""
-
-    overrides: dict[str, Any] = {}
-    if enable_episodic_memory:
-        overrides["enable_episodic_memory"] = True
-    if enable_agent_memory:
-        overrides["enable_agent_memory"] = True
-    if memory_store_kind is not None:
-        overrides["memory_store_kind"] = memory_store_kind
-    if memory_store_path is not None:
-        overrides["memory_store_path"] = str(memory_store_path)
-    if max_tool_rounds is not None:
-        overrides["max_tool_rounds"] = max_tool_rounds
-    if max_auto_repairs is not None:
-        overrides["max_auto_repairs"] = max_auto_repairs
-    return overrides or None
+class GoalExecutionBindingError(StaticExecutionBindingError):
+    """Queued goal worker input does not match the admitted execution profile."""
 
 
-def coerce_str(value: Any) -> str | None:
-    if isinstance(value, str) and value:
-        return value
-    return None
-
-
-def coerce_path(value: Any) -> Path | None:
-    if isinstance(value, str) and value:
-        return Path(value)
-    return None
-
-
-def coerce_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    return None
-
-
-async def _persisted_runtime_overrides(
-    store: SessionStore,
-    session_id: str,
-) -> dict[str, Any]:
-    """Load persisted ``runtime_overrides`` for a queued goal session.
-
-    A genuinely missing session degrades to defaults with a warning (a queued
-    worker may race session creation). Any other store failure propagates so
-    the queue delivery is retried instead of silently running the goal with
-    default runtime configuration.
-    """
-    try:
-        session = await SessionService(store).get_session(session_id)
-    except SessionNotFoundError:
-        _logger.warning(
-            "queued goal session %s not found while loading runtime overrides; "
-            "falling back to defaults",
-            session_id,
+def _admitted_goal_profile(session: RuntimeSession) -> EffectiveExecutionProfile:
+    if workflow_blueprint_digest(session.workflow_blueprint) != session.workflow_digest:
+        raise GoalExecutionBindingError(
+            "goal execution binding mismatch: persisted workflow digest is invalid"
         )
-        return {}
-    raw = session.metadata.get("runtime_overrides")
-    return raw if isinstance(raw, dict) else {}
+    profile = session.effective_execution_profile
+    if profile is None:
+        raise GoalExecutionBindingError(
+            "goal execution binding missing: no admitted effective execution profile"
+        )
+    if (
+        profile.enable_episodic_memory is None
+        or profile.enable_agent_memory is None
+        or profile.max_tool_rounds is None
+        or profile.max_auto_repairs is None
+    ):
+        raise GoalExecutionBindingError(
+            "goal execution binding incomplete: required resolved values are missing"
+        )
+    if profile.external_prompt_identity != PromptLibrary().canonical_identity():
+        raise GoalExecutionBindingError(
+            "goal execution binding mismatch: current prompt identity differs from admission"
+        )
+    return profile
+
+
+def _require_worker_match(name: str, supplied: Any, admitted: Any) -> None:
+    if supplied is not None and supplied != admitted:
+        raise GoalExecutionBindingError(
+            f"goal execution binding mismatch: worker {name} differs from admission"
+        )
 
 
 __all__ = [
+    "GoalExecutionBindingError",
     "GoalRuntimeBundleBuilder",
     "QueuedGoalSessionOrchestrator",
     "build_goal_session_orchestrator",
-    "runtime_overrides_from_args",
 ]

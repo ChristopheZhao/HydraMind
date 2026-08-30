@@ -9,6 +9,7 @@ from typing import Any
 import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
 from hydramind.control.models import (
+    EffectiveExecutionProfile,
     NodeState,
     RuntimeSession,
     WorkflowBlueprint,
@@ -33,6 +34,7 @@ def create_runtime_session(
     *,
     input_payload: dict[str, Any] | None,
     metadata: dict[str, Any] | None,
+    effective_execution_profile: EffectiveExecutionProfile | None = None,
     goal: dict[str, Any] | None = None,
     goal_plan_annotations: dict[str, Any] | None = None,
 ) -> RuntimeSession:
@@ -42,6 +44,7 @@ def create_runtime_session(
         workflow_version=blueprint.version,
         workflow_blueprint=blueprint,
         workflow_digest=workflow_blueprint_digest(blueprint),
+        effective_execution_profile=effective_execution_profile,
         goal=goal,
         goal_plan_annotations=goal_plan_annotations or {},
         nodes=nodes,

@@ -209,17 +209,19 @@ async def test_auto_repair_empty_delta_surfaces_gate_without_resuming() -> None:
         feedback_seen.append(feedback)
         return PlanDelta(feedback_refs=feedback)
 
+    awaiting = _awaiting_gate(session_id, gate)
+    resumer = FakeResumer(awaiting)
     runtime = GoalRepairRuntime(
         control=control,
         revise_goal_session=revise_goal_session,
-        agent_for_session=_unused_agent_for_session,
+        agent_for_session=_agent_factory(resumer),
         max_repair_attempts=1,
     )
-    awaiting = _awaiting_gate(session_id, gate)
 
     repaired = await runtime.maybe_auto_repair(session_id, awaiting)
 
     assert repaired is awaiting
+    assert resumer.decisions == []
     assert feedback_seen == [
         (
             "artifact.exists: write the missing report",

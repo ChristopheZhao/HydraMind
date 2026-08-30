@@ -300,12 +300,12 @@ def test_cli_goal_enqueue_only_then_worker_goal_once_with_sqlite_store(
     assert created["memory_store"] == "sqlite"
     assert created["memory_store_path"] == str(memory_path)
     assert stored is not None
-    assert stored.metadata["runtime_overrides"] == {
-        "enable_episodic_memory": True,
-        "enable_agent_memory": True,
-        "memory_store_kind": "sqlite",
-        "memory_store_path": str(memory_path),
-    }
+    assert "runtime_overrides" not in stored.metadata
+    assert stored.effective_execution_profile is not None
+    assert stored.effective_execution_profile.enable_episodic_memory is True
+    assert stored.effective_execution_profile.enable_agent_memory is True
+    assert stored.effective_execution_profile.memory_store_kind == "sqlite"
+    assert stored.effective_execution_profile.memory_store_path == str(memory_path)
     assert worker_rc == 0
     assert worker["status"] == "completed"
     assert worker["session_id"] == created["session_id"]
@@ -954,12 +954,12 @@ def test_cli_goal_redis_queue_goal_loop_inherits_memory_store(
     assert queued_fields["session_id"] == created["session_id"]
     assert queued_fields["metadata"] == "{}"
     assert stored is not None
-    assert stored.metadata["runtime_overrides"] == {
-        "enable_episodic_memory": True,
-        "enable_agent_memory": True,
-        "memory_store_kind": "sqlite",
-        "memory_store_path": str(memory_path),
-    }
+    assert "runtime_overrides" not in stored.metadata
+    assert stored.effective_execution_profile is not None
+    assert stored.effective_execution_profile.enable_episodic_memory is True
+    assert stored.effective_execution_profile.enable_agent_memory is True
+    assert stored.effective_execution_profile.memory_store_kind == "sqlite"
+    assert stored.effective_execution_profile.memory_store_path == str(memory_path)
     assert worker_rc == 0
     assert loop["queue_name"] == "redis-stream"
     assert loop["deliveries"] == 1
@@ -1052,12 +1052,12 @@ def test_cli_goal_redis_queue_goal_daemon_inherits_memory_store(
     assert create_rc == 0
     assert created["queue"]["name"] == "redis-stream"
     assert stored is not None
-    assert stored.metadata["runtime_overrides"] == {
-        "enable_episodic_memory": True,
-        "enable_agent_memory": True,
-        "memory_store_kind": "sqlite",
-        "memory_store_path": str(memory_path),
-    }
+    assert "runtime_overrides" not in stored.metadata
+    assert stored.effective_execution_profile is not None
+    assert stored.effective_execution_profile.enable_episodic_memory is True
+    assert stored.effective_execution_profile.enable_agent_memory is True
+    assert stored.effective_execution_profile.memory_store_kind == "sqlite"
+    assert stored.effective_execution_profile.memory_store_path == str(memory_path)
     assert worker_rc == 0
     assert loop["stop_reason"] == "max_iterations"
     assert loop["queue_name"] == "redis-stream"

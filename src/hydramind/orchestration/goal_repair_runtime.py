@@ -76,6 +76,7 @@ class GoalRepairRuntime:
             gate = decision.gate
             if gate is None or not gate_has_failed_verifiers(gate):
                 return decision
+            await self._agent_for_session(session_id)
             reserved = await self._control.service.reserve_auto_repair_attempt(
                 session_id,
                 max_attempts=self._max_repair_attempts,

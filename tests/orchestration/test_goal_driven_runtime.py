@@ -50,7 +50,7 @@ from hydramind.orchestration.planning_contracts import (
 from hydramind.orchestration.planning_payloads import plan_name
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import ToolContext, build_default_tool_registry
-from tests.goal_control import goal_session_service
+from tests.goal_control import goal_execution_profile, goal_session_service
 
 
 def _verifier_gate_fn():
@@ -690,7 +690,10 @@ async def test_goal_admission_rejects_required_tools_until_typed_contract() -> N
         ValueError,
         match="required_tools is unsupported until a typed required-effect",
     ):
-        await service.create_goal_session(proposal)
+        await service.create_goal_session(
+            proposal,
+            effective_execution_profile=goal_execution_profile(),
+        )
 
 
 @pytest.mark.asyncio

@@ -83,3 +83,30 @@ def test_library_from_yaml_rejects_list(tmp_path: Path) -> None:
     yaml_path.write_text("- not\n- a\n- mapping\n")
     with pytest.raises(TypeError, match="mapping"):
         PromptLibrary.from_yaml(yaml_path)
+
+
+def test_library_identity_is_content_canonical_and_covers_empty_library() -> None:
+    empty_identity = PromptLibrary().canonical_identity()
+    first = PromptLibrary.from_dict(
+        {
+            "writer": {"system": "write", "user_template": "{input}"},
+            "reviewer": {"system": "review", "user_template": "{input}"},
+        }
+    )
+    reordered = PromptLibrary.from_dict(
+        {
+            "reviewer": {"system": "review", "user_template": "{input}"},
+            "writer": {"system": "write", "user_template": "{input}"},
+        }
+    )
+    changed = PromptLibrary.from_dict(
+        {
+            "reviewer": {"system": "review", "user_template": "{input}"},
+            "writer": {"system": "WRITE", "user_template": "{input}"},
+        }
+    )
+
+    assert empty_identity.startswith("sha256:")
+    assert empty_identity == PromptLibrary().canonical_identity()
+    assert first.canonical_identity() == reordered.canonical_identity()
+    assert first.canonical_identity() != changed.canonical_identity()

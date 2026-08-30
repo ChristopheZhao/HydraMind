@@ -20,10 +20,10 @@ from hydramind.orchestration.planning import (
     PlanDelta,
     PlanTaskSpec,
 )
-from tests.goal_control import goal_session_service
+from tests.goal_control import goal_execution_profile, goal_session_service
 
 
-def test_goal_session_metadata_merges_runtime_overrides() -> None:
+def test_goal_session_metadata_rejects_runtime_overrides() -> None:
     state = GoalSessionState(
         ControlPlane(SessionService(InMemorySessionStore()))
     )
@@ -33,29 +33,14 @@ def test_goal_session_metadata_merges_runtime_overrides() -> None:
         tasks=(PlanTaskSpec(key="work", role="writer"),),
     )
 
-    metadata = state.session_metadata(
-        plan,
-        metadata={
-            "request_id": "req-1",
-            "runtime_overrides": {
-                "memory_store_kind": "sqlite",
-                "preserve": True,
-            },
-        },
-        runtime_overrides={
-            "memory_store_path": "/tmp/memory.sqlite",
-            "preserve": False,
-        },
-    )
+    with pytest.raises(ValueError, match="reserved"):
+        state.session_metadata(
+            plan,
+            metadata={"runtime_overrides": {"memory_store_kind": "sqlite"}},
+        )
 
-    assert metadata["request_id"] == "req-1"
-    assert "goal" not in metadata
-    assert "execution_plan" not in metadata
-    assert metadata["runtime_overrides"] == {
-        "memory_store_kind": "sqlite",
-        "memory_store_path": "/tmp/memory.sqlite",
-        "preserve": False,
-    }
+    metadata = state.session_metadata(plan, metadata={"request_id": "req-1"})
+    assert metadata == {"request_id": "req-1"}
 
 
 @pytest.mark.parametrize(
@@ -91,7 +76,10 @@ async def test_goal_session_state_applies_delta_through_control_revision() -> No
             ),
         ),
     )
-    session = await state.create_session(base_plan)
+    session = await state.create_session(
+        base_plan,
+        effective_execution_profile=goal_execution_profile(),
+    )
 
     updated = await state.apply_plan_delta(
         session.id,
@@ -139,7 +127,10 @@ async def test_goal_session_state_rejects_corrupted_authoritative_digest() -> No
         goal=GoalSpec(objective="Keep the authoritative graph"),
         tasks=(PlanTaskSpec(key="work", role="writer"),),
     )
-    session = await state.create_session(base_plan)
+    session = await state.create_session(
+        base_plan,
+        effective_execution_profile=goal_execution_profile(),
+    )
     authoritative_blueprint = session.workflow_blueprint
     authoritative_digest = session.workflow_digest
     corrupted = await store.get(session.id)
@@ -178,7 +169,10 @@ async def test_goal_session_direct_revision_rejects_projection_blueprint_mismatc
         goal=GoalSpec(objective="Keep plan and graph atomic"),
         tasks=(PlanTaskSpec(key="work", role="writer"),),
     )
-    session = await state.create_session(plan)
+    session = await state.create_session(
+        plan,
+        effective_execution_profile=goal_execution_profile(),
+    )
     revised_blueprint = plan.to_blueprint().model_copy(
         update={
             "nodes": (
@@ -235,7 +229,10 @@ async def test_goal_session_restart_recovers_plan_losslessly() -> None:
         rationale="single authoritative projection",
         metadata={"planner_diagnostics": {"attempt": 1}},
     )
-    session = await first_state.create_session(plan)
+    session = await first_state.create_session(
+        plan,
+        effective_execution_profile=goal_execution_profile(),
+    )
 
     restarted_service = goal_session_service(store)
     restarted_state = GoalSessionState(ControlPlane(restarted_service))

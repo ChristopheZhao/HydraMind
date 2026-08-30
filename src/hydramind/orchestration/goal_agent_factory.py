@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from hydramind.control import ControlPlane, GateDecisionInput, RuntimeDecision
+from hydramind.control import (
+    ControlPlane,
+    EffectiveExecutionProfile,
+    GateDecisionInput,
+    RuntimeDecision,
+)
 from hydramind.control.models import RuntimeSession
 from hydramind.harness import ModelProvider, ToolSpec
 from hydramind.observability import Emitter
@@ -64,6 +69,7 @@ class GoalAgentFactory:
         max_tool_rounds: int = 4,
         max_steps: int = 100,
         memory_retriever: MemoryContextRetriever | None = None,
+        effective_execution_profile: EffectiveExecutionProfile,
     ) -> None:
         self._provider = provider
         self._control = control
@@ -76,6 +82,7 @@ class GoalAgentFactory:
         self._max_tool_rounds = max_tool_rounds
         self._max_steps = max_steps
         self._memory_retriever = memory_retriever
+        self._effective_execution_profile = effective_execution_profile
 
     def build(self, plan: ExecutionPlan) -> GoalSessionAgent:
         plan = admit_goal_plan(plan)
@@ -95,6 +102,7 @@ class GoalAgentFactory:
             max_tool_rounds=self._max_tool_rounds,
             max_steps=self._max_steps,
             memory_retriever=self._memory_retriever,
+            effective_execution_profile=self._effective_execution_profile,
         )
 
 
