@@ -1,0 +1,47 @@
+{
+  "plan_id": "PLAN-20260809-003",
+  "checkpoint": "CHK-P003-WP2-GOAL",
+  "title": "WP2 admitted goal profile and authoritative cache binding",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "R-03, R-04, and R-05 are closed on real production paths with typed pre-effect rejection, admitted-value reconstruction, and authoritative cache rebuild; Agent decision ownership and the one-field durable boundary are preserved.",
+  "updated_at": "2026-08-30T11:54:51+08:00",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-003/CHK-P003-WP2-GOAL-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-08-30T11:45:00+08:00",
+      "finished_at": "2026-08-30T11:54:51+08:00",
+      "validation_results": [
+        {"command": "focused WP2 pytest", "exit_code": 0, "passed": true, "output": "16 passed in 7.22s"},
+        {"command": "WP0 matrix --runxfail", "exit_code": 0, "passed": true, "output": "9 passed in 6.95s"},
+        {"command": "PLAN-003 impact matrix", "exit_code": 0, "passed": true, "output": "327 passed in 31.80s"},
+        {"command": "ruff check src tests", "exit_code": 0, "passed": true, "output": "All checks passed!"},
+        {"command": "mypy --strict src/hydramind", "exit_code": 0, "passed": true, "output": "Success: no issues found in 148 source files"},
+        {"command": "git diff --check", "exit_code": 0, "passed": true, "output": "No whitespace errors; line-ending notices only"}
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "evidence_path": "docs/checkpoints/PLAN-20260809-003/CHK-P003-WP2-GOAL-evidence.md",
+  "full_suite_diagnostic": {
+    "result": "1011 passed, 1 failed in 59.62s",
+    "sole_failure": "test_tracked_s1_audit_core_is_internally_valid",
+    "main_git_dir_observation": "12 historical manifest digest mismatches",
+    "main_repository_control": "unchanged main reports the identical 12 mismatches",
+    "disposition": "explicit pre-existing S1 audit baseline; not waived and not remediated in PLAN-003"
+  },
+  "next_scope": "CHK-P003-BINDING final verification only",
+  "maximum_additional_runtime_session_fields": 0,
+  "plan_002_authority": false,
+  "plan_001_authority": false,
+  "debate_authority": false,
+  "commit_push_authority": false,
+  "artifact_generation": {
+    "mode": "manual schema-compatible fallback",
+    "reason": "The bundled CLI requires docs/plans/PLAN_INDEX.json; HydraMind intentionally keeps plan authority under dev-notes/plans and must not create a second plan SoT.",
+    "second_plan_sot_created": false
+  }
+}
