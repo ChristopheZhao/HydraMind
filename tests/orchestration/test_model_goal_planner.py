@@ -11,6 +11,7 @@ import hydramind.orchestration.builtin_prompts.planner as planner_prompts
 import hydramind.orchestration.planning as planning_module
 import hydramind.orchestration.planning_diagnostics as planning_diagnostics
 import hydramind.orchestration.planning_invocation as planning_invocation
+from hydramind.harness import ProviderFailure, ProviderFailureKind, ProviderInvocationError
 from hydramind.memory import InMemoryMemoryStore, MemoryScope
 from hydramind.orchestration import (
     GoalSpec,
@@ -62,7 +63,7 @@ async def test_model_goal_planner_builds_execution_plan_from_json() -> None:
                       "role": "researcher",
                       "description": "collect facts",
                       "tools": ["search.web"],
-                      "acceptance_criteria": ["facts gathered"]
+                      "expected_artifacts": ["research.txt"]
                     },
                     {
                       "key": "write",
@@ -233,7 +234,14 @@ async def test_model_goal_planner_retries_transient_invoke_failure() -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise TimeoutError("read operation timed out")
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider="mock",
+                    kind=ProviderFailureKind.TIMEOUT,
+                    safe_message="read operation timed out",
+                    retryable=True,
+                )
+            )
         return await original_invoke(*args, **kwargs)
 
     backend.complete = flaky_invoke  # type: ignore[method-assign]
@@ -256,11 +264,18 @@ async def test_model_goal_planner_exhausted_retry_surfaces_error() -> None:
         nonlocal calls
         del args, kwargs
         calls += 1
-        raise TimeoutError("read operation timed out")
+        raise ProviderInvocationError(
+            ProviderFailure(
+                provider="mock",
+                kind=ProviderFailureKind.TIMEOUT,
+                safe_message="read operation timed out",
+                retryable=True,
+            )
+        )
 
     backend.complete = failing_invoke  # type: ignore[method-assign]
 
-    with pytest.raises(TimeoutError, match="read operation timed out"):
+    with pytest.raises(ProviderInvocationError, match="read operation timed out"):
         await ModelGoalPlanner(backend, max_invoke_retries=1).initial_plan(
             GoalSpec(objective="do work")
         )

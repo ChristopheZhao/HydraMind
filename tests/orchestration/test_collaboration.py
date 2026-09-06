@@ -617,6 +617,7 @@ async def test_vote_tallies_and_majority_picks_plurality_and_emits_agent_vote() 
             "topology": "broadcast",
             "aggregation": "vote",
             "arbitration": "majority",
+            "vote_options": ("done-yes", "done-no"),
         },
     )
     votes = [e for e in events if e.kind is ObservationEventKind.AGENT_VOTE]
@@ -637,6 +638,7 @@ async def test_vote_tallies_and_majority_picks_plurality_and_emits_agent_vote() 
             "topology": "broadcast",
             "aggregation": "vote",
             "arbitration": "majority",
+            "vote_options": ("done-yes", "done-no"),
         },
     )
     del backend
@@ -655,27 +657,22 @@ async def test_vote_tallies_and_majority_picks_plurality_and_emits_agent_vote() 
 
 
 @pytest.mark.asyncio
-async def test_vote_majority_tie_breaks_deterministically() -> None:
-    # A 1-1 tie breaks by sorted vote value -> "done-aaa" < "done-bbb".
-    _, result = await _run_team(
-        members=(
-            AgentSpec(id="v1", role="bbb"),
-            AgentSpec(id="v2", role="aaa"),
-        ),
-        protocol={
-            "mode": "vote",
-            "topology": "broadcast",
-            "aggregation": "vote",
-            "arbitration": "majority",
-        },
-    )
-    aggregation = result.invocation.raw["mas_team"]["aggregation"]
-    assert aggregation["tally"] == {"done-bbb": 1, "done-aaa": 1}
-    assert aggregation["winner"] == "done-aaa"
-    # S3b: the tie is represented EXPLICITLY, not hidden behind the winner.
-    assert aggregation["tie"] is True
-    assert aggregation["tied_options"] == ["done-aaa", "done-bbb"]
-    assert aggregation["winner_count"] == 1
+async def test_vote_majority_tie_without_admitted_decision_fails_closed() -> None:
+    # Canonical alpha-first ordering is not an admitted arbitration decision.
+    with pytest.raises(RuntimeError, match="tied vote"):
+        await _run_team(
+            members=(
+                AgentSpec(id="v1", role="bbb"),
+                AgentSpec(id="v2", role="aaa"),
+            ),
+            protocol={
+                "mode": "vote",
+                "topology": "broadcast",
+                "aggregation": "vote",
+                "arbitration": "majority",
+                "vote_options": ("done-aaa", "done-bbb"),
+            },
+        )
 
 
 @pytest.mark.asyncio

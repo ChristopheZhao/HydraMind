@@ -117,7 +117,7 @@ class _BlockingChildHarness:
             self.cancelled.set()
 
 
-def _blueprint() -> WorkflowBlueprint:
+def _blueprint(team: TeamSpec | None = None) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="s4-owner-boundary-red",
         nodes=(
@@ -125,6 +125,9 @@ def _blueprint() -> WorkflowBlueprint:
                 key=NODE_KEY,
                 role="coordinator",
                 gate_policy=BUILTIN_NO_GATE_POLICY,
+                config={} if team is None else {
+                    "execution_mode": "team", "mas_team": team.model_dump(mode="json"),
+                },
             ),
         ),
     )
@@ -140,6 +143,7 @@ def _team(*, team_id: str = "s4-team") -> TeamSpec:
 
 async def _make_control(
     store: InMemorySessionStore | None = None,
+    *, team: TeamSpec | None = None,
 ) -> tuple[ControlPlane, SessionService, str]:
     service = SessionService(store or InMemorySessionStore())
     control = ControlPlane(
@@ -149,7 +153,7 @@ async def _make_control(
             profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(team))
     return control, service, session.id
 
 
@@ -261,7 +265,7 @@ def test_s4_team_member_uses_child_harness_without_private_model_loop() -> None:
 async def test_s4_red_team_child_has_control_claim_before_provider_effect() -> None:
     """Delegation/attempt/turn/lease must exist before the first child model call."""
 
-    control, _service, session_id = await _make_control()
+    control, _service, session_id = await _make_control(team=_team())
 
     async def assert_pre_effect_claim(_role: str) -> None:
         interaction = await control.get_durable_interaction(

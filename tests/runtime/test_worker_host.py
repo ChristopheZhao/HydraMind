@@ -35,7 +35,6 @@ from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import GoalSpec, OrchestratorAgent
-from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.queue import (
     CeleryQueueAdapter,
     InMemoryQueueAdapter,
@@ -922,14 +921,12 @@ async def test_runtime_queue_dead_letter_replay_fails_closed_without_support() -
         await replay_queue_dead_letters(queue_adapter=queue, limit=1)
 
 
-async def test_worker_goal_once_halts_when_typed_quality_evidence_is_incomplete(
+async def test_worker_goal_rejects_unproducible_quality_before_enqueue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "goal.sqlite"
     artifact_root = tmp_path / "artifacts"
-    # The artifact written by the scripted backend must satisfy the quality
-    # contract: at least 100 chars and contain ``# Intro``.
-    body = "# Intro\n" + ("x" * 200)
+    # Numerical/content obligations have no producer; don't execute a doomed task.
     backend = MockProvider(
         scripted=[
             _plan_turn(
@@ -937,18 +934,10 @@ async def test_worker_goal_once_halts_when_typed_quality_evidence_is_incomplete(
                 expected_artifacts=("report.md",),
                 goal_quality_target=True,
             ),
-            ScriptedTurn(
-                content="",
-                tool_calls=(
-                    ToolCall(
-                        id="write",
-                        name="artifact.write_text",
-                        arguments={"path": "report.md", "content": body},
-                    ),
-                ),
-                stop_reason=StopReason.TOOL_USE,
+            _plan_turn(
+                tools=("artifact.write_text",), expected_artifacts=("report.md",),
+                goal_quality_target=True,
             ),
-            ScriptedTurn(content='{"done": true}'),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: backend)
@@ -957,52 +946,20 @@ async def test_worker_goal_once_halts_when_typed_quality_evidence_is_incomplete(
         required_sections=("# Intro",),
     )
 
-    session = await create_queued_goal_session(
-        GoalSpec(
-            objective="Write a report",
-            available_tools=("artifact.write_text",),
-            expected_artifacts=("report.md",),
+    with pytest.raises(ValueError, match="unsupported mandatory proof"):
+        await create_queued_goal_session(
+            GoalSpec(
+                objective="Write a report", available_tools=("artifact.write_text",),
+                expected_artifacts=("report.md",), quality_contract=contract,
+            ),
+            provider_name="scripted", env_file=None, session_store_kind="sqlite",
+            store_path=store_path, artifact_root=str(artifact_root), planner_name="model",
             quality_contract=contract,
-        ),
-        provider_name="scripted",
-        env_file=None,
-        session_store_kind="sqlite",
-        store_path=store_path,
-        artifact_root=str(artifact_root),
-        planner_name="model",
-        quality_contract=contract,
-    )
-    # The persisted session must already carry the contract on the planned task.
-    stored = await SqliteSessionStore(store_path).get(session.id)
-    assert stored is not None
-    persisted_contract = recover_goal_execution_plan(stored).tasks[-1].contract
-    assert persisted_contract.quality_contract is not None
-    assert persisted_contract.quality_contract.min_length == 100
-    assert persisted_contract.quality_contract.required_sections == ("# Intro",)
-
-    result = await run_queued_goal_session_once(
-        session_id=session.id,
-        provider_name="scripted",
-        env_file=None,
-        session_store_kind="sqlite",
-        store_path=store_path,
-        artifact_root=str(artifact_root),
-        planner_name="model",
-    )
-
-    assert result.status == "waiting_gate", result
-    refreshed = await SqliteSessionStore(store_path).get(session.id)
-    assert refreshed is not None
-    assert refreshed.status is SessionStatus.WAITING_GATE
-    assert (artifact_root / "report.md").read_text(encoding="utf-8") == body
-    gate = refreshed.nodes["work"].latest_gate()
-    assert gate is not None
-    verifier_gate = next(
-        item
-        for item in gate.result.evaluator_results
-        if item.evaluator_ref == "verifier_feedback"
-    )
-    assert verifier_gate.reason_code == "verifier_coverage_mismatch"
+        )
+    assert await SqliteSessionStore(store_path).all_ids() == []
+    assert not (artifact_root / "report.md").exists()
+    assert [call["role"] for call in backend.invocations] == ["planner", "planner"]
+    assert contract.min_length == 100 and contract.required_sections == ("# Intro",)
 
 
 async def test_create_queued_goal_session_persists_resolved_execution_profile(

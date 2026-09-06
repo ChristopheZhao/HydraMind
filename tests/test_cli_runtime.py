@@ -17,6 +17,9 @@ from hydramind.harness import (
     Message,
     ModelHint,
     ModelProvider,
+    ProviderFailure,
+    ProviderFailureKind,
+    ProviderInvocationError,
     StopReason,
     ToolCall,
     ToolSpec,
@@ -69,7 +72,11 @@ class AutoModelPlannerProvider(ModelProvider):
         if role == "planner":
             if self._planner_failures:
                 self._planner_failures -= 1
-                raise TimeoutError("planner read operation timed out")
+                raise ProviderInvocationError(ProviderFailure(
+                    kind=ProviderFailureKind.TIMEOUT,
+                    safe_message="planner read operation timed out", retryable=True,
+                    provider=self.name,
+                ))
             return InvocationResult(
                 provider_id=self.name,
                 content=self._planner_content
@@ -1994,7 +2001,7 @@ def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
     # surfaces the transient error rather than degrading to a rule planner.
     provider = AutoModelPlannerProvider(planner_failures=2)
 
-    with pytest.raises(TimeoutError, match="planner read operation timed out"):
+    with pytest.raises(ProviderInvocationError, match="planner read operation timed out"):
         asyncio.run(
             runtime_module.run_goal(
                 GoalSpec(
@@ -2005,6 +2012,7 @@ def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
                 env_file=None,
             )
         )
+    assert provider.invocation_roles == ["planner", "planner"]
 
 
 def test_runtime_goal_uses_verifier_feedback_gate_for_missing_artifact() -> None:
@@ -2496,8 +2504,7 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
     contract_path.write_text(
         json.dumps(
             {
-                "min_length": 50,
-                "required_sections": ["# Intro"],
+                "semantic_rubric": {"checks": [{"name": "clarity", "description": "Clear delivery"}]},
             }
         ),
         encoding="utf-8",
@@ -2545,16 +2552,13 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
 
     assert rc == 0
     assert created["queued_only"] is True
-    assert created["quality_contract"]["min_length"] == 50
-    assert created["quality_contract"]["required_sections"] == ["# Intro"]
+    assert created["quality_contract"]["semantic_rubric"]["checks"][0]["name"] == "clarity"
     assert stored is not None
     plan = recover_goal_execution_plan(stored)
     plan_goal = plan.goal.model_dump(mode="json")
-    assert plan_goal["quality_contract"]["min_length"] == 50
-    assert plan_goal["quality_contract"]["required_sections"] == ["# Intro"]
+    assert plan_goal["quality_contract"]["semantic_rubric"]["checks"][0]["name"] == "clarity"
     last_task_contract = plan.tasks[-1].contract.model_dump(mode="json")
-    assert last_task_contract["quality_contract"]["min_length"] == 50
-    assert last_task_contract["quality_contract"]["required_sections"] == ["# Intro"]
+    assert last_task_contract["quality_contract"] == plan_goal["quality_contract"]
 
 
 def test_cli_goal_rejects_invalid_quality_contract_path(tmp_path, capsys) -> None:

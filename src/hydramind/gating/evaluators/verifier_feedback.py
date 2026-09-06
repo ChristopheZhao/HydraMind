@@ -16,6 +16,7 @@ from hydramind.control.verifier_contracts import (
     VerificationContractProvenance,
     expected_verifier_profile,
     persisted_contract_provenance,
+    required_verifier_refs,
 )
 from hydramind.gating.base import GateContract, GateSeverity
 
@@ -105,30 +106,7 @@ def _coverage_issue(
     if provenance.issue is not None or provenance.task_contract is None:
         return provenance.issue or "task_contract_not_proven"
     contract = provenance.task_contract
-    required = set(contract.verifier_refs)
-    if contract.expected_artifacts:
-        required.add("artifact.exists")
-    if contract.acceptance_criteria:
-        required.add("task.acceptance_criteria")
-    if contract.negative_cases:
-        required.add("task.negative_cases")
-    quality = contract.quality_contract
-    if quality is not None:
-        if quality.local_asset_refs_under_artifact_root:
-            required.add("artifact.local_assets_contained")
-        if quality.min_length > 0:
-            required.add("quality.min_length")
-        if quality.required_sections:
-            required.add("quality.required_sections")
-        if quality.min_reference_urls > 0:
-            required.add("quality.reference_urls")
-        if quality.min_image_refs > 0:
-            required.add("quality.image_refs")
-        if quality.min_local_image_refs > 0:
-            required.add("quality.local_image_refs")
-        rubric = quality.semantic_rubric
-        if rubric is not None and rubric.enabled:
-            required.update(f"artifact.semantic.{check.name}" for check in rubric.checks)
+    required = required_verifier_refs(contract)
 
     actual = [item.evaluator_ref for item in evidence]
     if len(actual) != len(set(actual)):

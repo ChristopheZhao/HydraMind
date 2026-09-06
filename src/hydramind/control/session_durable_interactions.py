@@ -27,12 +27,14 @@ from hydramind.control.gate_contracts import (
     GateResult,
     GateVerdict,
 )
+from hydramind.control.interaction_result_binding import validate_interaction_result_binding
 from hydramind.control.interaction_state import (
     DurableInteraction,
     DurableInteractionKind,
     DurableMessage,
     DurableProtocolOutcome,
     DurableTurn,
+    durable_interaction_id,
 )
 from hydramind.control.models import RuntimeSession
 from hydramind.control.states import AttemptStatus
@@ -152,8 +154,7 @@ def _assert_interaction_binding(
         actual_value = getattr(interaction, field_name)
         if actual_value != expected_value:
             raise DurableInteractionConflictError(
-                f"{conflict_prefix}: {field_name} is "
-                f"{actual_value!r}, not {expected_value!r}"
+                f"{conflict_prefix}: {field_name} is {actual_value!r}, not {expected_value!r}"
             )
 
 
@@ -237,12 +238,17 @@ def _assert_committed_turn_reusable(
         or turn.admitted_outcome_digest is None
         or outcome is None
         or gate_result is None
+        or len(outcome.proposed_transitions) != 1
     ):
         raise DurableInteractionConflictError(
             "child execution admission conflict: committed child authority is incomplete"
         )
     if (
-        outcome.canonical_digest() != turn.admitted_outcome_digest
+        turn.interaction_id != interaction.id
+        or turn.id != f"turn-{interaction.id}-{turn.turn_index}"
+        or turn.attempt_id
+        != f"attempt-{interaction.id}-{turn.turn_index}-{turn.parent_execution_id}"
+        or outcome.canonical_digest() != turn.admitted_outcome_digest
         or outcome.session_id != session.id
         or outcome.node_key != interaction.node_key
         or outcome.execution_id != turn.attempt_id
@@ -251,16 +257,21 @@ def _assert_committed_turn_reusable(
         or outcome.report.execution_id != turn.attempt_id
         or outcome.report.harness_id != turn.harness_id
         or outcome.report.trace_id != turn.trace_id
+        or outcome.report.node_key != interaction.node_key
+        or outcome.report.lease_token != outcome.lease_token
     ):
         raise DurableInteractionConflictError(
             "child execution admission conflict: committed child outcome is inconsistent"
         )
     proposal = outcome.proposed_transitions[0]
+    try:
+        GateResult.model_validate_json(gate_result.model_dump_json(), strict=True)
+    except ValueError as exc:
+        raise DurableInteractionConflictError("committed child GateResult is invalid") from exc
     subject = gate_result.subject
     if (
         gate_result.disposition is not GateDisposition.AUTHORIZE_PROPOSAL
-        or gate_result.verdict
-        not in {GateVerdict.PASS, GateVerdict.NO_GATE_REQUIRED}
+        or gate_result.verdict not in {GateVerdict.PASS, GateVerdict.NO_GATE_REQUIRED}
         or outcome.failure is not FailureCategory.NONE
         or proposal.kind is not ProposedTransitionKind.COMPLETE
         or subject.kind != "episode"
@@ -269,22 +280,39 @@ def _assert_committed_turn_reusable(
         or subject.execution_id != turn.attempt_id
         or subject.trace_id != turn.trace_id
         or subject.outcome_digest != turn.admitted_outcome_digest
+        or subject.proposal != proposal
+        or gate_result.gate_policy != turn.gate_policy
     ):
         raise DurableInteractionConflictError(
             "child execution admission conflict: committed child GateResult "
             "does not authorize the stored outcome"
         )
-    message = interaction.message_by_id(
-        f"msg-{interaction.id}-{turn.turn_index}-{turn.agent_id}"
-    )
+    message = interaction.message_by_id(f"msg-{interaction.id}-{turn.turn_index}-{turn.agent_id}")
     if (
         message is None
+        or message.interaction_id != interaction.id
         or message.turn_index != turn.turn_index
         or message.sender != turn.agent_id
+        or message.role is not MessageRole.AGENT
         or message.content != _child_result_content(outcome)
     ):
         raise DurableInteractionConflictError(
             "child execution admission conflict: committed child message is incomplete"
+        )
+    try:
+        old_parent, old_node = execution_bookkeeping.find_attempt_by_id(
+            session,
+            turn.parent_execution_id,
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: prior parent execution is missing"
+        ) from exc
+    if old_node.key != interaction.node_key or (
+        turn.parent_execution_id != execution_id and old_parent.status is not AttemptStatus.ABORTED
+    ):
+        raise DurableInteractionConflictError(
+            "child execution admission conflict: prior parent execution is inconsistent"
         )
     if turn.parent_execution_id == execution_id:
         _assert_turn_binding(
@@ -295,23 +323,6 @@ def _assert_committed_turn_reusable(
             harness_id=harness_id,
             trace_id=trace_id,
             request_digest=request_digest,
-        )
-        return
-    try:
-        old_parent, old_node = execution_bookkeeping.find_attempt_by_id(
-            session,
-            turn.parent_execution_id,
-        )
-    except execution_bookkeeping.ExecutionLeaseError as exc:
-        raise DurableInteractionConflictError(
-            "child execution admission conflict: prior parent execution is missing"
-        ) from exc
-    if (
-        old_node.key != interaction.node_key
-        or old_parent.status is not AttemptStatus.ABORTED
-    ):
-        raise DurableInteractionConflictError(
-            "child execution admission conflict: prior parent execution is not aborted"
         )
 
 
@@ -419,9 +430,7 @@ def admit_durable_child_execution(
                 interaction,
                 now=now,
                 turns=tuple(
-                    existing_turn
-                    if turn.turn_index == turn_index
-                    else turn
+                    existing_turn if turn.turn_index == turn_index else turn
                     for turn in interaction.turns
                 ),
             )
@@ -444,10 +453,7 @@ def admit_durable_child_execution(
                     "child execution admission conflict: live lease owner is "
                     f"{existing_turn.turn_lease_owner!r}, not {lease_owner!r}"
                 )
-            if (
-                lease_token is not None
-                and existing_turn.turn_lease_token != lease_token
-            ):
+            if lease_token is not None and existing_turn.turn_lease_token != lease_token:
                 raise DurableInteractionConflictError(
                     "child execution admission conflict: live lease token differs"
                 )
@@ -491,9 +497,7 @@ def commit_durable_child_execution(
         )
     if turn.admitted_outcome_digest is not None:
         expected_message = _child_result_content(outcome)
-        message = interaction.message_by_id(
-            f"msg-{interaction_id}-{turn_index}-{turn.agent_id}"
-        )
+        message = interaction.message_by_id(f"msg-{interaction_id}-{turn_index}-{turn.agent_id}")
         exact = (
             turn.admitted_outcome_digest == outcome_digest
             and turn.admitted_outcome == outcome
@@ -513,21 +517,19 @@ def commit_durable_child_execution(
     authorizing = gate_result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
     completed = (
         authorizing
-        and gate_result.verdict in {
+        and gate_result.verdict
+        in {
             GateVerdict.PASS,
             GateVerdict.NO_GATE_REQUIRED,
         }
         and outcome.failure is FailureCategory.NONE
         and proposal.kind is ProposedTransitionKind.COMPLETE
     )
-    failed = (
-        gate_result.verdict is GateVerdict.BLOCK
-        or (
-            authorizing
-            and (
-                outcome.failure is not FailureCategory.NONE
-                or proposal.kind is not ProposedTransitionKind.COMPLETE
-            )
+    failed = gate_result.verdict is GateVerdict.BLOCK or (
+        authorizing
+        and (
+            outcome.failure is not FailureCategory.NONE
+            or proposal.kind is not ProposedTransitionKind.COMPLETE
         )
     )
     committed_turn = turn_lease_bookkeeping.clear_turn_lease(turn).model_copy(
@@ -548,8 +550,7 @@ def commit_durable_child_execution(
         }
     )
     turns = tuple(
-        committed_turn if item.turn_index == turn_index else item
-        for item in interaction.turns
+        committed_turn if item.turn_index == turn_index else item for item in interaction.turns
     )
     messages = interaction.messages
     if completed:
@@ -593,10 +594,36 @@ def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction
     interaction = session.durable_interactions.get(interaction_id)
     if interaction is None:
         raise KeyError(
-            f"durable interaction {interaction_id!r} not started for "
-            f"session {session.id!r}"
+            f"durable interaction {interaction_id!r} not started for session {session.id!r}"
         )
     return interaction
+
+
+def _validated_protocol_outcome(
+    *,
+    vote: VoteOutcome | None,
+    coordinator: CoordinatorOutcome | None,
+    now: datetime,
+) -> DurableProtocolOutcome | None:
+    if vote is None and coordinator is None:
+        return None
+    try:
+        return DurableProtocolOutcome.model_validate_json(
+            json.dumps(
+                {
+                    "vote": None if vote is None else vote.model_dump(mode="python"),
+                    "coordinator": None
+                    if coordinator is None
+                    else coordinator.model_dump(mode="python"),
+                    "recorded_at": now.isoformat(),
+                }
+            ),
+            strict=True,
+        )
+    except (TypeError, ValueError) as exc:
+        raise DurableInteractionConflictError(
+            "durable interaction result payload is invalid"
+        ) from exc
 
 
 def commit_durable_interaction_result(
@@ -610,43 +637,38 @@ def commit_durable_interaction_result(
     """Atomically complete a team only from fully gated child facts."""
 
     interaction = _require(session, interaction_id)
+    if (
+        interaction.session_id != session.id
+        or interaction.id != interaction_id
+        or interaction.id != durable_interaction_id(session.id, interaction.node_key)
+    ):
+        raise DurableInteractionConflictError("durable interaction result identity conflicts")
     if vote is not None and coordinator is not None:
         raise DurableInteractionConflictError(
             "durable interaction result cannot contain vote and coordinator outcomes"
         )
-    requested_outcome = (
-        DurableProtocolOutcome(
-            vote=vote,
-            coordinator=coordinator,
-            recorded_at=now,
-        )
-        if vote is not None or coordinator is not None
-        else None
-    )
-    if interaction.status is InteractionStatus.COMPLETED:
-        same_outcome = (
-            interaction.outcome is None
-            if requested_outcome is None
-            else interaction.outcome is not None
-            and interaction.outcome.vote == requested_outcome.vote
-            and interaction.outcome.coordinator == requested_outcome.coordinator
-        )
-        if not same_outcome:
-            raise DurableInteractionConflictError(
-                "durable interaction result conflicts with its committed outcome"
-            )
-        return interaction
-    if interaction.status is not InteractionStatus.RUNNING:
+    requested_outcome = _validated_protocol_outcome(vote=vote, coordinator=coordinator, now=now)
+    if interaction.status not in {InteractionStatus.RUNNING, InteractionStatus.COMPLETED}:
         raise DurableInteractionConflictError(
             f"durable interaction cannot complete while {interaction.status.value}"
         )
     ordered_turns = tuple(sorted(interaction.turns, key=lambda item: item.turn_index))
+    try:
+        _, original_parent_node = execution_bookkeeping.find_attempt_by_id(
+            session, interaction.execution_id
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise DurableInteractionConflictError(
+            "durable interaction original parent is missing"
+        ) from exc
+    if original_parent_node.key != interaction.node_key:
+        raise DurableInteractionConflictError("durable interaction original parent conflicts")
     if (
         not interaction.member_ids
         or not ordered_turns
-        or tuple(turn.turn_index for turn in ordered_turns)
-        != tuple(range(len(ordered_turns)))
+        or tuple(turn.turn_index for turn in ordered_turns) != tuple(range(len(ordered_turns)))
         or {turn.agent_id for turn in ordered_turns} != set(interaction.member_ids)
+        or len(interaction.messages) != len(ordered_turns)
     ):
         raise DurableInteractionConflictError(
             "durable interaction cannot complete before every declared member turn"
@@ -671,6 +693,31 @@ def commit_durable_interaction_result(
             trace_id=turn.trace_id,
             request_digest=turn.request_digest,
         )
+    try:
+        validate_interaction_result_binding(session, interaction, requested_outcome)
+    except (ValueError, KeyError) as exc:
+        raise DurableInteractionConflictError(
+            f"durable interaction result conflict: {exc}"
+        ) from exc
+    if interaction.status is InteractionStatus.COMPLETED:
+        if interaction.outcome is not None:
+            _validated_protocol_outcome(
+                vote=interaction.outcome.vote,
+                coordinator=interaction.outcome.coordinator,
+                now=interaction.outcome.recorded_at,
+            )
+        same_outcome = (
+            interaction.outcome is None
+            if requested_outcome is None
+            else interaction.outcome is not None
+            and interaction.outcome.vote == requested_outcome.vote
+            and interaction.outcome.coordinator == requested_outcome.coordinator
+        )
+        if not same_outcome:
+            raise DurableInteractionConflictError(
+                "durable interaction result conflicts with its committed outcome"
+            )
+        return interaction
     updated = _bumped(
         interaction,
         now=now,

@@ -1,0 +1,606 @@
+"""PLAN-002 mandatory obligations require configured proof producers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hydramind.control import (
+    ControlPlane,
+    GoalArtifactQualityContract,
+    InMemorySessionStore,
+    SemanticRubric,
+    SemanticRubricCheck,
+    SessionService,
+    TaskContract,
+    WorkflowBlueprint,
+    WorkflowNodeSpec,
+)
+from hydramind.control.gate_contracts import (
+    BUILTIN_REQUIRED_PROFILE_REF,
+    BUILTIN_REQUIRED_PROFILE_VERSION,
+)
+from hydramind.control.verifier_contracts import gate_policy_for_task_contract
+from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
+from hydramind.orchestration import (
+    GoalDrivenOrchestratorAgent,
+    GoalSpec,
+    ModelGoalPlanner,
+    OrchestratorAgent,
+)
+from hydramind.orchestration.planning_contracts import validate_goal_workflow_proposal
+from hydramind.runtime import create_queued_goal_session, run_workflow_file
+from hydramind.runtime_verification import build_default_goal_verifier_runner
+from hydramind.testing import MockProvider, ScriptedTurn
+
+RUBRIC = SemanticRubric(checks=(SemanticRubricCheck(name="clarity", description="clear answer"),))
+UNSUPPORTED = {
+    "quality.min_length": TaskContract(quality_contract=GoalArtifactQualityContract(min_length=1)),
+    "quality.required_sections": TaskContract(
+        quality_contract=GoalArtifactQualityContract(required_sections=("Results",))
+    ),
+    "quality.reference_urls": TaskContract(
+        quality_contract=GoalArtifactQualityContract(min_reference_urls=1)
+    ),
+    "quality.image_refs": TaskContract(
+        quality_contract=GoalArtifactQualityContract(min_image_refs=1)
+    ),
+    "quality.local_image_refs": TaskContract(
+        quality_contract=GoalArtifactQualityContract(min_local_image_refs=1)
+    ),
+    "task.acceptance_criteria": TaskContract(acceptance_criteria=("must be accurate",)),
+    "task.negative_cases": TaskContract(negative_cases=("no unsupported claim",)),
+    "missing.verifier": TaskContract(verifier_refs=("missing.verifier",)),
+    "disabled-rubric": TaskContract(
+        verifier_refs=("artifact.semantic.clarity",),
+        quality_contract=GoalArtifactQualityContract(
+            semantic_rubric=RUBRIC.model_copy(update={"enabled": False})
+        ),
+    ),
+}
+
+
+def contract_for(case: str) -> TaskContract:
+    return UNSUPPORTED[case].model_copy(update={"expected_artifacts": ("out.txt",)})
+
+
+def blueprint(contract: TaskContract) -> WorkflowBlueprint:
+    return WorkflowBlueprint(
+        name="proof-truth",
+        nodes=(
+            WorkflowNodeSpec(
+                key="work",
+                role="executor",
+                gate_policy=gate_policy_for_task_contract(contract),
+                config={"task_contract": contract.model_dump(mode="json")},
+            ),
+        ),
+    )
+
+
+def control_pair() -> tuple[ControlPlane, SessionService]:
+    service = SessionService(
+        InMemorySessionStore(), goal_workflow_admission=validate_goal_workflow_proposal
+    )
+    gate = GateRegistry(
+        [VerifierFeedbackEvaluator()],
+        profile_ref=BUILTIN_REQUIRED_PROFILE_REF,
+        profile_version=BUILTIN_REQUIRED_PROFILE_VERSION,
+    )
+    return ControlPlane(service, gate_fn=gate.to_gate_fn()), service
+
+
+def plan_payload(contract: TaskContract | None = None, *, delta: bool = False) -> str:
+    task: dict[str, Any] = {"key": "work", "role": "executor", "execution_mode": "direct"}
+    if contract is not None:
+        task.update(contract.model_dump(mode="json", exclude={"quality_contract", "metadata"}))
+        if contract.quality_contract is not None:
+            task["goal_quality_target"] = True
+    return json.dumps({"update_tasks" if delta else "tasks": [task]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", UNSUPPORTED)
+@pytest.mark.parametrize("entry", ["static-file", "direct-agent", "queued-goal"])
+async def test_unsupported_obligation_rejected_before_task_effect(
+    case: str,
+    entry: str,
+    tmp_path: Path,
+) -> None:
+    contract = contract_for(case)
+    (tmp_path / "out.txt").write_text("existing artifact", encoding="utf-8")
+    provider = MockProvider(
+        scripted=[
+            ScriptedTurn(
+                content=(plan_payload(contract) if entry == "queued-goal" else "task output")
+            ),
+            ScriptedTurn(content=plan_payload(contract)),
+        ]
+    )
+    error = None
+    admitted = None
+    try:
+        if entry == "static-file":
+            path = tmp_path / "workflow.yaml"
+            path.write_text(
+                json.dumps(blueprint(contract).model_dump(mode="json")), encoding="utf-8"
+            )
+            admitted = await run_workflow_file(
+                path, provider=provider, env_file=None, artifact_root=tmp_path
+            )
+        elif entry == "queued-goal":
+            admitted = await create_queued_goal_session(
+                GoalSpec(objective="deliver artifact", quality_contract=contract.quality_contract),
+                provider=provider,
+                env_file=None,
+                planner_name="model",
+                artifact_root=tmp_path,
+            )
+        else:
+            control, _ = control_pair()
+            agent = OrchestratorAgent(
+                provider,
+                control,
+                blueprint(contract),
+                verifier_runner=build_default_goal_verifier_runner(
+                    artifact_root=tmp_path, provider=provider
+                ),
+            )
+            admitted = await agent.start_session()
+            await agent.run_session(admitted.id)
+    except ValueError as exc:
+        error = exc
+    facts = {
+        "case": case,
+        "entry": entry,
+        "calls": len(provider.invocations),
+        "admitted": admitted is not None,
+        "error": str(error),
+    }
+    assert error is not None, facts
+    assert len(provider.invocations) == (2 if entry == "queued-goal" else 0), facts
+    assert all(call["role"] == "planner" for call in provider.invocations), facts
+    assert "unsupported" in str(error).lower() or "producer" in str(error).lower(), facts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["task.acceptance_criteria", "missing.verifier"])
+async def test_revision_rejects_unsupported_proof_without_session_mutation(
+    case: str,
+    tmp_path: Path,
+) -> None:
+    provider = MockProvider(
+        scripted=[
+            ScriptedTurn(content=plan_payload()),
+            ScriptedTurn(content=plan_payload(contract_for(case), delta=True)),
+        ]
+    )
+    control, service = control_pair()
+    agent = GoalDrivenOrchestratorAgent(
+        provider=provider,
+        control=control,
+        planner=ModelGoalPlanner(provider, max_json_repairs=0),
+        verifier_runner=build_default_goal_verifier_runner(
+            artifact_root=tmp_path, provider=provider
+        ),
+    )
+    session = await agent.start_goal(GoalSpec(objective="deliver artifact"))
+    before = (await service.get_session(session.id)).model_dump(mode="json")
+    error = None
+    try:
+        await agent.revise_goal_session(session.id, ("add explicit requirement",))
+    except ValueError as exc:
+        error = exc
+    assert error is not None, {"case": case, "calls": len(provider.invocations)}
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
+    assert len(provider.invocations) == 2
+    assert all(item["role"] == "planner" for item in provider.invocations)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("semantic", [False, True])
+async def test_direct_api_without_runner_cannot_admit_obligation(
+    semantic: bool,
+    tmp_path: Path,
+) -> None:
+    contract = TaskContract(
+        expected_artifacts=("out.txt",),
+        quality_contract=GoalArtifactQualityContract(semantic_rubric=RUBRIC) if semantic else None,
+    )
+    control, _ = control_pair()
+    provider = MockProvider()
+    error = None
+    try:
+        agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=None)
+        await agent.start_session()
+    except ValueError as exc:
+        error = exc
+    assert error is not None, {"semantic": semantic, "provider_calls": len(provider.invocations)}
+    assert provider.invocations == []
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disabled_rubric", [False, True])
+async def test_inert_quality_container_does_not_invent_a_proof_obligation(disabled_rubric: bool) -> None:
+    quality = GoalArtifactQualityContract(
+        local_asset_refs_under_artifact_root=False,
+        semantic_rubric=RUBRIC.model_copy(update={"enabled": False}) if disabled_rubric else None,
+    )
+    contract = TaskContract(quality_contract=quality)
+    control, service = control_pair()
+    provider = MockProvider(scripted=[ScriptedTurn(content="done")])
+    agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=None)
+    session = await agent.start_session()
+    await agent.run_session(session.id)
+    stored = await service.get_session(session.id)
+    assert stored.status.value == "completed", stored.nodes["work"].latest_attempt()
+    assert stored.workflow_blueprint.nodes[0].config["task_contract"] == contract.model_dump(mode="json")
+    assert len(provider.invocations) == 1
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["exists", "containment", "semantic"])
+@pytest.mark.parametrize("explicit_refs", [False, True])
+async def test_supported_configured_producers_can_finish(kind: str, explicit_refs: bool, tmp_path: Path) -> None:
+    (tmp_path / "out.txt").write_text("An explicit artifact for semantic review.", encoding="utf-8")
+    quality = (
+        None
+        if kind == "exists"
+        else GoalArtifactQualityContract(semantic_rubric=RUBRIC if kind == "semantic" else None)
+    )
+    contract = TaskContract(expected_artifacts=("out.txt",), quality_contract=quality)
+    from hydramind.control.verifier_contracts import (
+        persisted_contract_provenance,
+        required_verifier_refs,
+    )
+    if explicit_refs:
+        contract = contract.model_copy(update={"verifier_refs": tuple(sorted(required_verifier_refs(contract)))})
+    judge = json.dumps(
+        {
+            "checks": [{"name": "clarity", "score": 0.9, "passed": True, "comment": "clear"}],
+            "overall_summary": "accepted",
+        }
+    )
+    provider = MockProvider(
+        scripted=[ScriptedTurn(content="artifact ready"), ScriptedTurn(content=judge)]
+    )
+    control, service = control_pair()
+    agent = OrchestratorAgent(
+        provider,
+        control,
+        blueprint(contract),
+        verifier_runner=build_default_goal_verifier_runner(
+            artifact_root=tmp_path, provider=provider
+        ),
+    )
+    session = await agent.start_session()
+    await agent.run_session(session.id)
+    stored = await service.get_session(session.id)
+    assert stored.status.value == "completed"
+    assert len(provider.invocations) == (2 if kind == "semantic" else 1)
+    attempt = stored.nodes["work"].latest_attempt()
+    assert attempt is not None and attempt.committed_gate_result is not None
+    assert attempt.committed_gate_result.authorized_proposal_digest is not None
+    evidence = attempt.admitted_outcome.verifier_evidence
+    provenance = persisted_contract_provenance(session=stored, node_key="work")
+    assert {item.evaluator_ref for item in evidence} == required_verifier_refs(contract)
+    assert all(item.proof_status.value == "proven" for item in evidence)
+    assert all(item.task_contract_digest == provenance.task_contract_digest for item in evidence)
+    assert all(item.quality_contract_digest == provenance.quality_contract_digest for item in evidence)
+    if kind == "semantic":
+        semantic = next(item for item in evidence if item.evaluator_ref == "artifact.semantic.clarity")
+        assert semantic.semantic_invocations[0].trace_id == attempt.trace_id
+        assert semantic.semantic_invocations[0].model_id
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["duplicate-check", "blank-check", "duplicate-producer"])
+async def test_unclosable_proof_shape_is_rejected_before_task_effect(kind: str, tmp_path: Path) -> None:
+    from hydramind.orchestration import CompositeVerifierRunner, TaskContractVerifierRunner
+
+    (tmp_path / "out.txt").write_text("A real artifact.", encoding="utf-8")
+    checks = (
+        (RUBRIC.checks[0], RUBRIC.checks[0]) if kind == "duplicate-check"
+        else (SemanticRubricCheck(name=" ", description="check"),)
+    )
+    contract = TaskContract(
+        expected_artifacts=("out.txt",),
+        quality_contract=(
+            None if kind == "duplicate-producer"
+            else GoalArtifactQualityContract(semantic_rubric=SemanticRubric(checks=checks))
+        ),
+    )
+    provider = MockProvider(scripted=[
+        ScriptedTurn(content="artifact ready"),
+        ScriptedTurn(content=json.dumps({"checks": [
+            {"name": check.name, "score": 0.9, "passed": True, "comment": "clear"} for check in checks
+        ]})),
+    ])
+    runner = (
+        CompositeVerifierRunner((TaskContractVerifierRunner(tmp_path), TaskContractVerifierRunner(tmp_path)))
+        if kind == "duplicate-producer"
+        else build_default_goal_verifier_runner(artifact_root=tmp_path, provider=provider)
+    )
+    control, _ = control_pair()
+    error = None
+    try:
+        agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=runner)
+        session = await agent.start_session()
+        await agent.run_session(session.id)
+    except ValueError as exc:
+        error = exc
+    assert error is not None, {"kind": kind, "task_effects": len(provider.invocations)}
+    assert provider.invocations == []
+
+def goal_proposal(contract: TaskContract) -> Any:
+    from hydramind.control import GoalWorkflowProposal
+    from hydramind.orchestration import ExecutionPlan, PlanTaskSpec
+
+    goal = GoalSpec(objective="deliver artifact")
+    plan = ExecutionPlan(name="proof-truth", goal=goal, tasks=(
+        PlanTaskSpec(key="work", role="executor", execution_mode="direct", contract=contract),
+    ))
+    return GoalWorkflowProposal(goal=goal.model_dump(mode="json"), blueprint=plan.to_blueprint())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [*UNSUPPORTED,
+    "inactive-exists", "inactive-containment", "undeclared-check", "internal-summary", "internal-provenance",
+])
+@pytest.mark.parametrize("entry", ["static-create", "static-revision", "goal-create", "goal-revision"])
+async def test_storage_only_public_admission_rejects_unproducible_obligations(case: str, entry: str) -> None:
+    from hydramind.control import GoalWorkflowRevision, WorkflowRevision
+    from tests.goal_control import goal_execution_profile
+
+    extras = {
+        "inactive-exists": TaskContract(verifier_refs=("artifact.exists",)),
+        "inactive-containment": TaskContract(quality_contract=GoalArtifactQualityContract()),
+        "undeclared-check": TaskContract(expected_artifacts=("out.txt",), verifier_refs=("artifact.semantic.accuracy",),
+            quality_contract=GoalArtifactQualityContract(semantic_rubric=RUBRIC)),
+        "internal-summary": TaskContract(expected_artifacts=("out.txt",), verifier_refs=("artifact.semantic_rubric",)),
+        "internal-provenance": TaskContract(verifier_refs=("task_contract.provenance",)),
+    }
+    contract = extras[case] if case in extras else contract_for(case)
+    store = InMemorySessionStore()
+    service = SessionService(store, goal_workflow_admission=validate_goal_workflow_proposal)
+    session = None
+    before = None
+    if entry.endswith("revision"):
+        session = (
+            await service.create_goal_session(goal_proposal(TaskContract()), effective_execution_profile=goal_execution_profile())
+            if entry.startswith("goal")
+            else await service.create_session(blueprint(TaskContract()))
+        )
+        before = (await service.get_session(session.id)).model_dump(mode="json")
+    with pytest.raises(ValueError, match=r"unsupported|producer"):
+        if entry == "static-create":
+            await service.create_session(blueprint(contract))
+        elif entry == "goal-create":
+            await service.create_goal_session(goal_proposal(contract), effective_execution_profile=goal_execution_profile())
+        elif entry == "static-revision":
+            await service.apply_workflow_revision(session.id, WorkflowRevision(
+                expected_base_digest=session.workflow_digest, revised_blueprint=blueprint(contract),
+            ))
+        else:
+            await service.apply_goal_workflow_revision(session.id, GoalWorkflowRevision(
+                expected_base_digest=session.workflow_digest, proposal=goal_proposal(contract),
+            ))
+    if session is None:
+        assert await store.all_ids() == []
+    else:
+        assert (await service.get_session(session.id)).model_dump(mode="json") == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["direct", "goal-initial", "goal-revision", "direct-resume", "goal-resume"])
+@pytest.mark.parametrize("kind", ["none", "incomplete"])
+async def test_actual_runner_coverage_is_required_at_each_execution_entry(
+    entry: str, kind: str, tmp_path: Path,
+) -> None:
+    from hydramind.control import SqliteSessionStore
+    from hydramind.orchestration import PlanDelta, PlanTaskSpec, TaskContractVerifierRunner
+
+    contract = TaskContract(expected_artifacts=("out.txt",), quality_contract=GoalArtifactQualityContract(semantic_rubric=RUBRIC))
+    runner = None if kind == "none" else TaskContractVerifierRunner(tmp_path)
+    provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload(contract))])
+    control, service = control_pair()
+    if entry == "direct":
+        with pytest.raises(ValueError, match="producer"):
+            OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=runner)
+        assert provider.invocations == []
+        return
+    if entry == "direct-resume":
+        stored = await service.create_session(blueprint(contract))
+        before = (await service.get_session(stored.id)).model_dump(mode="json")
+        # Constructor workflow is harmless; the persisted resumed workflow is not.
+        agent = OrchestratorAgent(provider, control, blueprint(TaskContract()), verifier_runner=runner)
+        with pytest.raises(ValueError, match="producer"):
+            await agent.run_session(stored.id)
+        assert (await service.get_session(stored.id)).model_dump(mode="json") == before
+        assert provider.invocations == []
+        return
+    if entry == "goal-initial":
+        agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=runner)
+        with pytest.raises(ValueError, match="producer"):
+            await agent.start_goal(GoalSpec(objective="deliver artifact", quality_contract=contract.quality_contract))
+        assert len(provider.invocations) == 1 and provider.invocations[0]["role"] == "planner"
+        return
+    if entry == "goal-revision":
+        provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload())])
+        agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=runner)
+        stored = await agent.start_goal(GoalSpec(objective="deliver artifact"))
+        before = (await service.get_session(stored.id)).model_dump(mode="json")
+        with pytest.raises(ValueError, match="producer"):
+            await agent.apply_plan_delta(stored.id, PlanDelta(update_tasks=(
+                PlanTaskSpec(key="work", role="executor", execution_mode="direct", contract=contract),
+            )))
+        assert (await service.get_session(stored.id)).model_dump(mode="json") == before
+        assert len(provider.invocations) == 1
+        return
+    path = tmp_path / "resume.sqlite"
+    service = SessionService(SqliteSessionStore(path), goal_workflow_admission=validate_goal_workflow_proposal)
+    control = ControlPlane(service, gate_fn=control._gate_fn)
+    ready = GoalDrivenOrchestratorAgent(provider=provider, control=control,
+        verifier_runner=build_default_goal_verifier_runner(artifact_root=tmp_path, provider=provider))
+    stored = await ready.start_goal(GoalSpec(objective="deliver artifact", quality_contract=contract.quality_contract))
+    before = (await service.get_session(stored.id)).model_dump(mode="json")
+    reopened = SessionService(SqliteSessionStore(path), goal_workflow_admission=validate_goal_workflow_proposal)
+    fresh_provider = MockProvider()
+    resumed = GoalDrivenOrchestratorAgent(provider=fresh_provider, control=ControlPlane(reopened),
+        verifier_runner=runner)
+    with pytest.raises(ValueError, match="producer"):
+        await resumed.run_goal_session(stored.id)
+    assert fresh_provider.invocations == []
+    assert (await reopened.get_session(stored.id)).model_dump(mode="json") == before
+
+
+@pytest.mark.asyncio
+async def test_capability_declaration_is_not_gate_proof(tmp_path: Path) -> None:
+    class EmptyVerifier:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+            assert contract.expected_artifacts == ("out.txt",)
+            return ("artifact.exists",)
+
+        async def verify(self, *, session: Any, node_config: Any, report: Any) -> Any:
+            self.calls += 1
+            return report
+
+    runner = EmptyVerifier()
+    provider = MockProvider(scripted=[ScriptedTurn(content="claims artifact complete")])
+    control, service = control_pair()
+    agent = OrchestratorAgent(provider, control, blueprint(TaskContract(expected_artifacts=("out.txt",))),
+        verifier_runner=runner)
+    assert runner.calls == 0
+    stored = await agent.start_session()
+    await agent.run_session(stored.id)
+    session = await service.get_session(stored.id)
+    attempt = session.nodes["work"].latest_attempt()
+    assert runner.calls == 1 and len(provider.invocations) == 1
+    assert session.status.value == "waiting_gate"
+    assert attempt.committed_gate_result.authorized_proposal_digest is None
+    assert attempt.committed_gate_result.verdict.value == "not_proven"
+
+
+@pytest.mark.asyncio
+async def test_goal_constraints_and_success_criteria_remain_agent_inputs() -> None:
+    goal = GoalSpec(objective="deliver", constraints=("do not invent citations",),
+        success_criteria=("clear explanation",))
+    provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload())])
+    control, service = control_pair()
+    agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=None)
+    stored = await agent.start_goal(goal)
+    session = await service.get_session(stored.id)
+    assert session.goal["constraints"] == list(goal.constraints)
+    assert session.goal["success_criteria"] == list(goal.success_criteria)
+    assert "task_contract" not in session.workflow_blueprint.nodes[0].config
+    assert "do not invent citations" in provider.invocations[0]["messages"][0].content
+
+
+@pytest.mark.asyncio
+async def test_explicit_required_gate_is_not_downgraded_for_inert_contract() -> None:
+    from hydramind.control import BUILTIN_REQUIRED_GATE_POLICY
+
+    contract = TaskContract(quality_contract=GoalArtifactQualityContract(local_asset_refs_under_artifact_root=False))
+    workflow = blueprint(contract)
+    workflow = workflow.model_copy(update={"nodes": (
+        workflow.nodes[0].model_copy(update={"gate_policy": BUILTIN_REQUIRED_GATE_POLICY}),
+    )})
+    provider = MockProvider(scripted=[ScriptedTurn(content="done")])
+    control, service = control_pair()
+    agent = OrchestratorAgent(provider, control, workflow, verifier_runner=None)
+    stored = await agent.start_session()
+    await agent.run_session(stored.id)
+    session = await service.get_session(stored.id)
+    assert session.workflow_blueprint.nodes[0].gate_policy == BUILTIN_REQUIRED_GATE_POLICY
+    assert session.status.value == "waiting_gate"
+    assert session.nodes["work"].latest_attempt().committed_gate_result.authorized_proposal_digest is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("race", [False, True])
+async def test_goal_revision_validates_exact_snapshot_candidate_and_retains_stale_base_guard(
+    race: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hydramind.control import GoalWorkflowProposal, GoalWorkflowRevision
+    from hydramind.orchestration import PlanDelta, PlanTaskSpec, TaskContractVerifierRunner
+
+    class RecordingRunner:
+        def __init__(self) -> None:
+            self.validated: list[TaskContract] = []
+            self.delegate = TaskContractVerifierRunner(tmp_path)
+
+        def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+            self.validated.append(contract)
+            return self.delegate.proof_refs(contract)
+
+        async def verify(self, **kwargs: Any) -> Any:
+            return await self.delegate.verify(**kwargs)
+
+    runner = RecordingRunner()
+    provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload())])
+    control, service = control_pair()
+    agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=runner)
+    original = await agent.start_goal(GoalSpec(objective="deliver artifact"))
+    committed = control.apply_goal_workflow_revision
+    submitted: list[Any] = []
+    concurrent_snapshot = None
+
+    async def intercept(session_id: str, revision: Any) -> Any:
+        nonlocal concurrent_snapshot
+        submitted.append(revision)
+        candidate_contract = TaskContract.model_validate(
+            revision.proposal.blueprint.nodes[0].config["task_contract"]
+        )
+        assert runner.validated == [candidate_contract]
+        assert revision.expected_base_digest == original.workflow_digest
+        if race:
+            old_node = original.workflow_blueprint.nodes[0]
+            concurrent_blueprint = original.workflow_blueprint.model_copy(update={
+                "nodes": (old_node.model_copy(update={"description": "concurrent owner update"}),),
+            })
+            await committed(session_id, GoalWorkflowRevision(
+                expected_base_digest=original.workflow_digest,
+                proposal=GoalWorkflowProposal(goal=original.goal, blueprint=concurrent_blueprint,
+                    plan_annotations=original.goal_plan_annotations),
+            ))
+            concurrent_snapshot = (await service.get_session(session_id)).model_dump(mode="json")
+        return await committed(session_id, revision)
+
+    monkeypatch.setattr(control, "apply_goal_workflow_revision", intercept)
+    contract = TaskContract(expected_artifacts=("out.txt",))
+    delta = PlanDelta(update_tasks=(
+        PlanTaskSpec(key="work", role="executor", execution_mode="direct", contract=contract),
+    ))
+    if race:
+        with pytest.raises(ValueError, match="stale"):
+            await agent.apply_plan_delta(original.id, delta)
+        assert (await service.get_session(original.id)).model_dump(mode="json") == concurrent_snapshot
+    else:
+        updated = await agent.apply_plan_delta(original.id, delta)
+        stored = await service.get_session(original.id)
+        assert stored.workflow_blueprint == updated.to_blueprint() == submitted[0].proposal.blueprint
+    assert len(submitted) == 1 and runner.validated == [contract]
+    assert len(provider.invocations) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["exists", "containment", "semantic"])
+async def test_actual_obligations_remain_forbidden_on_no_gate_nodes(kind: str) -> None:
+    from hydramind.control import BUILTIN_NO_GATE_POLICY
+
+    contract = TaskContract(expected_artifacts=("out.txt",), quality_contract=(
+        None if kind == "exists"
+        else GoalArtifactQualityContract(semantic_rubric=RUBRIC if kind == "semantic" else None)
+    ))
+    workflow = blueprint(contract)
+    workflow = workflow.model_copy(update={"nodes": (
+        workflow.nodes[0].model_copy(update={"gate_policy": BUILTIN_NO_GATE_POLICY}),
+    )})
+    store = InMemorySessionStore()
+    with pytest.raises(ValueError, match="NO_GATE_REQUIRED"):
+        await SessionService(store).create_session(workflow)
+    assert await store.all_ids() == []

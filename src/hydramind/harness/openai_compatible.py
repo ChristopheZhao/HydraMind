@@ -48,6 +48,10 @@ class _HTTPTransportError(RuntimeError):
         super().__init__(f"OpenAI-compatible API error {status_code}")
 
 
+class _ResponseDecodeError(ValueError):
+    """A received response body cannot represent a completion object."""
+
+
 class OpenAICompatibleProvider(ModelProvider):
     """ModelProvider over OpenAI-compatible ``/chat/completions`` APIs.
 
@@ -70,9 +74,7 @@ class OpenAICompatibleProvider(ModelProvider):
         # An injected transport is a deterministic test/plumbing seam.  It may
         # exercise the provider contract but cannot contribute live evidence.
         self.runtime_kind = (
-            ProviderRuntimeKind.LIVE
-            if transport is None
-            else ProviderRuntimeKind.UNKNOWN
+            ProviderRuntimeKind.LIVE if transport is None else ProviderRuntimeKind.UNKNOWN
         )
 
     @property
@@ -137,9 +139,7 @@ class OpenAICompatibleProvider(ModelProvider):
             "Content-Type": "application/json",
         }
         try:
-            raw = await self._transport(
-                endpoint, headers, payload, route.provider.timeout_seconds
-            )
+            raw = await self._transport(endpoint, headers, payload, route.provider.timeout_seconds)
         except _HTTPTransportError as exc:
             raise ProviderInvocationError(
                 ProviderFailure(
@@ -154,6 +154,14 @@ class OpenAICompatibleProvider(ModelProvider):
             ) from exc
         except ProviderInvocationError:
             raise
+        except _ResponseDecodeError as exc:
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=route.provider.name,
+                    kind=ProviderFailureKind.RESPONSE,
+                    safe_message=str(exc),
+                )
+            ) from exc
         except Exception as exc:
             kind = (
                 ProviderFailureKind.TIMEOUT
@@ -230,9 +238,7 @@ async def _default_transport(
             timeout=timeout,
         )
     except TimeoutError as exc:
-        raise TimeoutError(
-            f"OpenAI-compatible API request timed out after {timeout:g}s"
-        ) from exc
+        raise TimeoutError(f"OpenAI-compatible API request timed out after {timeout:g}s") from exc
 
 
 def _post_json_sync(
@@ -245,11 +251,18 @@ def _post_json_sync(
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
+            response_body = response.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise _HTTPTransportError(status_code=exc.code, detail=detail) from exc
-    parsed = json.loads(raw)
+    try:
+        raw = response_body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _ResponseDecodeError("completion response body is not valid UTF-8") from exc
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise _ResponseDecodeError("completion response body is not valid JSON") from exc
     if not isinstance(parsed, dict):
-        raise RuntimeError("OpenAI-compatible API returned a non-object JSON response")
+        raise _ResponseDecodeError("completion response body must be a JSON object")
     return parsed

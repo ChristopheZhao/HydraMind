@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -14,7 +15,7 @@ from hydramind.control.episode_contracts import (
     VerifierProofStatus,
     VerifierResult,
 )
-from hydramind.control.models import RuntimeSession
+from hydramind.control.models import RuntimeSession, TaskContract, WorkflowBlueprint
 from hydramind.control.verifier_contracts import (
     PROVENANCE_PROFILE_DIGEST as _PROVENANCE_PROFILE_DIGEST,
 )
@@ -36,7 +37,10 @@ from hydramind.control.verifier_contracts import (
 from hydramind.control.verifier_contracts import (
     VerificationContractProvenance,
     contract_provenance,
+    implemented_verifier_refs,
+    required_verifier_refs,
 )
+from hydramind.control.workflow_contract import validate_workflow_blueprint
 from hydramind.harness import (
     InvocationResult,
     Message,
@@ -88,6 +92,10 @@ from hydramind.orchestration.verification_semantic import (
 class VerifierRunner(Protocol):
     """Produces typed verifier evidence for an agent report."""
 
+    def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+        """Declare only proof produced for this contract, without executing it."""
+        ...
+
     async def verify(
         self,
         *,
@@ -102,6 +110,9 @@ class TaskContractVerifierRunner:
     """Run deterministic checks declared by ``TaskContract``."""
 
     artifact_root: Path
+
+    def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+        return ("artifact.exists",) if contract.expected_artifacts else ()
 
     async def verify(
         self,
@@ -158,6 +169,10 @@ class ArtifactContainmentVerifierRunner:
     """
 
     artifact_root: Path
+
+    def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+        ref = "artifact.local_assets_contained"
+        return (ref,) if ref in implemented_verifier_refs(contract) else ()
 
     async def verify(
         self,
@@ -216,6 +231,9 @@ class CompositeVerifierRunner:
 
     runners: tuple[VerifierRunner, ...]
 
+    def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+        return tuple(ref for runner in self.runners for ref in runner.proof_refs(contract))
+
     async def verify(
         self,
         *,
@@ -250,6 +268,11 @@ class SemanticArtifactVerifierRunner:
     json_repair_max_tokens: int | None = 512
     max_json_repairs: int = 1
     max_chars_per_artifact: int = 24_000
+
+    def proof_refs(self, contract: TaskContract) -> tuple[str, ...]:
+        return tuple(sorted(
+            ref for ref in implemented_verifier_refs(contract) if ref.startswith("artifact.semantic.")
+        ))
 
     async def verify(
         self,
@@ -442,6 +465,28 @@ class SemanticArtifactVerifierRunner:
             model_hint=self.model_hint,
             max_tokens=self.json_repair_max_tokens,
         )
+
+
+def validate_workflow_proof_producers(
+    workflow: WorkflowBlueprint,
+    runner: VerifierRunner | None,
+) -> None:
+    """Reject absent/incompatible configured proof before any task effect."""
+    validate_workflow_blueprint(workflow)
+    for node in workflow.nodes:
+        raw = node.config.get("task_contract")
+        if raw is None:
+            continue
+        contract = TaskContract.model_validate_json(json.dumps(raw), strict=True)
+        required = required_verifier_refs(contract)
+        if not required:
+            continue
+        actual = () if runner is None else runner.proof_refs(contract)
+        if len(actual) != len(set(actual)) or set(actual) != required:
+            raise ValueError(
+                f"node {node.key!r} has no exact configured proof producer coverage: "
+                f"required={sorted(required)}, actual={sorted(actual)}"
+            )
 
 
 def _append_provenance_failure(

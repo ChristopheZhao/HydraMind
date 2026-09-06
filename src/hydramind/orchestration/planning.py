@@ -116,6 +116,7 @@ class ModelGoalPlanner:
                     diagnostics,
                 )
             except ValueError as repair_error:
+                diagnostics["status"] = "failed"
                 raise ValueError(
                     f"{first_error}; planner plan repair failed: {repair_error}"
                 ) from repair_error
@@ -168,6 +169,7 @@ class ModelGoalPlanner:
                 current_plan.apply_delta(delta)
                 return _diagnostics.with_delta_diagnostics(delta, diagnostics)
             except ValueError as repair_error:
+                diagnostics["status"] = "failed"
                 raise ValueError(
                     f"{first_error}; planner delta repair failed: {repair_error}"
                 ) from repair_error

@@ -174,7 +174,10 @@ class GoalDrivenOrchestratorAgent:
         session_id: str,
         delta: PlanDelta,
     ) -> ExecutionPlan:
-        updated = await self._session_state.apply_plan_delta(session_id, delta)
+        updated = await self._session_state.apply_plan_delta(
+            session_id, delta,
+            validate_candidate=self._agent_factory.validate_proof_producers,
+        )
         self._drop_cached_agents(session_id)
         return updated
 

@@ -84,32 +84,61 @@ def parse_completion(
     provider: str,
     tool_name_map: dict[str, str] | None = None,
 ) -> InvocationResult:
-    choices = raw.get("choices") or []
-    choice = choices[0] if choices else {}
-    message = choice.get("message") or {}
+    if not isinstance(raw, dict):
+        raise ValueError("completion response must be an object")
+    if raw.get("error") is not None:
+        raise ValueError("completion response contains an error")
+    choices = raw.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("completion response requires a non-empty choices array")
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        raise ValueError("completion choice must be an object")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("completion message must be an object")
+    if "role" in message and message["role"] != "assistant":
+        raise ValueError("completion message role must be assistant")
     names = tool_name_map or {}
-    tool_calls = tuple(
-        parse_tool_call(c, tool_name_map=names)
-        for c in message.get("tool_calls") or ()
-    )
-    finish_reason = str(choice.get("finish_reason") or "")
-    content = str(message.get("content") or "")
-    reasoning = str(message.get("reasoning_content") or "")
-    if not content and not tool_calls and message.get("reasoning_content"):
-        content = reasoning
+    raw_calls = message.get("tool_calls")
+    if raw_calls is not None and not isinstance(raw_calls, list):
+        raise ValueError("completion tool_calls must be an array")
+    tool_calls = tuple(parse_tool_call(c, tool_name_map=names) for c in raw_calls or ())
+    if len({call.id for call in tool_calls}) != len(tool_calls):
+        raise ValueError("completion tool call IDs must be unique")
+    finish_reason = choice.get("finish_reason")
+    if not isinstance(finish_reason, str):
+        raise ValueError("completion finish_reason must be a supported string")
+    stop_reason = map_stop_reason(finish_reason, tool_calls)
+    content = _optional_response_text(message.get("content"), field="content")
+    reasoning = _optional_response_text(message.get("reasoning_content"), field="reasoning_content")
+    if not content.strip() and not tool_calls:
+        raise ValueError("completion requires final content or valid tool calls")
+    model = _optional_response_text(raw.get("model"), field="model")
+    usage = raw.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        raise ValueError("completion usage must be an object")
     return InvocationResult(
         provider_id=provider,
         content=content,
         tool_calls=tool_calls,
-        stop_reason=map_stop_reason(finish_reason, tool_calls),
-        usage=parse_usage(raw.get("usage") or {}),
-        model_id=str(raw.get("model") or ""),
+        stop_reason=stop_reason,
+        usage=parse_usage(usage or {}),
+        model_id=model,
         reasoning_content=reasoning or None,
         raw={
             "provider": provider,
             "response": raw,
         },
     )
+
+
+def _optional_response_text(value: Any, *, field: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"completion {field} must be a string or null")
+    return value
 
 
 def reasoning_content(result: InvocationResult) -> str | None:
@@ -122,23 +151,34 @@ def parse_tool_call(
     *,
     tool_name_map: dict[str, str] | None = None,
 ) -> ToolCall:
-    function = raw.get("function") or {}
-    args = function.get("arguments") or {}
+    if not isinstance(raw, dict) or raw.get("type") != "function":
+        raise ValueError("completion tool call must be a function object")
+    call_id = raw.get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise ValueError("completion tool call requires a non-empty string id")
+    function = raw.get("function")
+    if not isinstance(function, dict):
+        raise ValueError("completion tool function must be an object")
+    provider_name = function.get("name")
+    if not isinstance(provider_name, str) or not provider_name.strip():
+        raise ValueError("completion tool function requires a non-empty string name")
+    args = function.get("arguments")
     if isinstance(args, str):
         try:
-            parsed = json.loads(args) if args.strip() else {}
-        except json.JSONDecodeError:
-            parsed = {"_raw": args}
-    elif isinstance(args, dict):
-        parsed = args
-    else:
-        parsed = {"_raw": args}
-    provider_name = str(function.get("name") or "")
+            args = json.loads(args)
+        except json.JSONDecodeError as exc:
+            raise ValueError("completion tool arguments must be valid JSON") from exc
+    if not isinstance(args, dict):
+        raise ValueError("completion tool arguments must be a JSON object")
+    try:
+        json.dumps(args, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("completion tool arguments must contain valid finite JSON values") from exc
     internal_name = (tool_name_map or {}).get(provider_name, provider_name)
     return ToolCall(
-        id=str(raw.get("id") or ""),
+        id=call_id,
         name=internal_name,
-        arguments=parsed,
+        arguments=args,
     )
 
 
@@ -176,24 +216,27 @@ def provider_tool_name(name: str) -> str:
 
 
 def map_stop_reason(finish_reason: str, tool_calls: tuple[ToolCall, ...]) -> StopReason:
-    if tool_calls:
-        return StopReason.TOOL_USE
-    if finish_reason in {"stop", "end_turn"}:
-        return StopReason.END_TURN
     if finish_reason == "length":
-        return StopReason.MAX_TOKENS
-    if finish_reason:
-        return StopReason.STOP_SEQUENCE
-    return StopReason.END_TURN
+        raise ValueError("completion is incomplete because the token limit was reached")
+    if finish_reason in {"stop", "end_turn"}:
+        if tool_calls:
+            raise ValueError("completion stop reason conflicts with tool calls")
+        return StopReason.END_TURN
+    if finish_reason == "tool_calls" and tool_calls:
+        return StopReason.TOOL_USE
+    raise ValueError("completion finish reason is unsupported or inconsistent")
 
 
 def parse_usage(raw: dict[str, Any]) -> Usage:
-    return Usage(
-        input_tokens=int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0),
-        output_tokens=int(raw.get("completion_tokens") or raw.get("output_tokens") or 0),
-        cache_creation_input_tokens=int(raw.get("cache_creation_input_tokens") or 0),
-        cache_read_input_tokens=int(raw.get("cache_read_input_tokens") or 0),
-    )
+    try:
+        return Usage(
+            input_tokens=int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0),
+            output_tokens=int(raw.get("completion_tokens") or raw.get("output_tokens") or 0),
+            cache_creation_input_tokens=int(raw.get("cache_creation_input_tokens") or 0),
+            cache_read_input_tokens=int(raw.get("cache_read_input_tokens") or 0),
+        )
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("completion usage token counts must be valid integers") from exc
 
 
 __all__ = [

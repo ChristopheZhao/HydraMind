@@ -111,6 +111,21 @@ provenance-bearing `VerifierResult` / `FeedbackRecord` evidence, and leaves stat
 mutation to `ControlPlane` + `SessionService`. The gate remains the authorization
 surface that decides whether failed verifier feedback pauses the session.
 
+Shared Control workflow admission rejects mandatory TaskContract obligations
+without an implemented, contract-activated proof producer. Current proof covers
+expected artifacts (artifact.exists), declared-artifact local asset containment,
+and enabled, uniquely named Agent semantic rubric checks. Numeric/content thresholds,
+TaskContract acceptance_criteria/negative_cases, and unknown or inactive verifier_refs
+fail closed; they are not dropped or silently converted into rubrics. Explicit refs
+must name proof activated by this contract, not internal degraded/provenance summaries.
+The configured execution entry must also supply the corresponding actual runner.
+
+Admission and Gate coverage share the same required-proof derivation. A capability
+declaration is not evidence: exact coverage, duplicate rejection, profile, provenance,
+typed proof and semantic invocation checks remain unchanged. A disabled/empty quality
+container with no active obligation invents no proof requirement, but explicit REQUIRED
+gate policy is never downgraded and real obligations still forbid NO_GATE_REQUIRED.
+
 `GoalSpec.required_tools` is temporarily unsupported. Goal workflow admission
 rejects a non-empty declaration until a typed required-effect verification
 contract exists. Required-tool completion is not inferred from planner output,

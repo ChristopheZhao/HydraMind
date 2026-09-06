@@ -72,13 +72,65 @@ def expected_verifier_profile(evaluator_ref: str) -> tuple[str, str, str] | None
 
 
 def task_contract_has_verification_obligation(contract: TaskContract) -> bool:
-    return bool(
-        contract.verifier_refs
-        or contract.expected_artifacts
-        or contract.acceptance_criteria
-        or contract.negative_cases
-        or contract.quality_contract is not None
-    )
+    return bool(required_verifier_refs(contract))
+
+
+def required_verifier_refs(contract: TaskContract) -> frozenset[str]:
+    """Derive mandatory proof identities without deciding task quality."""
+    required = set(contract.verifier_refs)
+    if contract.expected_artifacts:
+        required.add("artifact.exists")
+    if contract.acceptance_criteria:
+        required.add("task.acceptance_criteria")
+    if contract.negative_cases:
+        required.add("task.negative_cases")
+    quality = contract.quality_contract
+    if quality is not None:
+        if quality.local_asset_refs_under_artifact_root:
+            required.add("artifact.local_assets_contained")
+        if quality.min_length > 0:
+            required.add("quality.min_length")
+        if quality.required_sections:
+            required.add("quality.required_sections")
+        if quality.min_reference_urls > 0:
+            required.add("quality.reference_urls")
+        if quality.min_image_refs > 0:
+            required.add("quality.image_refs")
+        if quality.min_local_image_refs > 0:
+            required.add("quality.local_image_refs")
+        rubric = quality.semantic_rubric
+        if rubric is not None and rubric.enabled:
+            required.update(f"artifact.semantic.{check.name}" for check in rubric.checks)
+    return frozenset(required)
+
+
+def implemented_verifier_refs(contract: TaskContract) -> frozenset[str]:
+    """Proof contracts implemented today and activated by this task declaration."""
+    if not contract.expected_artifacts:
+        return frozenset()
+    implemented = {"artifact.exists"}
+    quality = contract.quality_contract
+    if quality is not None:
+        if quality.local_asset_refs_under_artifact_root:
+            implemented.add("artifact.local_assets_contained")
+        rubric = quality.semantic_rubric
+        if rubric is not None and rubric.enabled:
+            implemented.update(f"artifact.semantic.{check.name}" for check in rubric.checks)
+    return frozenset(implemented)
+
+
+def validate_task_proof_capability(contract: TaskContract) -> None:
+    quality = contract.quality_contract
+    rubric = quality.semantic_rubric if quality is not None else None
+    if rubric is not None and rubric.enabled:
+        names = [check.name for check in rubric.checks]
+        if any(not name.strip() for name in names) or len(names) != len(set(names)):
+            raise ValueError("unsupported semantic proof: check names must be nonblank and unique")
+    missing = required_verifier_refs(contract) - implemented_verifier_refs(contract)
+    if missing:
+        raise ValueError(f"unsupported mandatory proof obligation(s); no active producer: {sorted(missing)}")
+
+
 
 
 def gate_policy_for_task_contract(contract: TaskContract) -> NodeGatePolicy:
@@ -224,6 +276,9 @@ __all__ = [
     "evaluator_profile_digest",
     "expected_verifier_profile",
     "gate_policy_for_task_contract",
+    "implemented_verifier_refs",
     "persisted_contract_provenance",
+    "required_verifier_refs",
     "task_contract_has_verification_obligation",
+    "validate_task_proof_capability",
 ]

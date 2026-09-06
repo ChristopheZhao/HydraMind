@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from hydramind.harness import InvocationResult, Message, MessageRole, ModelHint
-from hydramind.harness.provider import ModelProvider
+from hydramind.harness.provider import ModelProvider, ProviderInvocationError
 from hydramind.orchestration import planning_diagnostics as _diagnostics
 from hydramind.orchestration.planning_payloads import (
     strict_json_object as _strict_json_object,
@@ -54,8 +54,6 @@ class PlannerJsonInvoker:
         try:
             return _strict_json_object(result.content)
         except ValueError as first_error:
-            if self._max_json_repairs <= 0:
-                raise
             return await self.repair_planner_json(
                 prompt,
                 result.content,
@@ -75,7 +73,8 @@ class PlannerJsonInvoker:
         diagnostics: dict[str, Any],
         phase: str,
     ) -> dict[str, Any]:
-        if self._max_json_repairs <= 0:
+        if int(diagnostics["repair_count"]) >= self._max_json_repairs:
+            diagnostics["status"] = "failed"
             raise ValueError(reason)
         diagnostics["repair_count"] = int(diagnostics["repair_count"]) + 1
         repair = await self.invoke_provider(
@@ -86,6 +85,7 @@ class PlannerJsonInvoker:
         try:
             return _strict_json_object(repair.content)
         except ValueError as repair_error:
+            diagnostics["status"] = "failed"
             raise ValueError(
                 f"{reason}; planner JSON repair failed: {repair_error}"
             ) from repair_error
@@ -109,11 +109,14 @@ class PlannerJsonInvoker:
                     model_hint=self._model_hint,
                     max_tokens=self._max_tokens,
                 )
-            except Exception:
-                if attempt >= attempts - 1:
+            except ProviderInvocationError as exc:
+                if not exc.failure.retryable or attempt >= attempts - 1:
                     diagnostics["status"] = "failed"
                     raise
                 diagnostics["retry_count"] = int(diagnostics["retry_count"]) + 1
                 if self._retry_backoff_seconds:
                     await asyncio.sleep(self._retry_backoff_seconds)
+            except Exception:
+                diagnostics["status"] = "failed"
+                raise
         raise RuntimeError("unreachable planner retry state")

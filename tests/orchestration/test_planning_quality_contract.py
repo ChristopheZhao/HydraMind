@@ -13,7 +13,12 @@ import json
 
 import pytest
 
-from hydramind.control import GoalArtifactQualityContract, TaskContract
+from hydramind.control import (
+    GoalArtifactQualityContract,
+    SemanticRubric,
+    SemanticRubricCheck,
+    TaskContract,
+)
 from hydramind.orchestration import (
     ExecutionPlan,
     GoalSpec,
@@ -27,10 +32,9 @@ from hydramind.testing import MockProvider, ScriptedTurn
 
 def _quality() -> GoalArtifactQualityContract:
     return GoalArtifactQualityContract(
-        min_length=1000,
-        required_sections=("引言",),
-        min_reference_urls=3,
-        min_image_refs=1,
+        semantic_rubric=SemanticRubric(checks=(
+            SemanticRubricCheck(name="clarity", description="Clear and well-supported report"),
+        )),
     )
 
 

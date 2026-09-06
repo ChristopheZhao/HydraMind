@@ -111,7 +111,7 @@ class _Harness(ModelProvider):
         return 10_000
 
 
-def _blueprint() -> WorkflowBlueprint:
+def _blueprint(*, subagent: bool = False) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="resume-wf",
         nodes=(
@@ -119,6 +119,9 @@ def _blueprint() -> WorkflowBlueprint:
                 key=NODE_KEY,
                 role="coordinator",
                 gate_policy=BUILTIN_NO_GATE_POLICY,
+                config={"execution_mode": "subagent"} if subagent else {
+                    "execution_mode": "team", "mas_team": _team().model_dump(mode="json"),
+                },
             ),
         ),
     )
@@ -200,7 +203,7 @@ async def _run_subagent(
     agent = OrchestratorAgent(
         provider=provider,
         control=control,
-        workflow=_blueprint(),
+        workflow=_blueprint(subagent=True),
     )
     trace_id = f"trace-{worker_id}"
     execution = await control.open_node_execution(
@@ -478,7 +481,7 @@ async def test_fresh_parent_reuses_committed_subagent_after_outer_commit_crash()
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(subagent=True))
     side_effects: dict[str, int] = {}
 
     await _run_subagent(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from hydramind.control import (
     ControlPlane,
     EffectiveExecutionProfile,
@@ -83,10 +85,14 @@ class GoalSessionState:
         self,
         session_id: str,
         delta: PlanDelta,
+        *,
+        validate_candidate: Callable[[ExecutionPlan], None] | None = None,
     ) -> ExecutionPlan:
         session = await self._control.service.get_session(session_id)
         current = self._admitted_plan_projection(session)
         updated = current.apply_delta(delta)
+        if validate_candidate is not None:
+            validate_candidate(updated)
         await self._control.apply_goal_workflow_revision(
             session_id,
             GoalWorkflowRevision(

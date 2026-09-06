@@ -95,7 +95,7 @@ class _ContentHarness(ModelProvider):
         return 10_000
 
 
-def _blueprint() -> WorkflowBlueprint:
+def _blueprint(team: TeamSpec | None = None) -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="durable-interaction-wf",
         nodes=(
@@ -103,6 +103,9 @@ def _blueprint() -> WorkflowBlueprint:
                 key=NODE_KEY,
                 role="coordinator",
                 gate_policy=BUILTIN_NO_GATE_POLICY,
+                config={} if team is None else {
+                    "execution_mode": "team", "mas_team": team.model_dump(mode="json"),
+                },
             ),
         ),
     )
@@ -129,7 +132,7 @@ async def _run_team(
     agent = OrchestratorAgent(
         provider=provider,
         control=control,
-        workflow=_blueprint(),
+        workflow=_blueprint(team),
     )
     execution = await control.open_node_execution(
         session_id,
@@ -160,7 +163,7 @@ async def _run_team(
     return await executor.invoke_team(request)
 
 
-async def _make_control(store: Any) -> tuple[ControlPlane, SessionService, str]:
+async def _make_control(store: Any, team: TeamSpec | None = None) -> tuple[ControlPlane, SessionService, str]:
     service = SessionService(store)
     control = ControlPlane(
         service,
@@ -170,13 +173,12 @@ async def _make_control(store: Any) -> tuple[ControlPlane, SessionService, str]:
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(team))
     return control, service, session.id
 
 
 @pytest.mark.asyncio
 async def test_durable_authoritative_state_recorded_with_full_content() -> None:
-    control, service, session_id = await _make_control(InMemorySessionStore())
     team = TeamSpec(
         id="pipeline-team",
         members=(
@@ -186,6 +188,7 @@ async def test_durable_authoritative_state_recorded_with_full_content() -> None:
         protocol={"topology": "pipeline"},
         workspace=SharedWorkspace(id="draft-room", scope="team"),
     )
+    control, service, session_id = await _make_control(InMemorySessionStore(), team)
     harness = _ContentHarness(
         {"writer": LONG_BODY, "reviewer": "looks good"}
     )
@@ -239,7 +242,6 @@ async def test_durable_authoritative_state_recorded_with_full_content() -> None:
 
 @pytest.mark.asyncio
 async def test_version_increments_per_durable_append() -> None:
-    control, _service, session_id = await _make_control(InMemorySessionStore())
     team = TeamSpec(
         id="ver-team",
         members=(
@@ -248,6 +250,7 @@ async def test_version_increments_per_durable_append() -> None:
         ),
         protocol={"topology": "pipeline"},
     )
+    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
     await _run_team(
         control=control,
         session_id=session_id,
@@ -265,7 +268,6 @@ async def test_version_increments_per_durable_append() -> None:
 
 @pytest.mark.asyncio
 async def test_vote_outcome_recorded_typed_and_durable() -> None:
-    control, _service, session_id = await _make_control(InMemorySessionStore())
     team = TeamSpec(
         id="vote-team",
         members=(
@@ -278,8 +280,10 @@ async def test_vote_outcome_recorded_typed_and_durable() -> None:
             "topology": "broadcast",
             "aggregation": "vote",
             "arbitration": "majority",
+            "vote_options": ("yes", "no"),
         },
     )
+    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
     # Equivalent wording ("yes" / "Yes." / "no") collapses canonically (S3b).
     contents = iter(["yes", "Yes.", "no"])
 
@@ -324,7 +328,6 @@ async def test_vote_outcome_recorded_typed_and_durable() -> None:
 
 @pytest.mark.asyncio
 async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
-    control, _service, session_id = await _make_control(InMemorySessionStore())
     team = TeamSpec(
         id="coord-team",
         members=(
@@ -338,6 +341,7 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
             "coordinator_id": "lead",
         },
     )
+    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
     harness = _ContentHarness({"lead": "final summary by lead", "helper": "draft"})
 
     await _run_team(
@@ -357,9 +361,6 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
 @pytest.mark.asyncio
 async def test_durable_state_survives_fresh_session_service(tmp_path: Path) -> None:
     store_path = tmp_path / "sessions.db"
-    control, _service, session_id = await _make_control(
-        SqliteSessionStore(store_path)
-    )
     team = TeamSpec(
         id="restart-team",
         members=(
@@ -368,6 +369,7 @@ async def test_durable_state_survives_fresh_session_service(tmp_path: Path) -> N
         ),
         protocol={"topology": "pipeline"},
     )
+    control, _service, session_id = await _make_control(SqliteSessionStore(store_path), team)
     await _run_team(
         control=control,
         session_id=session_id,
@@ -390,12 +392,12 @@ async def test_durable_state_survives_fresh_session_service(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_duplicate_team_result_commit_is_idempotent() -> None:
-    control, _service, session_id = await _make_control(InMemorySessionStore())
     team = TeamSpec(
         id="dup-team",
         members=(AgentSpec(id="writer", role="writer"),),
         protocol={"topology": "pipeline"},
     )
+    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
     await _run_team(
         control=control,
         session_id=session_id,
@@ -456,7 +458,6 @@ async def test_team_result_cannot_complete_without_gated_child_facts() -> None:
 async def test_interaction_failure_records_durable_failed_status() -> None:
     """A team that raises mid-run records FAILED durable state through control."""
 
-    control, _service, session_id = await _make_control(InMemorySessionStore())
     team = TeamSpec(
         id="boom-team",
         members=(
@@ -465,6 +466,7 @@ async def test_interaction_failure_records_durable_failed_status() -> None:
         ),
         protocol={"topology": "pipeline"},
     )
+    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
 
     class _BoomProvider(_ContentHarness):
         async def complete(
@@ -500,7 +502,6 @@ async def test_kernel_interaction_stays_ephemeral_and_log_is_projection() -> Non
     """Durable state is additive: the kernel Interaction is not the durable store,
     and InteractionLogRecord remains a bounded preview projection."""
 
-    control, service, session_id = await _make_control(InMemorySessionStore())
     records: list[InteractionLogRecord] = []
     team = TeamSpec(
         id="proj-team",
@@ -510,6 +511,7 @@ async def test_kernel_interaction_stays_ephemeral_and_log_is_projection() -> Non
         ),
         protocol={"topology": "pipeline"},
     )
+    control, service, session_id = await _make_control(InMemorySessionStore(), team)
     await _run_team(
         control=control,
         session_id=session_id,

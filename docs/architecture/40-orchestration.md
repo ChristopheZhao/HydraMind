@@ -136,7 +136,7 @@ report-building strategy is:
 
 Users can supply a custom `ReportBuilder` if their workflow needs richer parsing.
 
-For goal-driven runs, `GoalDrivenOrchestratorAgent` wires a `CompositeVerifierRunner`
+Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
 (artifact existence) → `ArtifactContainmentVerifierRunner` (artifact-root containment) —
 followed by the agent `SemanticArtifactVerifierRunner`, which is the default
@@ -151,6 +151,23 @@ verify-good-enough and repair are agent decisions. The quality contract on
 `VerifierFeedbackEvaluator` gate MECHANISM remains (authorization, not a decision); on a
 verifier-failure gate the orchestrator asks the planner agent's `revise_plan` to repair,
 bounded only by a deterministic max-iterations safety guard.
+
+Direct OrchestratorAgent/GoalDrivenOrchestratorAgent construction does not implicitly
+install that default stack: verifier_runner=None means no configured proof producer.
+Static/goal initial execution and persisted-session resume validate the actual runner
+before task effects. Goal revision validates the exact candidate from the same session
+snapshot as its expected_base_digest before Control mutation, retaining stale-base
+rejection. Storage-only Control/SessionService admission validates implemented proof
+contracts without constructing runners. The configured-runner precondition belongs to
+these public runtime entries; it is not a new capability platform for arbitrary bare
+provider or ExplicitSubmitExecutionHarness calls. Recursive child execution retains
+the admitted parent's configuration and existing Gate evidence boundary.
+
+Mandatory numeric/content thresholds and TaskContract acceptance_criteria/negative_cases
+currently have no producer and are rejected, never silently rewritten as semantic checks.
+GoalSpec constraints/success_criteria remain Agent planning inputs. Explicit semantic
+rubrics retain Agent judgment; mechanical admission only checks that declared obligations
+have an activated producer, and Gate still requires the resulting real proof.
 
 ## 7. Native MAS Collaboration
 

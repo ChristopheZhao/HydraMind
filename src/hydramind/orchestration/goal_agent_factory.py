@@ -23,7 +23,7 @@ from hydramind.orchestration.memory_context import MemoryContextRetriever
 from hydramind.orchestration.planning import ExecutionPlan
 from hydramind.orchestration.planning_contracts import admit_goal_plan
 from hydramind.orchestration.prompts import PromptLibrary
-from hydramind.orchestration.verification import VerifierRunner
+from hydramind.orchestration.verification import VerifierRunner, validate_workflow_proof_producers
 
 
 class GoalSessionAgent(Protocol):
@@ -83,6 +83,9 @@ class GoalAgentFactory:
         self._max_steps = max_steps
         self._memory_retriever = memory_retriever
         self._effective_execution_profile = effective_execution_profile
+
+    def validate_proof_producers(self, plan: ExecutionPlan) -> None:
+        validate_workflow_proof_producers(plan.to_blueprint(), self._verifier_runner)
 
     def build(self, plan: ExecutionPlan) -> GoalSessionAgent:
         plan = admit_goal_plan(plan)

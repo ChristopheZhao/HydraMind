@@ -1026,10 +1026,7 @@ async def test_unknown_execution_mode_fails_closed() -> None:
 
     store = InMemorySessionStore()
     service = SessionService(store)
-    agent = OrchestratorAgent(
-        provider=MockProvider(),
-        control=_control(service),
-        workflow=WorkflowBlueprint(
+    workflow = WorkflowBlueprint(
             name="bogus-mode-flow",
             nodes=(
                 WorkflowNodeSpec(
@@ -1038,10 +1035,10 @@ async def test_unknown_execution_mode_fails_closed() -> None:
                     config={"execution_mode": "subagent_group"},
                 ),
             ),
-        ),
     )
 
     with pytest.raises(ValueError, match=r"execution_mode.*subagent_group"):
+        agent = OrchestratorAgent(provider=MockProvider(), control=_control(service), workflow=workflow)
         await agent.start_session()
 
     assert await store.all_ids() == []

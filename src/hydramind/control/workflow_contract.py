@@ -16,6 +16,7 @@ from hydramind.control.models import (
 )
 from hydramind.control.verifier_contracts import (
     task_contract_has_verification_obligation,
+    validate_task_proof_capability,
 )
 from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
 
@@ -134,6 +135,7 @@ def _validate_node_config(node: WorkflowNodeSpec) -> None:
             raise ValueError(
                 f"node {node.key!r} has invalid task_contract: {exc}"
             ) from exc
+        validate_task_proof_capability(contract)
         if (
             task_contract_has_verification_obligation(contract)
             and node.gate_policy is not None

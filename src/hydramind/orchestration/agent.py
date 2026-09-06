@@ -69,7 +69,7 @@ from hydramind.orchestration.planning_contracts import (
 )
 from hydramind.orchestration.prompts import PromptLibrary
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
-from hydramind.orchestration.verification import VerifierRunner
+from hydramind.orchestration.verification import VerifierRunner, validate_workflow_proof_producers
 
 __all__ = [
     "ExecutionHarnessDependencies",
@@ -133,6 +133,8 @@ class OrchestratorAgent:
         execution_harness_factory: ExecutionHarnessFactory | None = None,
         effective_execution_profile: EffectiveExecutionProfile | None = None,
     ) -> None:
+        validate_workflow_proof_producers(workflow, verifier_runner)
+        self._verifier_runner = verifier_runner
         self._provider = provider
         self._control = control
         self._workflow = workflow
@@ -404,6 +406,7 @@ class OrchestratorAgent:
     async def _get_execution_session(self, session_id: str) -> RuntimeSession:
         session = await self._control.service.get_session(session_id)
         self._validate_static_execution_binding(session)
+        validate_workflow_proof_producers(session.workflow_blueprint, self._verifier_runner)
         return session
 
     def _validate_static_execution_binding(self, session: RuntimeSession) -> None:

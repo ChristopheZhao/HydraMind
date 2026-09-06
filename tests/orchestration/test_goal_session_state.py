@@ -8,6 +8,8 @@ from hydramind.control import (
     ControlPlane,
     GoalArtifactQualityContract,
     InMemorySessionStore,
+    SemanticRubric,
+    SemanticRubricCheck,
     SessionService,
     TaskContract,
     WorkflowNodeSpec,
@@ -205,7 +207,9 @@ async def test_goal_session_direct_revision_rejects_projection_blueprint_mismatc
 async def test_goal_session_restart_recovers_plan_losslessly() -> None:
     store = InMemorySessionStore()
     first_state = GoalSessionState(ControlPlane(goal_session_service(store)))
-    quality = GoalArtifactQualityContract(min_length=100)
+    quality = GoalArtifactQualityContract(semantic_rubric=SemanticRubric(
+        checks=(SemanticRubricCheck(name="clarity", description="Clear report"),),
+    ))
     goal = GoalSpec(
         objective="Publish a verified report",
         expected_artifacts=("report.md",),
