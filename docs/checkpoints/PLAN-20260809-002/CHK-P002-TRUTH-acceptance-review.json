@@ -1,0 +1,120 @@
+{
+  "plan_id": "PLAN-20260809-002",
+  "checkpoint": "CHK-P002-TRUTH",
+  "reviewer_kind": "independent non-executor architecture reviewer: p002_acceptance_review",
+  "review_verdict": "accept",
+  "contract_closure": "satisfied",
+  "evidence_sufficiency": "sufficient",
+  "gap_severity": "none",
+  "gaps": [],
+  "cited_evidence": [
+    "dev-notes/plans/PLAN-20260809-002-contract.md",
+    "dev-notes/plans/PLAN-20260809-002-WP1-contract.md",
+    "dev-notes/plans/PLAN-20260809-002-WP2-contract.md",
+    "dev-notes/plans/PLAN-20260809-002-WP3-contract.md",
+    "dev-notes/plans/PLAN-20260809-002-WP4-contract.md",
+    "docs/deferred-plans/active/DP-20260815-001.md",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-checklist.md",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-evidence.json",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-source-snapshot.json",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-full-pytest.txt",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-regression.txt",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-audit-comparison.json",
+    "docs/checkpoints/PLAN-20260809-002/baseline-20260905.md",
+    "docs/checkpoints/PLAN-20260809-002/baseline-repeat-20260905.txt",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP0-RED-gate.json",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP1-PROVIDER-gate.json",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP1-DECODE-review.md",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP2-INTEGRITY-gate.json",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP2-INTEGRITY-evidence.md",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP3-CAPABILITY-gate.json",
+    "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP3-CAPABILITY-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP0-RED-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP1-PROVIDER-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP1-DECODE-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP2-OUTCOME-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP2-PLANNER-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP3-CAPABILITY-evidence.md"
+  ],
+  "summary": "Accept the frozen, scoped PLAN-002 execution-truth change. These are root-cause representation, provenance, resource and proof-capability boundary repairs, with no unresolved in-scope correctness or Agent-ownership finding. I did not implement or edit source/tests. I independently inspected the full production/test/documentation change, verified all 30 frozen file hashes and evidence references, reran 553 focused tests, and reviewed the complete root baseline/full/regression/audit evidence. The native Windows full suite remains 1434 passed / 7 failed; those seven identities and causes match the unchanged 1005 passed / 7 failed baseline, including the same 12 audit diagnostics. This is scoped regression acceptance, not a full-green claim, waiver, plan completion, integration approval or PLAN-001 activation.",
+  "independence": {
+    "is_executor": false,
+    "implementation_files_edited": [],
+    "review_actions": "Read contracts, skills and evidence; inspect source/test/doc changes; run read-only deterministic validation; report one WP1 decoder finding and independently retest its executor-owned correction; author this review artifact only.",
+    "skills_used": ["agentic-mas-review", "checkpoint-gatekeeper"]
+  },
+  "reviewed_state": {
+    "date": "2026-09-05",
+    "worktree": "D:/code/agent/framework/HydraMind-plan-20260809-002-truth",
+    "branch": "codex/plan-20260809-002-truth",
+    "base_and_head": "463822168d8b92716725934f8082d893793dc86d",
+    "snapshot_ref": "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-source-snapshot.json",
+    "snapshot_files_checked": 30,
+    "snapshot_hash_mismatches": [],
+    "main_src_tests_diff": [],
+    "main_index_diff": [],
+    "implementation_index_diff": [],
+    "runtime_session_field_increment": 0
+  },
+  "boundary_assessment": [
+    {
+      "boundary": "Provider wire truth",
+      "source": "src/hydramind/harness/openai_compatible.py; src/hydramind/harness/openai_compatible_support.py",
+      "assessment": "The adapter rejects malformed/error/empty/reasoning-only/inconsistent/truncated responses before normal InvocationResult construction. Legal text and tool-only completions remain valid. The supplemental JSON decoder correction is local to received-body interpretation: ValueError/RecursionError become nonretryable RESPONSE while equivalent transport exceptions retain their original category. No fallback content, Agent strategy or provider state machine was added. Runtime tests retain legitimate FAIL authorization while forbidding COMPLETE authorization and downstream tools on invalid wire input."
+    },
+    {
+      "boundary": "Durable aggregate source and atomic replay",
+      "source": "src/hydramind/control/interaction_result_binding.py; src/hydramind/control/session_durable_interactions.py",
+      "assessment": "Control resolves the persisted workflow/team and validates committed child outcome, digest, GateResult, parent/child identity and full message source before first commit or replay. Strict caller snapshots and stored schema revalidation close bool/integer equality and mutable-alias gaps. Coordinator content is exact committed Agent output; vote facts reuse shared canonicalization against explicit admitted options. Ties/missing options fail closed without inventing arbitration. COLLECT/subagent paths do not acquire fabricated typed output requirements. Whole-session rejection and SQLite restart tests substantiate zero write contamination and no repeated Agent calls."
+    },
+    {
+      "boundary": "Planner repair and retry resources",
+      "source": "src/hydramind/orchestration/planning_invocation.py; src/hydramind/orchestration/planning.py",
+      "assessment": "Syntax and semantic repair consume one operation-local counter before each logical repair. Typed retryability controls retries for each request; false/unknown/cancellation do not receive another request. Exact-count controls cover initial/revise, repair phases, exhaustion, resets and the multiplicative upper bound. No durable max_auto_repairs field, Agent planning semantics or prompt strategy was changed."
+    },
+    {
+      "boundary": "Proof capability versus proof evidence",
+      "source": "src/hydramind/control/verifier_contracts.py; src/hydramind/control/workflow_contract.py; src/hydramind/orchestration/verification.py; src/hydramind/gating/evaluators/verifier_feedback.py",
+      "assessment": "Mandatory reference derivation is shared with Gate. Unsupported obligations reject at shared static/goal create/revision admission; actual runner coverage and multiplicity are checked at configured execution entry. Disabled empty quality is not an obligation, while explicit REQUIRED and enabled requirements remain intact. Runtime capability declarations do not authorize success: a runner declaring matching proof but emitting no evidence still produces Gate NOT_PROVEN. Exact coverage, duplicates, profile/digest provenance, semantic invocation and typed evidence checks are preserved. No content rule engine or capability registry was introduced."
+    },
+    {
+      "boundary": "Configured resume and revision",
+      "source": "src/hydramind/orchestration/agent.py; src/hydramind/orchestration/goal_agent.py; src/hydramind/orchestration/goal_agent_factory.py; src/hydramind/orchestration/goal_session_state.py",
+      "assessment": "The persisted workflow is checked against the configured runner before node execution, lease recovery and resume decisions. Goal revision validates the exact candidate derived from the authoritative snapshot supplying expected_base_digest; Control retains stale-base rejection, including an intervening accepted revision. Missing/incomplete runner negatives preserve complete session state and task call counts. These composition guarantees apply to the documented public orchestration entries; bare Provider/Harness invocation remains an already-validated runtime composition precondition. Recursive child and Gate authority remain unchanged."
+    }
+  ],
+  "independent_validation": [
+    {
+      "command": "D:/code/agent/framework/HydraMind/.venv-wp2/Scripts/python.exe -m pytest tests/contract/test_plan002_provider_truth.py tests/contract/test_plan002_outcome_truth.py tests/contract/test_plan002_planner_truth.py tests/contract/test_plan002_proof_truth.py tests/runtime/test_static_execution_binding.py tests/runtime/test_goal_execution_binding.py tests/runtime/test_execution_sot_wp0_red.py tests/contract/test_architecture_invariants.py tests/contract/test_public_api_snapshot.py tests/orchestration/test_execution_harness.py tests/control/test_child_execution_admission.py -q -r fE --tb=short -p no:cacheprovider",
+      "environment": "Native Windows; cwd implementation; PYTHONPATH=src;.; PYTHONDONTWRITEBYTECODE=1; exact per-process Git safe.directory. hydramind.__file__ verified under implementation/src.",
+      "exit_code": 0,
+      "result": "553 passed in 17.16s; no xfails or skips"
+    },
+    {
+      "command": "Original two default-transport decoder probes and provider focused suite",
+      "exit_code": 0,
+      "result": "Both original probe inputs returned response False _ResponseDecodeError; 147 passed in 1.48s. Original P2 finding is closed."
+    },
+    {
+      "command": "Read-only source snapshot, evidence-reference, failure-identity and audit-string comparisons",
+      "exit_code": 0,
+      "result": "30 file hashes match; all 17 final evidence references exist; baseline/final seven failed test IDs match exactly; all 12 audit diagnostic strings match exactly."
+    }
+  ],
+  "root_validation_consumed": {
+    "baseline_full": "1005 passed, 7 failed in 27.88s; exit 1",
+    "implementation_full": "1434 passed, 7 failed in 50.09s; exit 1",
+    "exact_seven_baseline_deselected": "1434 passed, 7 deselected in 51.62s; exit 0",
+    "full_ruff": "All src/tests checks passed",
+    "strict_mypy": "No issues in 149 source files",
+    "diff_check": "No whitespace errors",
+    "baseline_causes": "Twelve historical audit manifest mismatches; two Windows argv-prefix/backslash failures; three fake .py WinError 193 failures; one stdout CRLF/LF failure. None is repaired or waived by this review."
+  },
+  "scope_limits": [
+    "No live provider, live credentials or live-MAS acceptance is claimed.",
+    "PLAN-001 adaptive governance, actor selection, visibility and completion strategy remain blocked/out of scope; Debate remains deferred.",
+    "All-members static completion and no-winner vote projection are not asserted to implement adaptive Coordinator decisions.",
+    "Bare Provider/ExplicitSubmitExecutionHarness calls do not inherit the public orchestration composition guarantee automatically.",
+    "The main agent still owns the formal checkpoint verdict. Owner lifecycle acceptance, commit, push, merge and worktree integration/removal remain separate."
+  ]
+}

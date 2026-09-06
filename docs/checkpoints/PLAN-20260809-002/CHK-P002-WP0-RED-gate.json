@@ -1,0 +1,76 @@
+{
+  "plan_id": "PLAN-20260809-002",
+  "checkpoint": "CHK-P002-WP0-RED",
+  "title": "WP0 executable RED and reusable truth substrate",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "74 exact production-path RED failures and 26 positive controls verified independently; 99 original focused regressions remain green. Existing durable facts suffice with zero new RuntimeSession fields. WP0 evidence closure only; advance to WP1 provider truth.",
+  "updated_at": "2026-09-05T03:45:24Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP0-RED-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-05T03:41:00Z",
+      "finished_at": "2026-09-05T03:45:24Z",
+      "validation_results": [
+        {
+          "command": "D:/code/agent/framework/HydraMind/.venv-wp2/Scripts/python.exe -m pytest tests/contract/test_plan002_provider_truth.py tests/contract/test_plan002_outcome_truth.py tests/contract/test_plan002_planner_truth.py tests/contract/test_plan002_proof_truth.py -q --tb=line -p no:cacheprovider",
+          "exit_code": 0,
+          "passed": true,
+          "output": "26 passed, 74 strict xfailed in 3.12s (independent main-agent run)"
+        },
+        {
+          "command": "D:/code/agent/framework/HydraMind/.venv-wp2/Scripts/python.exe -m pytest tests/contract/test_plan002_provider_truth.py tests/contract/test_plan002_outcome_truth.py tests/contract/test_plan002_planner_truth.py tests/contract/test_plan002_proof_truth.py -q --tb=line -p no:cacheprovider --runxfail",
+          "exit_code": 1,
+          "passed": true,
+          "output": "Expected RED: 74 failed, 26 passed in 3.12s; all designed assertions, no fixture/collection errors."
+        },
+        {
+          "command": "pytest existing provider/protocol/planner/quality/child/durable + static/goal/SoT/S4 regression modules -q --tb=short -p no:cacheprovider",
+          "exit_code": 0,
+          "passed": true,
+          "output": "99 passed in 2.45s (independent main-agent run); exact command linked in independent evidence."
+        },
+        {
+          "command": "D:/code/agent/framework/HydraMind/.venv-wp2/Scripts/python.exe -m ruff check --no-cache tests/contract/test_plan002_provider_truth.py tests/contract/test_plan002_outcome_truth.py tests/contract/test_plan002_planner_truth.py tests/contract/test_plan002_proof_truth.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "git -c safe.directory=D:/code/agent/framework/HydraMind-plan-20260809-002-truth diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors."
+        },
+        {
+          "command": "git -c safe.directory=D:/code/agent/framework/HydraMind-plan-20260809-002-truth status --porcelain -- src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Empty: production src unchanged."
+        },
+        {
+          "command": "executor expanded regression and strict source mypy",
+          "exit_code": 0,
+          "passed": true,
+          "output": "187 passed, 74 xfailed; strict mypy success for 148 source files, recorded in executor artifact."
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "evidence_path": "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/docs/checkpoints/PLAN-20260809-002/CHK-P002-WP0-RED-evidence.md",
+  "independent_evidence_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP0-RED-independent.md",
+  "next_scope": "WP1 provider truth only, per PLAN-20260809-002-WP1-contract.md",
+  "maximum_new_runtime_session_fields": 0,
+  "plan_001_authority": false,
+  "debate_authority": false,
+  "commit_push_authority": false,
+  "artifact_generation": {
+    "mode": "manual schema-compatible fallback",
+    "reason": "Repository AGENTS uses gitignored dev-notes/plans; bundled CLI assumes docs/plans/PLAN_INDEX.json. Do not create a second plan SoT.",
+    "second_plan_sot_created": false
+  }
+}

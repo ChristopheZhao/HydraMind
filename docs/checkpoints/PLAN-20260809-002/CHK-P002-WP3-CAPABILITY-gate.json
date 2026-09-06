@@ -1,0 +1,60 @@
+{
+  "plan_id": "PLAN-20260809-002",
+  "checkpoint": "CHK-P002-WP3-CAPABILITY",
+  "title": "Proof capability honesty",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "Original proof RED and expanded116 pass; root553 regression passes; shared obligations and configured-runner checks preserve Agent, Gate and Control ownership. Advance to WP4 scoped acceptance only.",
+  "updated_at": "2026-09-05T04:35:05Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP3-CAPABILITY-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "validation_results": [
+        {
+          "command": "pytest tests/contract/test_plan002_proof_truth.py -q -p no:cacheprovider",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Root116 passed in1.83s"
+        },
+        {
+          "command": "D:/code/agent/framework/HydraMind/.venv-wp2/Scripts/python.exe -m pytest tests/contract/test_plan002_provider_truth.py tests/contract/test_plan002_outcome_truth.py tests/contract/test_plan002_planner_truth.py tests/contract/test_plan002_proof_truth.py tests/runtime/test_static_execution_binding.py tests/runtime/test_goal_execution_binding.py tests/runtime/test_execution_sot_wp0_red.py tests/contract/test_architecture_invariants.py tests/contract/test_public_api_snapshot.py tests/orchestration/test_execution_harness.py tests/control/test_child_execution_admission.py -q -r fE --tb=short -p no:cacheprovider",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Root553 passed in15.07s"
+        },
+        {
+          "command": "ruff check --no-cache src tests",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "mypy --cache-dir C:/Users/39845/AppData/Local/Temp/p002-main-final-mypy src/hydramind",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Success: no issues found in149 source files"
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors; CRLF conversion notices only"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "evidence_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-WP3-CAPABILITY-evidence.md",
+  "next_scope": "PLAN-002 WP4 acceptance only",
+  "maximum_new_runtime_session_fields": 0,
+  "commit_push_authority": false,
+  "plan_001_authority": false,
+  "artifact_generation": {
+    "mode": "manual schema-compatible fallback",
+    "second_plan_sot_created": false,
+    "reason": "AGENTS owns dev-notes/plans; generic gate CLI requires parallel docs/plans index."
+  }
+}

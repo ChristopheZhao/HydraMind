@@ -1,0 +1,36 @@
+{
+  "comparison": "exact equality of returned diagnostic strings, not merely matching counts",
+  "same": true,
+  "baseline_root": "D:/code/agent/framework/HydraMind/",
+  "implementation_root": "D:/code/agent/framework/HydraMind-plan-20260809-002-truth/",
+  "baseline_errors": [
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/findings.json expected=8ee7dfeddf77a01e68919ddf9ea2788137acb68754e9c1b3594b0312511384bc actual=f2303b00d051350bc52ea357607c19aabbbd4369941884d2160afba8ec4985bc",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/README.md expected=b8fd833802eb80c48ba0f2e7e15ef3acf9638758d42eb48b9dc56843237e0996 actual=ead8bb3a6fa603be29b7eccf425bea388aa3d237818492a4e21ea6bad7d1a658",
+    "manifest digest mismatch: scripts/check_s1_audit_core.py expected=3b3392a0a427278e632ad908804840c8109e2d3b81eba19fa3f8333d336ef805 actual=1a084d00d085b0b1caa66dd39bfce4c52ce8bbf8741a72a0c8d67bdcee544cf3",
+    "manifest digest mismatch: tests/contract/test_s1_audit_core.py expected=741d1937cef1fb980d763611ea41c6ae44231a72ef1928ea011ca6649d012bb5 actual=5be449c30dbed5024b8dbe079f941b347355f427b6635a321f0e2b68b457d277",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/s1-targeted.txt expected=76635fd7c55dcca59ef3f87b0d1e40f084f5ba373f813b49f882b6499aca1a7d actual=701ca3ff2633600904fdf4f058124a67d44c53762209194885eda676e0051324",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/ruff.txt expected=82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18 actual=a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/mypy.txt expected=0b3ce6fe096f7667e003777f74411def5f9a5b6b5216b05bc9dbef8be12b6f1d actual=5b614ff6cd1556d3d508e83ac66c2a4daf3c0b7472da8a04d889729237d775cc",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/audit-probe.txt expected=6e597abe9172a472ae893893074fb8ce45014453a90d0c2c6b77457b48ab3dac actual=cd60a5687996165230d54bbabb3f776ceee2987cfbcfd88e9864c11028511fcb",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/full-pytest-windows.txt expected=b8d7a8961e92a881b3fab937fb02049dc1f2aa9f2a0bc656d0b08f05343e75dd actual=56ab75af8ba96d4aef058e80508571fe2560c23abc8b01f9f3df629b780219ac",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/baseline-six-windows.txt expected=1035d7cb3384d4925b5123ed32a1da8c6bc00483b82cee90a6ba04cac65ad3bb actual=1a8f5c43b07cca247abe540029c8a92664c6f11ad626aa9fda2367c0dfbaacd4",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/environment.txt expected=c75b592c492e5b4350b2f58c54f60e200b483c04fb76b877265c0288af44902d actual=e25bbc15c3fe35833dc199a0fd591f72297ad88a4e7d3c0285efda2331fcecf1",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/acceptance/CHK-S1-A-independent-review.json expected=0d9a6b30dffa51cd8f39c6ef4f21bc7b79e4a8b6c0e85a6c3d866c0135dc846b actual=0e56d94b74379e72e080c277ed12433ce358c969b2b8a1b195a48f71d0fae9eb"
+  ],
+  "implementation_errors": [
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/findings.json expected=8ee7dfeddf77a01e68919ddf9ea2788137acb68754e9c1b3594b0312511384bc actual=f2303b00d051350bc52ea357607c19aabbbd4369941884d2160afba8ec4985bc",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/README.md expected=b8fd833802eb80c48ba0f2e7e15ef3acf9638758d42eb48b9dc56843237e0996 actual=ead8bb3a6fa603be29b7eccf425bea388aa3d237818492a4e21ea6bad7d1a658",
+    "manifest digest mismatch: scripts/check_s1_audit_core.py expected=3b3392a0a427278e632ad908804840c8109e2d3b81eba19fa3f8333d336ef805 actual=1a084d00d085b0b1caa66dd39bfce4c52ce8bbf8741a72a0c8d67bdcee544cf3",
+    "manifest digest mismatch: tests/contract/test_s1_audit_core.py expected=741d1937cef1fb980d763611ea41c6ae44231a72ef1928ea011ca6649d012bb5 actual=5be449c30dbed5024b8dbe079f941b347355f427b6635a321f0e2b68b457d277",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/s1-targeted.txt expected=76635fd7c55dcca59ef3f87b0d1e40f084f5ba373f813b49f882b6499aca1a7d actual=701ca3ff2633600904fdf4f058124a67d44c53762209194885eda676e0051324",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/ruff.txt expected=82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18 actual=a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/mypy.txt expected=0b3ce6fe096f7667e003777f74411def5f9a5b6b5216b05bc9dbef8be12b6f1d actual=5b614ff6cd1556d3d508e83ac66c2a4daf3c0b7472da8a04d889729237d775cc",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/audit-probe.txt expected=6e597abe9172a472ae893893074fb8ce45014453a90d0c2c6b77457b48ab3dac actual=cd60a5687996165230d54bbabb3f776ceee2987cfbcfd88e9864c11028511fcb",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/full-pytest-windows.txt expected=b8d7a8961e92a881b3fab937fb02049dc1f2aa9f2a0bc656d0b08f05343e75dd actual=56ab75af8ba96d4aef058e80508571fe2560c23abc8b01f9f3df629b780219ac",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/baseline-six-windows.txt expected=1035d7cb3384d4925b5123ed32a1da8c6bc00483b82cee90a6ba04cac65ad3bb actual=1a8f5c43b07cca247abe540029c8a92664c6f11ad626aa9fda2367c0dfbaacd4",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/executions/environment.txt expected=c75b592c492e5b4350b2f58c54f60e200b483c04fb76b877265c0288af44902d actual=e25bbc15c3fe35833dc199a0fd591f72297ad88a4e7d3c0285efda2331fcecf1",
+    "manifest digest mismatch: docs/reviews/PLAN-20260718-002/acceptance/CHK-S1-A-independent-review.json expected=0d9a6b30dffa51cd8f39c6ef4f21bc7b79e4a8b6c0e85a6c3d866c0135dc846b actual=0e56d94b74379e72e080c277ed12433ce358c969b2b8a1b195a48f71d0fae9eb"
+  ],
+  "historical_manifest_changes": false
+}
+

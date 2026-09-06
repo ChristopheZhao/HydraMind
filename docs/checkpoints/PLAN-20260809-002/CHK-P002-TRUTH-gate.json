@@ -1,0 +1,104 @@
+{
+  "plan_id": "PLAN-20260809-002",
+  "checkpoint": "CHK-P002-TRUTH",
+  "title": "Execution truth scoped acceptance",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "summary": "Five PLAN002 boundaries closed in the isolated frozen worktree. Non-executor review accepts satisfied contract/sufficient evidence/no gaps. Root1434 non-baseline tests pass, full1434/7 retains exact unchanged Windows baseline; no full-green claim or waiver. Await owner completion confirmation, not PLAN001 or integration authority.",
+  "updated_at": "2026-09-05T04:42:02Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-checklist.md",
+  "evidence_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-evidence.json",
+  "acceptance_review_path": "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-acceptance-review.json",
+  "acceptance_target": "Close five PLAN-002 execution-truth boundaries, no new failures versus the unchanged native Windows baseline; preserve S4/PLAN003 and Agent ownership.",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-05T04:36:00Z",
+      "finished_at": "2026-09-05T04:42:02Z",
+      "validation_results": [
+        {
+          "command": "D:/code/agent/framework/HydraMind/.venv-wp2/Scripts/python.exe -m pytest -q -r fE --tb=short -p no:cacheprovider --deselect tests/contract/test_s1_audit_core.py::test_tracked_s1_audit_core_is_internally_valid --deselect tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact --deselect tests/test_cli_runtime.py::test_cli_worker_goal_once_runs_approved_process_for_expected_artifact --deselect tests/test_p0_acceptance_script.py::test_local_acceptance_uses_enqueued_session_id --deselect tests/test_p0_acceptance_script.py::test_full_acceptance_runs_live_steps_and_gate --deselect tests/test_p0_acceptance_script.py::test_full_acceptance_skips_live_steps_when_env_preflight_fails --deselect tests/tools/test_registry_and_runner.py::test_process_run_executes_allowlisted_command_under_artifact_root",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1434 passed, 7 deselected in51.62s",
+          "xfail": 0,
+          "skip": 0
+        },
+        {
+          "command": "python -m ruff check --no-cache src tests",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "python -m mypy --cache-dir C:/Users/39845/AppData/Local/Temp/p002-main-final-mypy src/hydramind",
+          "exit_code": 0,
+          "passed": true,
+          "output": "Success: no issues found in149 source files"
+        },
+        {
+          "command": "git -c safe.directory=D:/code/agent/framework/HydraMind-plan-20260809-002-truth diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "No whitespace errors; LF/CRLF conversion warnings only"
+        },
+        {
+          "command": "Read-only scripts/check_s1_audit_core.py check() with exact per-cwd safe.directory",
+          "exit_code": 0,
+          "passed": true,
+          "output": "12 errors identical string-for-string to main baseline; no anchor errors"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "acceptance": {
+    "review_verdict": "accept",
+    "contract_closure": "satisfied",
+    "evidence_sufficiency": "sufficient",
+    "gap_severity": "none",
+    "gaps": [],
+    "independent_reviewer": "p002_acceptance_review",
+    "reviewer_is_executor": false,
+    "official_schema_evaluation": {
+      "exit_code": 0,
+      "result": [
+        "pass",
+        "All scoped validation passed with exact unchanged baseline failures visible. Acceptance target satisfied: Close five PLAN-002 execution-truth boundaries, no new failures versus the unchanged native Windows baseline; preserve S4/PLAN003 and Agent ownership..",
+        []
+      ]
+    }
+  },
+  "full_suite_diagnostic": {
+    "command": "python -m pytest -q -r fE --tb=short -p no:cacheprovider",
+    "role": "Required diagnostic baseline comparison; not a passing validation command",
+    "exit_code": 1,
+    "output": "7 failed, 1434 passed in50.09s",
+    "baseline": "7 failed, 1005 passed in27.88s",
+    "failure_ids": [
+      "tests/contract/test_s1_audit_core.py::test_tracked_s1_audit_core_is_internally_valid",
+      "tests/test_cli_runtime.py::test_cli_goal_runs_approved_process_for_expected_artifact",
+      "tests/test_cli_runtime.py::test_cli_worker_goal_once_runs_approved_process_for_expected_artifact",
+      "tests/test_p0_acceptance_script.py::test_local_acceptance_uses_enqueued_session_id",
+      "tests/test_p0_acceptance_script.py::test_full_acceptance_runs_live_steps_and_gate",
+      "tests/test_p0_acceptance_script.py::test_full_acceptance_skips_live_steps_when_env_preflight_fails",
+      "tests/tools/test_registry_and_runner.py::test_process_run_executes_allowlisted_command_under_artifact_root"
+    ],
+    "new_failure_ids": [],
+    "same_failure_causes": true
+  },
+  "waiver": null,
+  "new_runtime_session_fields": 0,
+  "source_snapshot": "docs/checkpoints/PLAN-20260809-002/CHK-P002-TRUTH-source-snapshot.json",
+  "lifecycle_after_gate": "awaiting_user_confirmation",
+  "owner_confirmed_completion": false,
+  "commit_push_merge_authority": false,
+  "plan_001_authority": false,
+  "artifact_generation": {
+    "mode": "manual gate artifact with official read-only acceptance schema evaluation",
+    "reason": "AGENTS owns dev-notes/plans. CLI would require a parallel docs/plans index; imported parse_checklist_spec/evaluate_acceptance validates existing artifacts without another lifecycle SoT.",
+    "second_plan_sot_created": false
+  }
+}
+
