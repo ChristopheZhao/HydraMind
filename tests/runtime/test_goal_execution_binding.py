@@ -20,7 +20,11 @@ async def test_goal_creation_round_trips_complete_resolved_profile(
     session_path = tmp_path / "goal-sessions.sqlite"
     memory_path = tmp_path / "goal-memory.sqlite"
     provider = MockProvider(
-        scripted=[ScriptedTurn(content='{"tasks":[{"key":"work","role":"writer"}]}')]
+        scripted=[
+            ScriptedTurn(
+                content='{"tasks":[{"key":"work","role":"writer","execution_mode":"direct"}]}'
+            )
+        ]
     )
 
     session = await create_queued_goal_session(

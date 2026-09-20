@@ -188,10 +188,15 @@ Native multi-agent collaboration is expressed with public contracts under
 Goal-derived tasks carry these specs as typed fields (`PlanTaskSpec.agent` and
 `PlanTaskSpec.team`). Projection to `WorkflowNodeSpec.config` writes
 `mas_agent`/`mas_team` JSON and selects `execution_mode="team"` for teams. A team
-executes through the S91 kernel scheduler (`select_strategy`/`select_next_turn`)
-inside `NativeTeamExecutor`: each topology/mode is an interpreted `SchedulingStrategy`
-(BROADCAST/PIPELINE/COORDINATOR/DEBATE/VOTE/DELEGATION), and node dispatch is
-type-directed via `NodeExecutionMode` (no magic-string `execution_mode` sniffing).
+executes inside `NativeTeamExecutor`. The static recipes (TEAM/BROADCAST,
+TEAM/PIPELINE, VOTE/BROADCAST) advance through the S91 kernel scheduler
+(`select_strategy`/`select_next_turn`), each an interpreted `SchedulingStrategy`;
+the centralized adaptive recipe (TEAM/COORDINATOR) advances only through the
+Coordinator Agent's recorded decisions (§7.1). Node dispatch is type-directed via
+`NodeExecutionMode` (no magic-string `execution_mode` sniffing). DEBATE and
+DELEGATION stay declared in the ontology but are NOT executed: both fail closed at
+`require_executed_team` (PLAN-20260809-001 WP1 / WP2b, D1-a — DELEGATION named the
+same hub-and-spoke recipe under a second label).
 
 The legacy `config.subagents` / `execution_mode="subagent_group"` path was RETIRED
 (S98) — it is removed from source and fails closed; a node with an out-of-envelope
@@ -230,6 +235,42 @@ The runtime normalizes duplicate and padded names, validates that declared tools
 exist, and passes only those specs to the harness for the matching node. A
 workflow node that omits both declarations receives `[]`, and undeclared tool
 calls fail before any tool runner executes.
+
+### 7.1 Centralized adaptive recipe (TEAM/COORDINATOR)
+
+PLAN-20260809-001 WP2 makes the Coordinator Agent's own output the single source
+of the trajectory; nothing in Orchestration, Kernel or Control invents a decision.
+
+- **Coordinator-first.** With no decision recorded, only the coordinator is
+  admissible. It reads the task and every committed message of the interaction.
+- **One decision fact.** A coordinator turn's committed content must parse
+  (`orchestration/coordination_projection.py`) to exactly one of
+  `{"assignment": {target, instruction, expected_output?, context_refs?}}` or
+  `{"conclude": {summary}}`. Control re-parses the same bytes and records a
+  `DurableCoordinationDecision` in the same atomic write as the turn; anything
+  else (empty, prose, unknown or self target, uncommitted ref) is rejected with
+  zero writes and fails the interaction. There is no fallback actor.
+- **Assign admits exactly its target** at `producer_turn_index + 1`; consumption
+  is derived from that worker's COMPLETED turn, never stored. A consumed assign
+  admits only the coordinator again (hub-only return; no worker-to-worker
+  channel, no handoff of control).
+- **Worker visibility.** A worker's seed is the task input, the coordinator
+  message carrying its assign, and the committed messages that assign names in
+  `context_refs`, verbatim and in the listed order. A peer's output is visible
+  only if the coordinator relayed it (inline or by reference).
+- **Return edge.** The worker's `DurableMessage.in_reply_to` is the id of the
+  coordinator message that carried its assign (derived; no new durable field).
+- **Conclude-driven completion.** The interaction completes only when the latest
+  decision is a `conclude` produced by the last committed turn;
+  `CoordinatorOutcome.summary` is that conclude's summary. Membership counts
+  never complete an adaptive interaction (they remain the static recipes' rule).
+- **Resume from decisions.** A fresh attempt reloads COMPLETED turns and the
+  recorded decisions and executes exactly the pending operation: the assigned
+  worker, the coordinator's next turn, or — after a committed conclude — the
+  completion commit alone. No `SchedulingStrategy.next_turn` is consulted; the
+  kernel raises `AdaptiveRecipeError` if one is.
+- **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
+  it may never fabricate a conclude (see ADR-0008 addendum).
 
 ## 8. Ownership Invariants
 

@@ -7,12 +7,15 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-DEFAULT_DEBATE_ROUNDS = 2
-_DEBATE_ROUNDS_METADATA_KEY = "rounds"
-
 
 class CollaborationMode(StrEnum):
-    """Execution shape for a native MAS team."""
+    """Execution shape for a native MAS team.
+
+    ``DELEGATION`` and ``DEBATE`` stay declared so they can be named and
+    rejected, but neither is executed (``hydramind.mas.capability``):
+    ``DELEGATION`` was the ``TEAM``/``COORDINATOR`` recipe under a second label
+    (PLAN-20260809-001 WP2b, D1-a).
+    """
 
     TEAM = "team"
     DELEGATION = "delegation"
@@ -109,9 +112,6 @@ class CollaborationProtocol(BaseModel):
 
     @model_validator(mode="after")
     def _validate_protocol_consistency(self) -> Self:
-        if self.mode is CollaborationMode.DEBATE:
-            debate_rounds(self)
-
         if self.mode is CollaborationMode.VOTE:
             if self.topology is not CollaborationTopology.BROADCAST:
                 raise ValueError("vote mode requires topology=broadcast")
@@ -132,12 +132,6 @@ class CollaborationProtocol(BaseModel):
                     "coordinator_summary aggregation requires protocol.coordinator_id"
                 )
 
-        if self.mode is CollaborationMode.DELEGATION:
-            if self.topology is not CollaborationTopology.COORDINATOR:
-                raise ValueError("delegation mode requires topology=coordinator")
-            if self.coordinator_id is None:
-                raise ValueError("delegation mode requires protocol.coordinator_id")
-
         if (
             self.topology is CollaborationTopology.COORDINATOR
             and self.coordinator_id is None
@@ -145,20 +139,6 @@ class CollaborationProtocol(BaseModel):
             raise ValueError("coordinator topology requires protocol.coordinator_id")
 
         return self
-
-
-def debate_rounds(protocol: CollaborationProtocol) -> int:
-    """Return the validated round count for a debate protocol."""
-
-    value = protocol.metadata.get(
-        _DEBATE_ROUNDS_METADATA_KEY,
-        DEFAULT_DEBATE_ROUNDS,
-    )
-    if type(value) is not int:
-        raise ValueError("debate metadata.rounds must be a positive integer")
-    if value < 1:
-        raise ValueError("debate metadata.rounds must be >= 1")
-    return value
 
 
 class SharedWorkspace(BaseModel):
@@ -239,17 +219,6 @@ class TeamSpec(BaseModel):
             raise ValueError(
                 f"{self.protocol.mode.value} mode requires at least 2 members"
             )
-        if self.protocol.mode is CollaborationMode.DELEGATION:
-            if self.protocol.coordinator_id is None:
-                raise ValueError(
-                    "delegation mode requires protocol.coordinator_id naming the "
-                    "delegator"
-                )
-            if len(self.members) < 2:
-                raise ValueError(
-                    "delegation mode requires at least 2 members (delegator + "
-                    ">=1 delegate)"
-                )
         if self.tools:
             allowed = set(self.tools)
             for member in self.members:

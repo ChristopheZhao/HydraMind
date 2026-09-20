@@ -159,8 +159,7 @@ def task_from_payload(raw: Any, *, goal: GoalSpec) -> PlanTaskSpec:
     team = team_from_payload(raw.get("team"), task_key=key)
     return PlanTaskSpec(
         key=key,
-        role=_optional_string(raw.get("role"), owner=f"task {key!r} role")
-        or "executor",
+        role=_required_string(raw.get("role"), owner=f"task {key!r} role"),
         description=_optional_string(
             raw.get("description"), owner=f"task {key!r} description"
         ),
@@ -188,12 +187,42 @@ def agent_from_payload(raw: Any, *, task_key: str) -> AgentSpec | None:
 
 
 def team_from_payload(raw: Any, *, task_key: str) -> TeamSpec | None:
+    """Project a model-emitted team, requiring an explicit collaboration protocol.
+
+    ``CollaborationProtocol`` carries field defaults for user-declared static
+    recipes and the public API; a planner (model) output is not allowed to lean
+    on them (PLAN-20260809-001 WP1 group A). The protocol object and each of
+    its semantic axes must be stated, otherwise the plan is not executable and
+    the caller's one-shot semantic repair pass gets a precise reason.
+    """
+
     if raw is None:
         return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"task {task_key!r} team must be an object")
+    _require_explicit_protocol(raw.get("protocol"), task_key=task_key)
     try:
         return TeamSpec.model_validate_json(json.dumps(raw), strict=True)
     except ValueError as exc:
         raise ValueError(f"task {task_key!r} has invalid team spec: {exc}") from exc
+
+
+_REQUIRED_PROTOCOL_FIELDS = ("mode", "topology", "aggregation", "arbitration")
+
+
+def _require_explicit_protocol(raw: Any, *, task_key: str) -> None:
+    if raw is None:
+        raise ValueError(
+            f"task {task_key!r} team is missing protocol; a planner team must "
+            "declare protocol.mode, topology, aggregation and arbitration explicitly"
+        )
+    if not isinstance(raw, dict):
+        raise ValueError(f"task {task_key!r} team protocol must be an object")
+    missing = [field for field in _REQUIRED_PROTOCOL_FIELDS if raw.get(field) is None]
+    if missing:
+        raise ValueError(
+            f"task {task_key!r} team protocol is missing explicit field(s): {missing}"
+        )
 
 
 def string_tuple(raw: Any) -> tuple[str, ...]:
@@ -212,14 +241,16 @@ def string_tuple(raw: Any) -> tuple[str, ...]:
 
 
 def _execution_mode(raw: Any, *, task_key: str) -> NodeExecutionMode:
+    valid = "|".join(mode.value for mode in NodeExecutionMode)
     if raw is None:
-        return NodeExecutionMode.DIRECT
+        raise ValueError(
+            f"task {task_key!r} is missing execution_mode; expected one of {valid}"
+        )
     if not isinstance(raw, str):
         raise ValueError(f"task {task_key!r} execution_mode must be a string")
     try:
         return NodeExecutionMode(raw)
     except ValueError as exc:
-        valid = "|".join(mode.value for mode in NodeExecutionMode)
         raise ValueError(
             f"task {task_key!r} execution_mode {raw!r} is invalid; expected {valid}"
         ) from exc
@@ -229,6 +260,19 @@ def _strict_bool(raw: Any, *, owner: str) -> bool:
     if not isinstance(raw, bool):
         raise ValueError(f"{owner} must be a boolean")
     return raw
+
+
+def _required_string(raw: Any, *, owner: str) -> str:
+    """A model-output field that must be stated: absent or blank is not defaulted."""
+
+    if raw is None:
+        raise ValueError(f"{owner} is required")
+    if not isinstance(raw, str):
+        raise ValueError(f"{owner} must be a string")
+    text = raw.strip()
+    if not text:
+        raise ValueError(f"{owner} must not be empty")
+    return text
 
 
 def _optional_string(raw: Any, *, owner: str) -> str:

@@ -34,6 +34,8 @@ def test_execution_plan_payload_rejects_undeclared_tools() -> None:
         "tasks": [
             {
                 "key": "research",
+                "role": "researcher",
+                "execution_mode": "direct",
                 "tools": ["image.generate"],
             }
         ]
@@ -68,6 +70,12 @@ def test_execution_plan_payload_preserves_native_team_and_goal_artifacts() -> No
                             "tools": ["search.web"],
                         }
                     ],
+                    "protocol": {
+                        "mode": "team",
+                        "topology": "broadcast",
+                        "aggregation": "collect",
+                        "arbitration": "none",
+                    },
                 },
             }
         ],
@@ -84,7 +92,7 @@ def test_execution_plan_payload_preserves_native_team_and_goal_artifacts() -> No
 def test_plan_delta_payload_uses_feedback_when_refs_omitted() -> None:
     goal = GoalSpec(objective="revise")
     delta = plan_delta_from_payload(
-        {"add_tasks": [{"key": "review"}]},
+        {"add_tasks": [{"key": "review", "role": "reviewer", "execution_mode": "direct"}]},
         goal,
         ("quality failed",),
     )
@@ -98,7 +106,16 @@ def test_planner_payload_rejects_non_string_list_items() -> None:
 
     with pytest.raises(ValueError, match="string"):
         execution_plan_from_payload(
-            {"tasks": [{"key": "write", "requires": [123]}]},
+            {
+                "tasks": [
+                    {
+                        "key": "write",
+                        "role": "writer",
+                        "execution_mode": "direct",
+                        "requires": [123],
+                    }
+                ]
+            },
             goal,
         )
 

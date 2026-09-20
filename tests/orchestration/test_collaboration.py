@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -30,7 +31,7 @@ from hydramind.harness import (
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
-from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec
+from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec, UnexecutedProtocolError
 from hydramind.memory import (
     AgentTurnMemoryObserver,
     InMemoryMemoryStore,
@@ -45,6 +46,7 @@ from hydramind.orchestration.collaboration import (
 )
 from hydramind.orchestration.collaboration_logging import NativeTeamInteractionLogger
 from hydramind.orchestration.collaboration_team import NativeTeamExecutor
+from tests.orchestration.plan001_wp0r_support import assignment, conclude
 
 
 class _RecordingHarness(ModelProvider):
@@ -90,13 +92,18 @@ class _SeedRecordingHarness(ModelProvider):
     """Records the ``parent_context.seed_messages`` threaded into each member.
 
     Lets the watershed test prove a PIPELINE member reads its predecessor's output
-    while BROADCAST members stay independent.
+    while BROADCAST members stay independent. ``script`` optionally sequences a
+    role's content per episode (a coordinator that assigns, then concludes);
+    unscripted roles say ``done-{role}``. ``seed_by_role`` keeps the LAST
+    episode's seed; ``seeds_by_role`` keeps every episode's.
     """
 
     name = "seed-recording"
 
-    def __init__(self) -> None:
+    def __init__(self, script: dict[str, list[str]] | None = None) -> None:
         self.seed_by_role: dict[str, tuple[Message, ...]] = {}
+        self.seeds_by_role: dict[str, list[tuple[Message, ...]]] = {}
+        self._script = {role: list(lines) for role, lines in (script or {}).items()}
 
     async def complete(
         self,
@@ -115,9 +122,11 @@ class _SeedRecordingHarness(ModelProvider):
             for message in messages
             if message.role is MessageRole.ASSISTANT
         )
+        self.seeds_by_role.setdefault(role, []).append(self.seed_by_role[role])
+        queued = self._script.get(role)
         return InvocationResult(
             provider_id=self.name,
-            content=f"done-{role}",
+            content=queued.pop(0) if queued else f"done-{role}",
             stop_reason=StopReason.END_TURN,
             model_id=f"model-{role}",
         )
@@ -133,6 +142,15 @@ class _SeedRecordingHarness(ModelProvider):
     def context_limit(self, role: str | None = None) -> int:
         del role
         return 10_000
+
+
+def _parsed(content: str) -> Any:
+    """JSON-shaped content compares by value: Control commits it re-serialized."""
+
+    try:
+        return json.loads(content)
+    except ValueError:
+        return content
 
 
 async def _wired_team_request(
@@ -218,6 +236,7 @@ async def _collect_team_events(
     protocol: dict[str, Any] | None = None,
     workspace: SharedWorkspace | None = None,
     records: list[InteractionLogRecord] | None = None,
+    script: dict[str, list[str]] | None = None,
 ) -> list[ObservationEvent]:
     """Run a team and capture every emitted ObservationEvent via a real Emitter.
 
@@ -226,7 +245,7 @@ async def _collect_team_events(
     asserted end-to-end (S99).
     """
 
-    backend = _SeedRecordingHarness()
+    backend = _SeedRecordingHarness(script)
     collected: list[ObservationEvent] = []
 
     class _Collector:
@@ -415,6 +434,8 @@ async def test_interaction_log_records_bounded_message_preview() -> None:
 @pytest.mark.asyncio
 async def test_coordinator_topology_emits_handoff_to_coordinator() -> None:
     # COORDINATOR: control is handed to the coordinator member -> AGENT_HANDOFF.
+    # PLAN-20260809-001 WP2a: the coordinator acts first and again after the
+    # assigned worker returns, so a handoff is emitted for each coordinator turn.
     events = await _collect_team_events(
         "coordinator",
         members=(
@@ -426,10 +447,13 @@ async def test_coordinator_topology_emits_handoff_to_coordinator() -> None:
             "aggregation": "coordinator_summary",
             "coordinator_id": "lead",
         },
+        script={"lead": [assignment("writer"), conclude("done")]},
     )
     handoffs = [e for e in events if e.kind is ObservationEventKind.AGENT_HANDOFF]
-    assert [e.actor for e in handoffs] == ["lead"]
-    assert handoffs[0].detail["handoff"] == "coordinator"
+    assert [e.actor for e in handoffs] == ["lead", "lead"]
+    assert [e.detail["handoff"] for e in handoffs] == ["coordinator", "coordinator"]
+    turns = [e for e in events if e.kind is ObservationEventKind.AGENT_TURN_STARTED]
+    assert [e.actor for e in turns] == ["lead", "writer", "lead"]
 
 
 @pytest.mark.asyncio
@@ -508,10 +532,15 @@ async def test_broadcast_members_stay_independent() -> None:
 
 @pytest.mark.asyncio
 async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> None:
-    # COORDINATOR topology: workers act independently first, the coordinator acts
-    # last reading all peer outputs; COORDINATOR_SUMMARY reduces the team result to
-    # the coordinator's output (distinct from COLLECT's all-member list).
-    backend = _SeedRecordingHarness()
+    # COORDINATOR topology (PLAN-20260809-001 WP2a): the coordinator acts first
+    # and its recorded assign selects ONE worker at a time; every worker return
+    # goes back to the coordinator, which reads all committed messages; its
+    # conclude ends the interaction and COORDINATOR_SUMMARY is that conclude's
+    # summary (distinct from COLLECT's all-member list). Declared order is
+    # (writer, reviewer, lead); the coordinator deliberately picks reviewer first.
+    backend = _SeedRecordingHarness(
+        {"lead": [assignment("reviewer"), assignment("writer"), conclude("lead verdict")]}
+    )
 
     team = TeamSpec(
         id="coordinator-team",
@@ -530,18 +559,38 @@ async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> N
 
     result = await executor.invoke_team(request)
 
-    # Workers act independently; the coordinator reads BOTH peer outputs.
-    assert backend.seed_by_role["writer"] == ()
-    assert backend.seed_by_role["reviewer"] == ()
-    lead_seed = backend.seed_by_role["lead"]
-    assert {m.name for m in lead_seed} == {"writer", "reviewer"}
-    assert {m.content for m in lead_seed} == {"done-writer", "done-reviewer"}
+    results = result.invocation.raw["mas_team"]["results"]
+    assert [r["agent_id"] for r in results] == ["lead", "reviewer", "lead", "writer", "lead"]
+    # A worker reads exactly the coordinator's assign that admitted it (WP2b:
+    # relay-by-reference; nothing else is relayed here), never a peer's return;
+    # the coordinator reads every committed message so far, including each
+    # worker's return.
+    assert [(m.name, _parsed(m.content)) for m in backend.seed_by_role["reviewer"]] == [
+        ("lead", _parsed(assignment("reviewer"))),
+    ]
+    assert [(m.name, _parsed(m.content)) for m in backend.seed_by_role["writer"]] == [
+        ("lead", _parsed(assignment("writer"))),
+    ]
+    # Committed coordinator content is the compact re-serialization of the
+    # JSON it produced (agent_invocation.default_report_builder), so compare parsed.
+    assert [
+        [(m.name, _parsed(m.content)) for m in seed] for seed in backend.seeds_by_role["lead"]
+    ] == [
+        [],
+        [("lead", _parsed(assignment("reviewer"))), ("reviewer", "done-reviewer")],
+        [
+            ("lead", _parsed(assignment("reviewer"))),
+            ("reviewer", "done-reviewer"),
+            ("lead", _parsed(assignment("writer"))),
+            ("writer", "done-writer"),
+        ],
+    ]
 
-    # COORDINATOR_SUMMARY reduces the team result to the coordinator's output.
+    # COORDINATOR_SUMMARY reduces the team result to the coordinator's conclude.
     aggregation = result.invocation.raw["mas_team"]["aggregation"]
     assert aggregation["strategy"] == "coordinator_summary"
     assert aggregation["coordinator_id"] == "lead"
-    assert aggregation["summary"] == "done-lead"
+    assert aggregation["summary"] == "lead verdict"
 
 
 @pytest.mark.asyncio
@@ -559,8 +608,9 @@ async def _run_team(
     *,
     members: tuple[AgentSpec, ...],
     protocol: dict[str, Any],
+    script: dict[str, list[str]] | None = None,
 ) -> tuple[_SeedRecordingHarness, InvocationResult]:
-    backend = _SeedRecordingHarness()
+    backend = _SeedRecordingHarness(script)
 
     team = TeamSpec(id="mode-team", members=members, protocol=protocol)
     executor, request = await _wired_team_request(backend=backend, team=team)
@@ -569,37 +619,21 @@ async def _run_team(
 
 
 @pytest.mark.asyncio
-async def test_debate_runs_rounds_with_every_member_reading_transcript() -> None:
-    # DEBATE: each of 2 members acts each round (default 2 rounds = 4 turns) and
-    # reads the accumulated transcript of prior turns.
-    backend, result = await _run_team(
-        members=(
-            AgentSpec(id="pro", role="pro"),
-            AgentSpec(id="con", role="con"),
-        ),
+async def test_debate_team_fails_closed_before_any_member_runs() -> None:
+    # PLAN-20260809-001 WP1 group D: DEBATE is no longer executed. The executor
+    # backstop rejects the team before any member is spawned; nothing round-robins.
+    backend = _SeedRecordingHarness()
+    team = TeamSpec(
+        id="mode-team",
+        members=(AgentSpec(id="pro", role="pro"), AgentSpec(id="con", role="con")),
         protocol={"mode": "debate", "topology": "broadcast"},
     )
-    results = result.invocation.raw["mas_team"]["results"]
-    # 2 members x 2 default rounds = 4 turns.
-    assert [r["agent_id"] for r in results] == ["pro", "con", "pro", "con"]
-    # The last member to act read the full prior transcript (3 prior messages).
-    last_con_seed = backend.seed_by_role["con"]
-    assert len(last_con_seed) == 3
-    assert [m.name for m in last_con_seed] == ["pro", "con", "pro"]
-
-
-@pytest.mark.asyncio
-async def test_debate_honors_explicit_rounds_metadata() -> None:
-    _, result = await _run_team(
-        members=(
-            AgentSpec(id="pro", role="pro"),
-            AgentSpec(id="con", role="con"),
-        ),
-        protocol={"mode": "debate", "topology": "broadcast", "metadata": {"rounds": 1}},
-    )
-    results = result.invocation.raw["mas_team"]["results"]
-    # 2 members x 1 round = 2 turns (NOT the multi-round default).
-    assert [r["agent_id"] for r in results] == ["pro", "con"]
+    # Workflow admission (session start) already fails closed on the team, so no
+    # executor is ever wired for it and no member harness call is recorded.
+    with pytest.raises(UnexecutedProtocolError, match="mode='debate' is not executed"):
+        executor, request = await _wired_team_request(backend=backend, team=team)
+        await executor.invoke_team(request)
+    assert backend.seed_by_role == {}
 
 
 @pytest.mark.asyncio
@@ -676,29 +710,21 @@ async def test_vote_majority_tie_without_admitted_decision_fails_closed() -> Non
 
 
 @pytest.mark.asyncio
-async def test_delegation_runs_delegator_first_then_delegates() -> None:
-    # DELEGATION: the delegator (coordinator_id) acts first on the task, then each
-    # delegate acts reading the delegator's instruction.
-    backend, result = await _run_team(
-        members=(
-            AgentSpec(id="delegate", role="delegate"),
-            AgentSpec(id="boss", role="boss"),
-        ),
-        protocol={
-            "mode": "delegation",
-            "topology": "coordinator",
-            "coordinator_id": "boss",
-        },
+async def test_delegation_team_fails_closed_before_any_member_runs() -> None:
+    # PLAN-20260809-001 WP2b (D1-a): DELEGATION/COORDINATOR was TEAM/COORDINATOR
+    # under a second label and left the executed envelope like DEBATE (WP1).
+    # Workflow admission (session start) fails closed on the team, so no
+    # executor is ever wired for it and no member harness call is recorded.
+    backend = _SeedRecordingHarness({"boss": [assignment("delegate", "do X")]})
+    team = TeamSpec(
+        id="mode-team",
+        members=(AgentSpec(id="delegate", role="delegate"), AgentSpec(id="boss", role="boss")),
+        protocol={"mode": "delegation", "topology": "coordinator", "coordinator_id": "boss"},
     )
-    results = result.invocation.raw["mas_team"]["results"]
-    assert [r["agent_id"] for r in results] == ["boss", "delegate"]
-    # The delegator acts on the task with no peer context.
-    assert backend.seed_by_role["boss"] == ()
-    # The delegate reads the delegator's instruction.
-    delegate_seed = backend.seed_by_role["delegate"]
-    assert len(delegate_seed) == 1
-    assert delegate_seed[0].name == "boss"
-    assert delegate_seed[0].content == "done-boss"
+    with pytest.raises(UnexecutedProtocolError, match="mode='delegation' is not executed"):
+        executor, request = await _wired_team_request(backend=backend, team=team)
+        await executor.invoke_team(request)
+    assert backend.seed_by_role == {}
 
 
 def test_orchestrator_no_longer_owns_collaboration_method_bodies() -> None:

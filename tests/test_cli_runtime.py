@@ -40,7 +40,12 @@ def _plan_turn(*tasks: dict[str, object]) -> ScriptedTurn:
     from scripting the agent planner's plan JSON (the goal's expected-artifacts/
     quality-contract projection is then applied by the planner output path).
     """
-    payload = list(tasks) or [{"key": "work", "role": "executor"}]
+    # The scripted planner states every task's semantics explicitly: ingestion
+    # no longer defaults role / execution_mode (PLAN-20260809-001 WP1 group A).
+    payload = [
+        {"execution_mode": "direct", **task}
+        for task in (list(tasks) or [{"key": "work", "role": "executor"}])
+    ]
     return ScriptedTurn(content=json.dumps({"tasks": payload}))
 
 
@@ -87,6 +92,7 @@ class AutoModelPlannerProvider(ModelProvider):
                     {
                       "key": "write",
                       "role": "writer",
+                      "execution_mode": "direct",
                       "description": "write note"
                     }
                   ]
@@ -1392,6 +1398,7 @@ def test_cli_goal_enqueue_only_persists_expected_artifacts(
                 {
                     "key": "work",
                     "role": "writer",
+                    "execution_mode": "direct",
                     "tools": ["artifact.write_text"],
                     "expected_artifacts": ["reports/delivery.md"],
                 }
@@ -1443,6 +1450,7 @@ def test_cli_goal_runs_goal_driven_task_with_mock_backend(capsys, monkeypatch) -
                 {
                     "key": "work",
                     "role": "executor",
+                    "execution_mode": "direct",
                     "tools": ["search.web", "artifact.write_text"],
                 }
             ),
@@ -1533,6 +1541,7 @@ def test_cli_goal_completes_when_expected_artifact_written(
                 {
                     "key": "work",
                     "role": "writer",
+                    "execution_mode": "direct",
                     "tools": ["artifact.write_text"],
                     "expected_artifacts": ["reports/delivery.md"],
                 }
@@ -1592,6 +1601,7 @@ def test_cli_goal_waits_gate_when_expected_artifact_missing(
                 {
                     "key": "work",
                     "role": "writer",
+                    "execution_mode": "direct",
                     "tools": ["artifact.write_text"],
                     "expected_artifacts": ["reports/missing.md"],
                 }
@@ -1699,6 +1709,7 @@ def test_cli_goal_runs_approved_process_for_expected_artifact(
                 {
                     "key": "work",
                     "role": "executor",
+                    "execution_mode": "direct",
                     "tools": ["process.run"],
                     "expected_artifacts": ["process.txt"],
                 }
@@ -1774,6 +1785,7 @@ def test_cli_worker_goal_once_runs_approved_process_for_expected_artifact(
                 {
                     "key": "work",
                     "role": "executor",
+                    "execution_mode": "direct",
                     "tools": ["process.run"],
                     "expected_artifacts": ["worker.txt"],
                 }
@@ -1899,6 +1911,7 @@ def test_cli_goal_supports_model_planner_with_mock_backend(capsys, monkeypatch) 
                     {
                       "key": "write",
                       "role": "writer",
+                      "execution_mode": "direct",
                       "description": "write note",
                       "tools": ["artifact.write_text"]
                     }
@@ -2022,6 +2035,7 @@ def test_runtime_goal_uses_verifier_feedback_gate_for_missing_artifact() -> None
                 {
                     "key": "work",
                     "role": "writer",
+                    "execution_mode": "direct",
                     "expected_artifacts": ["__s18_missing__/report.txt"],
                 }
             ),
@@ -2324,6 +2338,7 @@ def test_cli_doctor_goal_scenario_rejects_untyped_required_effects(
                 {
                     "key": "work",
                     "role": "executor",
+                    "execution_mode": "direct",
                     "tools": ["search.web", "image.generate"],
                 }
             ),
@@ -2383,6 +2398,7 @@ def test_cli_doctor_goal_scenario_rejects_explicit_required_effect(
                 {
                     "key": "work",
                     "role": "executor",
+                    "execution_mode": "direct",
                     "tools": ["search.web", "image.generate"],
                 }
             ),
@@ -2515,6 +2531,7 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
                 {
                     "key": "work",
                     "role": "writer",
+                    "execution_mode": "direct",
                     "tools": ["artifact.write_text"],
                     "expected_artifacts": ["reports/delivery.md"],
                     "goal_quality_target": True,

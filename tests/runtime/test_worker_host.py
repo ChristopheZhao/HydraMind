@@ -75,7 +75,7 @@ def _plan_turn(
     goal's expected-artifacts/quality-contract projection is applied by
     ``execution_plan_from_payload`` so the persisted plan carries them.
     """
-    task: dict[str, Any] = {"key": key, "role": role}
+    task: dict[str, Any] = {"key": key, "role": role, "execution_mode": "direct"}
     if tools:
         task["tools"] = list(tools)
     if expected_artifacts:

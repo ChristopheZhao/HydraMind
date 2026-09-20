@@ -159,8 +159,6 @@
   "hydramind.kernel": [
     "BroadcastStrategy",
     "CoordinatorStrategy",
-    "DebateStrategy",
-    "DelegationStrategy",
     "Interaction",
     "InteractionStatus",
     "Message",

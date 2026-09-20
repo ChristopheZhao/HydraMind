@@ -29,7 +29,7 @@ def _plan_turn() -> ScriptedTurn:
         content=json.dumps(
             {
                 "name": "runtime-memory-goal",
-                "tasks": [{"key": "write", "role": "writer"}],
+                "tasks": [{"key": "write", "role": "writer", "execution_mode": "direct"}],
             }
         )
     )

@@ -30,6 +30,9 @@ from hydramind.mas import (
     member_vote_record,
 )
 from hydramind.orchestration import OrchestratorAgent
+from hydramind.orchestration.coordination_projection import (
+    project_coordination_decision_from_outcome,
+)
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.control.test_child_execution_commit import (
     HARNESS_ID,
@@ -37,6 +40,12 @@ from tests.control.test_child_execution_commit import (
     _admission_kwargs,
     _outcome,
 )
+from tests.orchestration.plan001_wp0r_support import assignment, conclude
+
+# PLAN-20260809-001 WP2a: a COORDINATOR interaction is coordinator-driven. The
+# gated coordinator fixture is now lead(assign writer) -> writer -> lead(conclude)
+# and the protected summary is the conclude's summary, recomputed by Control.
+COORDINATOR_CONTENTS = (assignment("writer"), "worker evidence", conclude("Agent summary"))
 
 
 def gate_fn() -> Any:
@@ -78,10 +87,21 @@ async def gated_team(
     service = SessionService(store)
     control = ControlPlane(service, gate_fn=gate_fn())
     team = team or team_for(mode)
-    members = ("writer",) if mode == "subagent" else ("writer", "lead")
+    adaptive = team.protocol.topology.value == "coordinator"
+    if mode == "subagent":
+        members: tuple[str, ...] = ("writer",)
+    elif adaptive:
+        members = ("lead", "writer", "lead")
+    else:
+        members = ("writer", "lead")
     contents = contents or (
-        ("yes", "yes") if mode == "vote" else ("worker evidence", "Agent summary")
+        ("yes", "yes")
+        if mode == "vote"
+        else COORDINATOR_CONTENTS
+        if adaptive
+        else ("worker evidence", "Agent summary")
     )
+    roles = {member.id: member.role for member in team.members}
     blueprint = WorkflowBlueprint(
         name="p002-aggregate",
         nodes=(
@@ -117,11 +137,13 @@ async def gated_team(
             interaction_kind="subagent" if mode == "subagent" else "team",
             protocol_mode=None if mode == "subagent" else team.protocol.mode.value,
             topology=None if mode == "subagent" else team.protocol.topology.value,
-            member_ids=members,
+            member_ids=(
+                members if mode == "subagent" else tuple(member.id for member in team.members)
+            ),
             team_id=None if mode == "subagent" else team.id,
             workspace_id=None if team.workspace is None else team.workspace.id,
         )
-        kwargs["request_payload"]["role"] = team.members[index].role
+        kwargs["request_payload"]["role"] = roles.get(actor, actor)
         kwargs["request_payload"]["parent_context"]["metadata"]["member_id"] = actor
         interaction = await control.admit_child_execution(session.id, **kwargs)
         turn = interaction.turn_by_index(index)
@@ -134,7 +156,7 @@ async def gated_team(
                 "final_result": content,
                 "report": outcome.report.model_copy(
                     update={
-                        "agent_id": team.members[index].role,
+                        "agent_id": roles.get(actor, actor),
                         "trace_id": trace,
                         "output": {"text": content},
                     }
@@ -142,7 +164,15 @@ async def gated_team(
             }
         )
         committed = await control.consume_child_execution_outcome(
-            session.id, interaction_id=interaction.id, turn_index=index, outcome=outcome
+            session.id,
+            interaction_id=interaction.id,
+            turn_index=index,
+            outcome=outcome,
+            decision=(
+                project_coordination_decision_from_outcome(outcome)
+                if adaptive and actor == "lead"
+                else None
+            ),
         )
         assert committed.committed_gate_result is not None
         assert committed.admitted_outcome_digest == outcome.canonical_digest()
@@ -160,7 +190,7 @@ async def gated_team(
             )
         }
         if mode == "vote"
-        else {"coordinator": CoordinatorOutcome(coordinator_id="lead", summary=contents[1])}
+        else {"coordinator": CoordinatorOutcome(coordinator_id="lead", summary="Agent summary")}
     )
     if mode == "subagent" or team.protocol.aggregation.value == "collect":
         valid = {}
@@ -308,7 +338,8 @@ async def test_bound_aggregate_round_trips_sqlite_and_replay_is_exact(
     )
     assert replay == committed
     assert (await reopened.get_session(sid)).model_dump(mode="json") == before
-    assert len(replay.turns) == len(replay.messages) == 2
+    assert len(replay.turns) == len(replay.messages) == (3 if mode == "coordinator" else 2)
+    assert len(replay.decisions) == (2 if mode == "coordinator" else 0)
 
 
 @pytest.mark.asyncio
@@ -331,19 +362,15 @@ async def test_real_team_episode_sqlite_restart_does_not_reinvoke_agents(
             ),
         ),
     )
-    provider = MockProvider(
-        scripted=[
-            ScriptedTurn(content=text)
-            for text in (("yes", "yes") if mode == "vote" else ("worker evidence", "Agent summary"))
-        ]
-    )
+    scripted = ("yes", "yes") if mode == "vote" else COORDINATOR_CONTENTS
+    provider = MockProvider(scripted=[ScriptedTurn(content=text) for text in scripted])
     service = SessionService(SqliteSessionStore(path))
     agent = OrchestratorAgent(provider, ControlPlane(service, gate_fn=gate_fn()), blueprint)
     session = await agent.start_session()
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status.value == "completed"
-    assert len(provider.invocations) == 2
+    assert len(provider.invocations) == len(scripted)
     interaction = next(iter(stored.durable_interactions.values()))
     assert interaction.outcome is not None
     if mode == "vote":
@@ -436,7 +463,10 @@ async def test_damaged_source_is_rejected_before_first_and_replay_write(
     elif corruption == "extra-message":
         changes["messages"] = (*interaction.messages, message)
     elif corruption == "duplicate-turn":
-        changes["turns"] = (*interaction.turns, turn.model_copy(update={"turn_index": 2}))
+        changes["turns"] = (
+            *interaction.turns,
+            turn.model_copy(update={"turn_index": len(interaction.turns)}),
+        )
     else:
         updates = {
             "turn-id": {"id": "other-turn"},
@@ -676,6 +706,7 @@ async def test_sqlite_reopen_rejects_damaged_completed_source_without_write(tmp_
                 interaction.messages[1].model_copy(
                     update={"interaction_id": "other-interaction"},
                 ),
+                *interaction.messages[2:],
             ),
         }
     )

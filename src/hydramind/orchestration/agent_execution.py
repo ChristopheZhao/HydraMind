@@ -31,6 +31,7 @@ from hydramind.observability import (
     ObservationEventKind,
     compact_text,
 )
+from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
     ExecutionHarness,
@@ -177,8 +178,14 @@ class AgentExecutionRuntime:
         topology: str | None = None,
         member_ids: tuple[str, ...] = (),
         workspace_id: str | None = None,
+        decision_projection: DecisionProjection | None = None,
     ) -> ExecutionEpisodeOutcome:
-        """Coordinate Control admission, spawn timing, Harness, Gate, and commit."""
+        """Coordinate Control admission, spawn timing, Harness, Gate, and commit.
+
+        ``decision_projection`` (PLAN-20260809-001 WP2a) is supplied only for
+        a coordinator turn; its typed result rides into Control's commit
+        unchanged, so the decision lands in the same write as the turn.
+        """
 
         admitted = await self.control.admit_child_execution(
             session_id,
@@ -249,6 +256,9 @@ class AgentExecutionRuntime:
             interaction_id=interaction_id,
             turn_index=turn_index,
             outcome=outcome,
+            decision=(
+                None if decision_projection is None else decision_projection(outcome)
+            ),
         )
         if committed.status.value != "completed":
             gate = committed.committed_gate_result

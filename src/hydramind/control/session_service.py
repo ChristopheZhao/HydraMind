@@ -42,6 +42,7 @@ from hydramind.control.gate_contracts import (
     SessionGateSubject,
 )
 from hydramind.control.interaction_state import (
+    CoordinationDecision,
     DurableInteraction,
     DurableInteractionKind,
     DurableTurn,
@@ -1435,8 +1436,14 @@ class SessionService:
         outcome: ExecutionEpisodeOutcome,
         gate_result: GateResult,
         expected_session_version: int,
+        decision: CoordinationDecision | None = None,
     ) -> DurableTurn:
-        """Commit one child outcome, GateResult, result message, and turn once."""
+        """Commit one child outcome, GateResult, result message, and turn once.
+
+        ``decision`` (PLAN-20260809-001 WP2a) is the coordinator's typed
+        coordination decision; it is validated and appended by the durable
+        bookkeeping in the same write as the turn.
+        """
 
         session = await self.get_session(session_id)
         if session.version != expected_session_version:
@@ -1477,6 +1484,7 @@ class SessionService:
                 outcome_digest=admission.digest,
                 gate_result=gate_result,
                 now=_now(),
+                decision=decision,
             )
         )
         if changed:

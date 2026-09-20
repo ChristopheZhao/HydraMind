@@ -84,7 +84,9 @@ def _write_prompts(path: Path, **systems: str) -> None:
 
 
 def _plan_turn(*, role: str = "writer") -> ScriptedTurn:
-    return ScriptedTurn(content=f'{{"tasks": [{{"key": "work", "role": "{role}"}}]}}')
+    return ScriptedTurn(
+        content=f'{{"tasks": [{{"key": "work", "role": "{role}", "execution_mode": "direct"}}]}}'
+    )
 
 
 def _write_two_node_gate_workflow(

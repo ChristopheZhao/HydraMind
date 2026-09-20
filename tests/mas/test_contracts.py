@@ -130,21 +130,16 @@ def test_vote_aggregation_requires_vote_mode() -> None:
         CollaborationProtocol(aggregation=AggregationStrategy.VOTE)
 
 
-def test_debate_rounds_metadata_defaults_and_accepts_positive_integer() -> None:
-    assert CollaborationProtocol(mode=CollaborationMode.DEBATE).metadata == {}
-    assert CollaborationProtocol(
-        mode=CollaborationMode.DEBATE,
-        metadata={"rounds": 1},
-    ).metadata == {"rounds": 1}
+def test_debate_carries_no_rounds_semantics() -> None:
+    # PLAN-20260809-001 WP1 group D: the DEBATE enum value remains declared so a
+    # planner/user can name it and be rejected by the capability guard, but the
+    # contract layer no longer interprets metadata.rounds (no debate behavior).
+    import hydramind.mas.contracts as contracts_module
 
-
-@pytest.mark.parametrize("rounds", ["1", True, 0, -1])
-def test_debate_rounds_metadata_must_be_positive_integer(rounds: object) -> None:
-    with pytest.raises(ValueError, match=r"debate metadata\.rounds"):
-        CollaborationProtocol(
-            mode=CollaborationMode.DEBATE,
-            metadata={"rounds": rounds},
-        )
+    assert not hasattr(contracts_module, "debate_rounds")
+    assert not hasattr(contracts_module, "DEFAULT_DEBATE_ROUNDS")
+    protocol = CollaborationProtocol(mode=CollaborationMode.DEBATE, metadata={"rounds": "1"})
+    assert protocol.metadata == {"rounds": "1"}
 
 
 def test_coordinator_summary_requires_coordinator_topology_and_identity() -> None:
@@ -172,13 +167,17 @@ def test_coordinator_topology_requires_coordinator_identity() -> None:
         CollaborationProtocol(topology=CollaborationTopology.COORDINATOR)
 
 
-def test_delegation_requires_coordinator_topology_and_identity() -> None:
-    with pytest.raises(ValueError, match="delegation mode requires topology=coordinator"):
-        CollaborationProtocol(mode=CollaborationMode.DELEGATION)
-
+def test_delegation_stays_declared_but_carries_no_protocol_rule() -> None:
+    # PLAN-20260809-001 WP2b (D1-a): DELEGATION is no longer executed, so the
+    # contract keeps only the enum value (it can be named and rejected by
+    # ``hydramind.mas.capability``); its former topology/coordinator rules were
+    # those of TEAM/COORDINATOR, which still apply through the topology clause.
+    assert CollaborationMode("delegation") is CollaborationMode.DELEGATION
+    protocol = CollaborationProtocol(mode=CollaborationMode.DELEGATION)
+    assert protocol.topology is CollaborationTopology.BROADCAST
     with pytest.raises(
         ValueError,
-        match=r"delegation mode requires protocol\.coordinator_id",
+        match=r"coordinator topology requires protocol\.coordinator_id",
     ):
         CollaborationProtocol(
             mode=CollaborationMode.DELEGATION,

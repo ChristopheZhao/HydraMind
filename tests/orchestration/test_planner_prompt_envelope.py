@@ -34,12 +34,17 @@ def test_planner_prompt_advertises_exactly_the_executed_envelope() -> None:
     }
 
 
-def test_planner_prompt_advertises_all_modes_after_s100() -> None:
+def test_planner_prompt_advertises_executed_modes_and_not_debate_or_delegation() -> None:
     protocol = _advertised_protocol()
-    # S100 executed the last frozen values; the planner now advertises the FULL
-    # collaboration surface (execute-or-remove COMPLETE) — derived from EXECUTED_*.
-    for value in ("team", "delegation", "debate", "vote"):
-        assert value in protocol["mode"]
+    # The planner advertises exactly the executed modes — derived from EXECUTED_*.
+    # DEBATE left the executed envelope (PLAN-20260809-001 WP1 group D) and
+    # DELEGATION followed (WP2b, D1-a); neither may be offered to the model
+    # anywhere in the prompt surface.
+    assert set(protocol["mode"].split("|")) == {"team", "vote"}
+    assert "debate" not in protocol["mode"].split("|")
+    assert "debate" not in planner.PLANNER_SYSTEM
+    assert "delegation" not in protocol["mode"].split("|")
+    assert "delegation" not in planner.PLANNER_SYSTEM
     assert "vote" in protocol["aggregation"]
     assert "majority" in protocol["arbitration"]
     # Topology values promoted in S94/S95 remain advertised.
@@ -56,7 +61,11 @@ def test_planner_system_prompt_names_protocol_combination_rules() -> None:
     ) in system
     assert "vote aggregation is only valid for vote mode" in system
     assert "coordinator_summary requires coordinator topology" in system
-    assert "delegation requires coordinator topology" in system
+    assert "coordinator topology requires coordinator_id" in system
+    # WP1 group A: the prompt states that role / execution_mode / protocol axes
+    # are required and never defaulted at ingestion.
+    assert "Every task must state role and execution_mode" in system
+    assert "protocol.mode, topology, aggregation and arbitration explicitly" in system
 
 
 def test_planner_system_prompt_names_supported_mode_topology_pairs() -> None:

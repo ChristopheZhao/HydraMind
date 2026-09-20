@@ -25,6 +25,7 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.control.gate_contracts import NodeGatePolicy
 from hydramind.control.interaction_state import (
+    CoordinationDecision,
     DurableInteraction,
     DurableInteractionKind,
     DurableTurn,
@@ -560,8 +561,14 @@ class ControlPlane:
         interaction_id: str,
         turn_index: int,
         outcome: ExecutionEpisodeOutcome,
+        decision: CoordinationDecision | None = None,
     ) -> DurableTurn:
-        """Gate and atomically commit one admitted child Harness outcome."""
+        """Gate and atomically commit one admitted child Harness outcome.
+
+        ``decision`` is the coordinator's typed coordination decision parsed by
+        Orchestration from the same outcome (PLAN-20260809-001 WP2a); Control
+        re-validates it and records it with the turn in one write.
+        """
 
         preview = await self._service.validate_child_execution_outcome(
             session_id,
@@ -600,6 +607,7 @@ class ControlPlane:
             outcome=admission.snapshot,
             gate_result=gate_result,
             expected_session_version=session.version,
+            decision=decision,
         )
 
     async def consume_session_transition_proposal(

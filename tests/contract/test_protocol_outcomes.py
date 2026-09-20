@@ -41,13 +41,16 @@ def test_canonicalize_vote_collapses_equivalent_wording(
 
 def test_equivalent_wording_yields_one_tally_key_and_one_majority() -> None:
     # "yes" / "Yes." / " yes " are THREE raw strings but ONE canonical vote.
+    declared = ("yes", "no")
     votes = [
-        member_vote_record(agent_id="a", raw="yes"),
-        member_vote_record(agent_id="b", raw="Yes."),
-        member_vote_record(agent_id="c", raw=" yes "),
-        member_vote_record(agent_id="d", raw="no"),
+        member_vote_record(agent_id="a", raw="yes", declared_options=declared),
+        member_vote_record(agent_id="b", raw="Yes.", declared_options=declared),
+        member_vote_record(agent_id="c", raw=" yes ", declared_options=declared),
+        member_vote_record(agent_id="d", raw="no", declared_options=declared),
     ]
-    outcome = build_vote_outcome(votes, arbitration=ArbitrationStrategy.MAJORITY)
+    outcome = build_vote_outcome(
+        votes, arbitration=ArbitrationStrategy.MAJORITY, declared_options=declared
+    )
 
     # ONE tally key for all equivalent wording (not three).
     assert outcome.tally == {"yes": 3, "no": 1}
@@ -108,26 +111,36 @@ def test_all_invalid_yields_no_winner() -> None:
     assert len(outcome.invalid) == 2
 
 
-def test_tie_is_explicit_with_deterministic_winner() -> None:
+def test_tie_is_explicit_and_has_no_winner() -> None:
+    declared = ("aaa", "bbb")
     votes = [
-        member_vote_record(agent_id="a", raw="bbb"),
-        member_vote_record(agent_id="b", raw="aaa"),
+        member_vote_record(agent_id="a", raw="bbb", declared_options=declared),
+        member_vote_record(agent_id="b", raw="aaa", declared_options=declared),
     ]
-    outcome = build_vote_outcome(votes, arbitration=ArbitrationStrategy.MAJORITY)
+    outcome = build_vote_outcome(
+        votes, arbitration=ArbitrationStrategy.MAJORITY, declared_options=declared
+    )
 
     assert outcome.tie is True
     assert outcome.tied_options == ("aaa", "bbb")
-    # Deterministic (alpha-first) winner for replay stability.
-    assert outcome.winner == "aaa"
-    assert outcome.winner_count == 1
+    # PLAN-20260809-001 WP1 group C: a tie is an undecided vote. The aggregation
+    # reports it and never breaks it (the former alpha-first pick was a decision
+    # nobody made); the tally itself stays intact for the record.
+    assert outcome.winner is None
+    assert outcome.winner_count == 0
+    assert outcome.tally == {"aaa": 1, "bbb": 1}
+    assert outcome.as_payload()["winner"] is None
 
 
 def test_vote_outcome_is_frozen_and_round_trips_via_as_payload() -> None:
+    declared = ("yes", "no")
     votes = [
-        member_vote_record(agent_id="a", raw="yes"),
-        member_vote_record(agent_id="b", raw="no"),
+        member_vote_record(agent_id="a", raw="yes", declared_options=declared),
+        member_vote_record(agent_id="b", raw="no", declared_options=declared),
     ]
-    outcome = build_vote_outcome(votes, arbitration=ArbitrationStrategy.MAJORITY)
+    outcome = build_vote_outcome(
+        votes, arbitration=ArbitrationStrategy.MAJORITY, declared_options=declared
+    )
 
     with pytest.raises(ValidationError):
         outcome.winner = "no"  # type: ignore[misc]
@@ -157,14 +170,20 @@ def test_coordinator_outcome_is_frozen_and_round_trips() -> None:
     }
 
 
-def test_member_vote_record_back_compat_any_nonempty_is_valid() -> None:
+def test_member_vote_record_without_declared_options_is_never_valid() -> None:
+    # PLAN-20260809-001 WP1 group B: the former back-compat branch let any
+    # non-empty prose become its own tally key. Without a declared option set
+    # there is nothing a ballot can match, so it is recorded but invalid.
     record = member_vote_record(agent_id="a", raw="Anything Goes.")
     assert isinstance(record, MemberVoteRecord)
     assert record.canonical == "anything goes"
-    assert record.valid is True
-    # An empty/blank vote is not valid even without declared options.
+    assert record.valid is False
     blank = member_vote_record(agent_id="b", raw="   ")
     assert blank.valid is False
+    outcome = build_vote_outcome([record, blank], arbitration=ArbitrationStrategy.MAJORITY)
+    assert outcome.tally == {}
+    assert outcome.winner is None and outcome.winner_count == 0
+    assert {r.agent_id for r in outcome.invalid} == {"a", "b"}
 
 
 def test_protocol_vote_options_round_trip_through_model_dump() -> None:
@@ -183,9 +202,9 @@ def test_protocol_vote_options_round_trip_through_model_dump() -> None:
 
 def test_vote_outcome_typed_outcome_drives_payload_no_raw_text_key() -> None:
     # The canonical tally key is never the raw surface text.
-    votes = [member_vote_record(agent_id="a", raw="  Yes! ")]
+    votes = [member_vote_record(agent_id="a", raw="  Yes! ", declared_options=("yes",))]
     outcome: VoteOutcome = build_vote_outcome(
-        votes, arbitration=ArbitrationStrategy.MAJORITY
+        votes, arbitration=ArbitrationStrategy.MAJORITY, declared_options=("yes",)
     )
     assert list(outcome.tally) == ["yes"]
     assert "  Yes! " not in outcome.tally

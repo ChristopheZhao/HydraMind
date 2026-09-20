@@ -59,8 +59,9 @@ class MemberVoteRecord(BaseModel):
     """Durable/replayable per-voter vote record.
 
     Carries the raw model text, its canonical form, and whether the canonical
-    vote matched a declared option (``valid``). When no options are declared
-    every non-empty canonical vote is valid (back-compat).
+    vote matched a declared option (``valid``). A ballot is only valid against
+    an explicitly declared option set; with no declared options every ballot
+    is invalid (PLAN-20260809-001 WP1: free text never becomes a tally key).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -80,8 +81,9 @@ class VoteOutcome(BaseModel):
     Only VALID votes are tallied. Invalid/free-form votes are recorded (in both
     ``votes`` and ``invalid``) and surfaced, but never counted in ``tally`` and
     never eligible to win. Ties are represented explicitly via ``tie`` /
-    ``tied_options``, while ``winner`` stays deterministic (alpha-first of the
-    tied options) for replay stability.
+    ``tied_options`` and carry NO winner: a shared top count is an undecided
+    vote, so ``winner`` is ``None`` and ``winner_count`` is ``0`` rather than an
+    alphabetical pick nobody voted for (PLAN-20260809-001 WP1 group C).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -141,15 +143,16 @@ def build_vote_outcome(
 ) -> VoteOutcome:
     """Assemble a :class:`VoteOutcome` from per-voter records.
 
-    ``declared_options`` are canonicalized; when non-empty, only votes whose
-    canonical form is a declared option are valid (and tallied). When empty,
-    every non-empty canonical vote is valid (back-compat — canonicalization
-    alone still collapses equivalent wording).
+    Only records marked ``valid`` are tallied; validity is decided per record
+    by :func:`member_vote_record` against the declared option set, so with no
+    declared options nothing is ever tallied. ``declared_options`` is accepted
+    here for call-site symmetry and documentation of the option set in force.
 
-    Under MAJORITY arbitration the winner is the canonical option with the top
-    valid count; a shared top count sets ``tie=True`` with sorted
-    ``tied_options`` and a deterministic alpha-first ``winner``. An empty tally
-    (all votes invalid, or no votes) yields ``winner=None``/``winner_count=0``.
+    Under MAJORITY arbitration the winner is the canonical option with the
+    unique top valid count. A shared top count sets ``tie=True`` with sorted
+    ``tied_options`` and NO winner (``winner=None``, ``winner_count=0``): the
+    aggregation reports the tie, it does not break it. An empty tally (all
+    votes invalid, or no votes) likewise yields ``winner=None``/``winner_count=0``.
     """
 
     tally: dict[str, int] = {}
@@ -169,11 +172,12 @@ def build_vote_outcome(
         top_options = sorted(
             option for option, count in tally.items() if count == top_count
         )
-        winner = top_options[0]
-        winner_count = top_count
         if len(top_options) > 1:
             tie = True
             tied_options = tuple(top_options)
+        else:
+            winner = top_options[0]
+            winner_count = top_count
 
     return VoteOutcome(
         arbitration=arbitration.value,
@@ -195,18 +199,16 @@ def member_vote_record(
 ) -> MemberVoteRecord:
     """Build a :class:`MemberVoteRecord` from raw text + declared options.
 
-    ``declared_options`` are canonicalized before comparison. With no declared
-    options, any non-empty canonical vote is valid. With declared options, the
-    canonical vote must be one of them, otherwise the record is ``valid=False``
-    (invalid/free-form) and will not be tallied nor eligible to win.
+    ``declared_options`` are canonicalized before comparison. The canonical
+    vote must be one of them, otherwise the record is ``valid=False``
+    (invalid/free-form) and will not be tallied nor eligible to win. With no
+    declared options there is nothing a ballot can match, so every record is
+    ``valid=False``: the aggregation never manufactures options from prose.
     """
 
     canonical = canonicalize_vote(raw)
-    if declared_options:
-        allowed = {canonicalize_vote(option) for option in declared_options}
-        valid = canonical in allowed
-    else:
-        valid = bool(canonical)
+    allowed = {canonicalize_vote(option) for option in declared_options}
+    valid = bool(canonical) and canonical in allowed
     return MemberVoteRecord(
         agent_id=agent_id,
         raw=raw,

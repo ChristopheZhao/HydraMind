@@ -25,11 +25,17 @@ from hydramind.mas.contracts import (
 
 # The executed capability envelope. Keep these as the ONLY place runtime
 # capability is declared; widen them only alongside the code that executes them.
+# ``CollaborationMode.DEBATE`` is deliberately absent: the runtime has no
+# debate scheduler and Control can bind no typed outcome to a multi-round
+# debate, so declaring it fails closed (PLAN-20260809-001 WP1 group D;
+# the deferred design lives in ``docs/deferred-plans/active/DP-20260815-001.md``).
+# ``CollaborationMode.DELEGATION`` is deliberately absent too: it named the
+# same centralized hub-and-spoke recipe as ``TEAM/COORDINATOR`` under a second
+# label, so PLAN-20260809-001 WP2b (D1-a) retired it from the executed
+# envelope; the enum value stays so a declaration can be named and rejected.
 EXECUTED_MODES: frozenset[CollaborationMode] = frozenset(
     {
         CollaborationMode.TEAM,
-        CollaborationMode.DELEGATION,
-        CollaborationMode.DEBATE,
         CollaborationMode.VOTE,
     }
 )
@@ -61,9 +67,7 @@ EXECUTED_MODE_TOPOLOGY_PAIRS: frozenset[
         (CollaborationMode.TEAM, CollaborationTopology.BROADCAST),
         (CollaborationMode.TEAM, CollaborationTopology.PIPELINE),
         (CollaborationMode.TEAM, CollaborationTopology.COORDINATOR),
-        (CollaborationMode.DEBATE, CollaborationTopology.BROADCAST),
         (CollaborationMode.VOTE, CollaborationTopology.BROADCAST),
-        (CollaborationMode.DELEGATION, CollaborationTopology.COORDINATOR),
     }
 )
 # Workspace artifact/memory refs were removed (S102 execute-or-remove): collaboration

@@ -61,6 +61,7 @@ async def test_model_goal_planner_builds_execution_plan_from_json() -> None:
                     {
                       "key": "research",
                       "role": "researcher",
+                      "execution_mode": "direct",
                       "description": "collect facts",
                       "tools": ["search.web"],
                       "expected_artifacts": ["research.txt"]
@@ -123,7 +124,7 @@ async def test_model_goal_planner_injects_opted_in_memory_context() -> None:
                 {
                   "name": "goal-with-memory",
                   "tasks": [
-                    {"key": "write", "role": "writer"}
+                    {"key": "write", "role": "writer", "execution_mode": "direct"}
                   ]
                 }
                 """
@@ -166,7 +167,7 @@ async def test_model_goal_planner_requires_policy_opt_in_for_memory_context() ->
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
-                content='{"name": "goal-no-memory", "tasks": [{"key": "work"}]}'
+                content='{"name": "goal-no-memory", "tasks": [{"key": "work", "role": "executor", "execution_mode": "direct"}]}'
             )
         ]
     )
@@ -192,6 +193,7 @@ async def test_model_goal_planner_preserves_goal_expected_artifacts() -> None:
                     {
                       "key": "write",
                       "role": "writer",
+                      "execution_mode": "direct",
                       "description": "write the report",
                       "expected_artifacts": ["reports/delivery.md"]
                     }
@@ -220,7 +222,7 @@ async def test_model_goal_planner_retries_transient_invoke_failure() -> None:
                 {
                   "name": "goal-after-retry",
                   "tasks": [
-                    {"key": "work", "role": "executor"}
+                    {"key": "work", "role": "executor", "execution_mode": "direct"}
                   ]
                 }
                 """
@@ -294,7 +296,7 @@ async def test_model_goal_planner_accepts_embedded_json_object() -> None:
                 {
                   "name": "goal-embedded-json",
                   "tasks": [
-                    {"key": "work", "role": "executor"}
+                    {"key": "work", "role": "executor", "execution_mode": "direct"}
                   ]
                 }
                 ```
@@ -322,7 +324,7 @@ async def test_model_goal_planner_repairs_non_json_response() -> None:
                 {
                   "name": "goal-repaired",
                   "tasks": [
-                    {"key": "research", "role": "researcher", "tools": ["search.web"]}
+                    {"key": "research", "role": "researcher", "execution_mode": "direct", "tools": ["search.web"]}
                   ]
                 }
                 """
@@ -357,7 +359,7 @@ async def test_model_goal_planner_repairs_json_with_missing_tasks() -> None:
                 {
                   "name": "goal-semantic-repair",
                   "tasks": [
-                    {"key": "work", "role": "executor"}
+                    {"key": "work", "role": "executor", "execution_mode": "direct"}
                   ]
                 }
                 """
@@ -384,7 +386,7 @@ async def test_model_goal_planner_rejects_undeclared_tools() -> None:
                 content="""
                 {
                   "tasks": [
-                    {"key": "bad", "role": "executor", "tools": ["shell.exec"]}
+                    {"key": "bad", "role": "executor", "execution_mode": "direct", "tools": ["shell.exec"]}
                   ]
                 }
                 """
@@ -419,7 +421,7 @@ async def test_model_goal_planner_builds_plan_delta_from_feedback() -> None:
                 content="""
                 {
                   "tasks": [
-                    {"key": "draft", "role": "writer"}
+                    {"key": "draft", "role": "writer", "execution_mode": "direct"}
                   ]
                 }
                 """
@@ -433,6 +435,7 @@ async def test_model_goal_planner_builds_plan_delta_from_feedback() -> None:
                     {
                       "key": "review",
                       "role": "reviewer",
+                      "execution_mode": "direct",
                       "requires": ["draft"]
                     }
                   ]

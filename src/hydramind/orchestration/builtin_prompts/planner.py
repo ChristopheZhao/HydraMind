@@ -61,8 +61,11 @@ PLANNER_SYSTEM = (
     "required tools unless feedback asks for a retry. When emitting a team protocol, "
     "vote mode requires broadcast topology, vote aggregation, and majority "
     "arbitration; vote aggregation is only valid for vote mode; coordinator_summary "
-    "requires coordinator topology and coordinator_id; delegation requires coordinator "
-    "topology and coordinator_id. "
+    "requires coordinator topology and coordinator_id; coordinator topology requires "
+    "coordinator_id. Every task must state role and execution_mode, "
+    "and every team must state protocol.mode, topology, aggregation and "
+    "arbitration explicitly; omitted fields are not defaulted and make the plan "
+    "unexecutable. "
     f"Supported mode/topology pairs: {_SUPPORTED_PROTOCOL_PAIRS}."
 )
 

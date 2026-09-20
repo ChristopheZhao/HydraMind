@@ -49,6 +49,7 @@ def _planner_for(
             {
                 "key": key,
                 "role": "executor",
+                "execution_mode": "direct",
                 "description": f"do {key}",
                 "expected_artifacts": list(expected_artifacts)
                 if key == quality_target_key

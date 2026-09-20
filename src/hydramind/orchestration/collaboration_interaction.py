@@ -21,12 +21,14 @@ from hydramind.mas import (
 )
 from hydramind.mas.protocol_outcomes import (
     CoordinatorOutcome,
-    MemberVoteRecord,
     VoteOutcome,
     build_vote_outcome,
     member_vote_record,
 )
 from hydramind.observability.event_details import EVENT_DETAIL_SCHEMA_VERSION
+from hydramind.orchestration.coordination_projection import (
+    coordinator_conclusion_summary,
+)
 
 
 def team_detail(team: TeamSpec) -> dict[str, Any]:
@@ -175,18 +177,27 @@ def aggregate_results(
     if team.protocol.aggregation is AggregationStrategy.VOTE:
         return vote_aggregation(team, results)
     if team.protocol.aggregation is AggregationStrategy.COORDINATOR_SUMMARY:
-        coordinator_id = team.protocol.coordinator_id
-        coordinator_result = next(
-            (r for r in results if r["agent_id"] == coordinator_id), None
-        )
-        summary = ""
-        if coordinator_result is not None:
-            summary = team_member_content(coordinator_result)
-        return CoordinatorOutcome(
-            coordinator_id=coordinator_id,
-            summary=summary,
-        ).as_payload()
+        return coordinator_summary_outcome(team, results).as_payload()
     return {"strategy": AggregationStrategy.COLLECT.value}
+
+
+def coordinator_summary_outcome(
+    team: TeamSpec, results: list[dict[str, Any]]
+) -> CoordinatorOutcome:
+    """COORDINATOR_SUMMARY is the coordinator's ``conclude`` (PLAN-001 WP2a).
+
+    The source is the coordinator's LAST result — the loop only stops on a
+    committed ``conclude`` — parsed by the same typed projection Control
+    re-runs at completion. A coordinator that never concluded has no summary;
+    nothing is defaulted from an earlier message or a worker.
+    """
+
+    coordinator_id = team.protocol.coordinator_id
+    coordinator_results = [r for r in results if r["agent_id"] == coordinator_id]
+    if not coordinator_results:
+        raise ValueError("coordinator summary requires a committed coordinator conclude")
+    summary = coordinator_conclusion_summary(team_member_content(coordinator_results[-1]))
+    return CoordinatorOutcome(coordinator_id=coordinator_id, summary=summary)
 
 
 def team_typed_outcome(
@@ -215,33 +226,8 @@ def team_typed_outcome(
             declared_options=declared_options,
         )
     if team.protocol.aggregation is AggregationStrategy.COORDINATOR_SUMMARY:
-        coordinator_id = team.protocol.coordinator_id
-        coordinator_result = next(
-            (r for r in results if r["agent_id"] == coordinator_id), None
-        )
-        summary = ""
-        if coordinator_result is not None:
-            summary = team_member_content(coordinator_result)
-        return CoordinatorOutcome(coordinator_id=coordinator_id, summary=summary)
+        return coordinator_summary_outcome(team, results)
     return None
-
-
-def member_vote(result: dict[str, Any]) -> MemberVoteRecord:
-    """Produce a typed, canonical per-voter record for one member result.
-
-    The agent's vote is its produced content (falling back to its summary); the
-    record carries the raw text alongside its canonical form and whether it is a
-    valid declared option. This replaces the prior raw ``content.strip()`` key so
-    equivalent wording maps to one outcome and free-form text cannot silently
-    become its own majority key.
-    """
-
-    raw = team_member_content(result)
-    return member_vote_record(
-        agent_id=result["agent_id"],
-        raw=raw,
-        declared_options=(),
-    )
 
 
 def vote_aggregation(
@@ -249,9 +235,11 @@ def vote_aggregation(
 ) -> dict[str, Any]:
     """Build a typed, canonical :class:`VoteOutcome` wire payload.
 
-    Votes are canonicalized before tally; when ``protocol.vote_options`` is
-    declared, only canonical declared options are valid (invalid/free-form votes
-    are surfaced, never tallied, never eligible to win). Ties are explicit.
+    Votes are canonicalized before tally; only canonical
+    ``protocol.vote_options`` are valid (invalid/free-form votes are surfaced,
+    never tallied, never eligible to win). Without declared options every
+    ballot is invalid and the payload carries no winner and an empty tally;
+    a tie is explicit and also carries no winner.
     """
 
     declared_options = team.protocol.vote_options

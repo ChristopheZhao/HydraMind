@@ -7,10 +7,9 @@ import pytest
 from hydramind.kernel import Interaction, Message, Turn, TurnStatus, select_next_turn
 from hydramind.kernel.scheduler import (
     _STRATEGIES,
+    AdaptiveRecipeError,
     BroadcastStrategy,
     CoordinatorStrategy,
-    DebateStrategy,
-    DelegationStrategy,
     PipelineStrategy,
     VoteStrategy,
     select_strategy,
@@ -161,132 +160,68 @@ def test_select_strategy_returns_coordinator_for_coordinator_protocol() -> None:
     assert isinstance(strategy, CoordinatorStrategy)
 
 
-def test_coordinator_schedules_workers_first_then_coordinator_last() -> None:
-    interaction = _coordinator_interaction()
-    first = select_next_turn(interaction)
-    assert first is not None and first.agent_id == "writer"  # non-coordinator worker
-    after_workers = _coordinator_interaction(
-        turns=(
+@pytest.mark.parametrize(
+    "turns",
+    [
+        (),
+        (Turn(index=0, agent_id="lead", status=TurnStatus.COMPLETED),),
+        (
             Turn(index=0, agent_id="writer", status=TurnStatus.COMPLETED),
             Turn(index=1, agent_id="reviewer", status=TurnStatus.COMPLETED),
-        )
-    )
-    last = select_next_turn(after_workers)
-    assert last is not None and last.agent_id == "lead"  # coordinator acts last
-    done = _coordinator_interaction(
-        turns=(
-            Turn(index=0, agent_id="writer", status=TurnStatus.COMPLETED),
-            Turn(index=1, agent_id="reviewer", status=TurnStatus.COMPLETED),
-            Turn(index=2, agent_id="lead", status=TurnStatus.COMPLETED),
-        )
-    )
-    assert select_next_turn(done) is None
+        ),
+    ],
+)
+def test_coordinator_recipe_never_takes_its_next_actor_from_the_scheduler(
+    turns: tuple[Turn, ...],
+) -> None:
+    # PLAN-20260809-001 WP2a: TEAM/COORDINATOR is coordinator-driven. Member
+    # order and turn count are not a decision source; asking the scheduler for
+    # the next actor fails closed instead of inventing "workers first".
+    interaction = _coordinator_interaction(turns=turns)
+    with pytest.raises(AdaptiveRecipeError, match="coordinator's recorded decision"):
+        select_next_turn(interaction)
+    with pytest.raises(AdaptiveRecipeError):
+        CoordinatorStrategy().next_turn(interaction)
 
 
 def test_coordinator_sees_all_peers_but_workers_are_independent() -> None:
-    w = Message(id="m0", interaction_id="i1", sender="writer", content="draft")
-    r = Message(id="m1", interaction_id="i1", sender="reviewer", content="review")
+    # The scheduler's visibility boundary: the coordinator reads every committed
+    # message; a worker is granted nothing by the scheduler. What a worker DOES
+    # read (its assign + context_refs originals) is relayed by the coordinator's
+    # recorded decision in the orchestration runtime (WP2b), not decided here.
+    a = Message(id="m0", interaction_id="i1", sender="lead", content="assign writer")
+    w = Message(id="m1", interaction_id="i1", sender="writer", content="draft")
     interaction = _coordinator_interaction(
         turns=(
-            Turn(index=0, agent_id="writer", status=TurnStatus.COMPLETED),
-            Turn(index=1, agent_id="reviewer", status=TurnStatus.COMPLETED),
+            Turn(index=0, agent_id="lead", status=TurnStatus.COMPLETED),
+            Turn(index=1, agent_id="writer", status=TurnStatus.COMPLETED),
         ),
-        messages=(w, r),
+        messages=(a, w),
     )
     strategy = select_strategy(interaction.protocol)
-    coordinator_turn = select_next_turn(interaction)
-    assert coordinator_turn is not None and coordinator_turn.agent_id == "lead"
-    # Coordinator reads all worker outputs.
-    assert strategy.visible_messages(interaction, coordinator_turn) == (w, r)
+    coordinator_turn = Turn(index=2, agent_id="lead", status=TurnStatus.PENDING)
+    # Coordinator reads every committed message (its own assignment and the return).
+    assert strategy.visible_messages(interaction, coordinator_turn) == (a, w)
     # A worker turn sees no peer context.
-    worker_turn = Turn(index=0, agent_id="writer", status=TurnStatus.PENDING)
+    worker_turn = Turn(index=1, agent_id="writer", status=TurnStatus.PENDING)
     assert strategy.visible_messages(interaction, worker_turn) == ()
 
 
-def _debate_interaction(
-    turns: tuple[Turn, ...] = (),
-    messages: tuple[Message, ...] = (),
-    rounds: int | None = None,
-) -> Interaction:
-    metadata: dict[str, object] = {} if rounds is None else {"rounds": rounds}
-    return Interaction(
-        id="i1",
-        team_id="team",
-        member_ids=("a", "b"),
-        protocol=CollaborationProtocol(
-            mode=CollaborationMode.DEBATE,
-            topology=CollaborationTopology.BROADCAST,
-            metadata=metadata,
-        ),
-        turns=turns,
-        messages=messages,
+def test_debate_is_not_dispatched_and_has_no_strategy() -> None:
+    # PLAN-20260809-001 WP1 group D: DEBATE left the executed envelope. There is
+    # no DebateStrategy class, no dispatch entry, and select_strategy fails
+    # closed on the MODE (not merely on a mode/topology pairing).
+    import hydramind.kernel.scheduler as scheduler_module
+
+    assert not hasattr(scheduler_module, "DebateStrategy")
+    assert all(mode is not CollaborationMode.DEBATE for mode, _ in _STRATEGIES)
+    protocol = CollaborationProtocol(
+        mode=CollaborationMode.DEBATE,
+        topology=CollaborationTopology.BROADCAST,
     )
-
-
-def test_select_strategy_returns_debate_for_debate_protocol() -> None:
-    strategy = select_strategy(
-        CollaborationProtocol(mode=CollaborationMode.DEBATE)
-    )
-    assert isinstance(strategy, DebateStrategy)
-
-
-def test_debate_round_robins_members_for_default_two_rounds() -> None:
-    # 2 members x 2 default rounds = 4 turns: a, b, a, b, then complete.
-    acted: list[str] = []
-    interaction = _debate_interaction()
-    while True:
-        turn = select_next_turn(interaction)
-        if turn is None:
-            break
-        acted.append(turn.agent_id)
-        interaction = interaction.model_copy(
-            update={
-                "turns": (
-                    *interaction.turns,
-                    Turn(
-                        index=turn.index,
-                        agent_id=turn.agent_id,
-                        status=TurnStatus.COMPLETED,
-                    ),
-                )
-            }
-        )
-    assert acted == ["a", "b", "a", "b"]
-
-
-def test_debate_respects_rounds_metadata() -> None:
-    interaction = _debate_interaction(rounds=3)
-    # 2 members x 3 rounds = 6 turns; after 6 it completes.
-    turns = tuple(
-        Turn(index=i, agent_id=("a", "b")[i % 2], status=TurnStatus.COMPLETED)
-        for i in range(6)
-    )
-    assert select_next_turn(_debate_interaction(turns=turns, rounds=3)) is None
-    # Mid-debate the next acting member round-robins.
-    nxt = select_next_turn(interaction)
-    assert nxt is not None and nxt.agent_id == "a" and nxt.index == 0
-
-
-@pytest.mark.parametrize("rounds", ["bad", True, 0, -1])
-def test_debate_rejects_invalid_rounds_before_scheduler(rounds: object) -> None:
-    with pytest.raises(ValueError, match=r"debate metadata\.rounds"):
-        CollaborationProtocol(
-            mode=CollaborationMode.DEBATE,
-            topology=CollaborationTopology.BROADCAST,
-            metadata={"rounds": rounds},
-        )
-
-
-def test_debate_visible_messages_include_full_transcript() -> None:
-    prior = (
-        Message(id="m0", interaction_id="i1", sender="a", content="claim"),
-        Message(id="m1", interaction_id="i1", sender="b", content="rebut"),
-    )
-    interaction = _debate_interaction(messages=prior)
-    strategy = select_strategy(interaction.protocol)
-    turn = select_next_turn(interaction)
-    assert turn is not None
-    assert strategy.visible_messages(interaction, turn) == prior
+    assert executed_protocol_violations(protocol) == ("mode='debate' is not executed",)
+    with pytest.raises(UnexecutedProtocolError, match="mode='debate' is not executed"):
+        select_strategy(protocol)
 
 
 def _vote_interaction(turns: tuple[Turn, ...] = ()) -> Interaction:
@@ -333,54 +268,32 @@ def test_vote_each_member_acts_once_independently() -> None:
     assert select_next_turn(done) is None
 
 
-def _delegation_interaction(turns: tuple[Turn, ...] = ()) -> Interaction:
-    return Interaction(
-        id="i1",
-        team_id="team",
-        member_ids=("worker", "boss"),
-        protocol=CollaborationProtocol(
-            mode=CollaborationMode.DELEGATION,
-            topology=CollaborationTopology.COORDINATOR,
-            coordinator_id="boss",
-        ),
-        turns=turns,
+def test_delegation_is_not_dispatched_and_has_no_strategy() -> None:
+    # PLAN-20260809-001 WP2b (D1-a): DELEGATION/COORDINATOR was the same
+    # hub-and-spoke recipe as TEAM/COORDINATOR under a second label. Like DEBATE
+    # (WP1 group D) it left the executed envelope: no DelegationStrategy class,
+    # no dispatch entry, and select_strategy fails closed on the MODE.
+    import hydramind.kernel.scheduler as scheduler_module
+
+    assert not hasattr(scheduler_module, "DelegationStrategy")
+    assert all(mode is not CollaborationMode.DELEGATION for mode, _ in _STRATEGIES)
+    protocol = CollaborationProtocol(
+        mode=CollaborationMode.DELEGATION,
+        topology=CollaborationTopology.COORDINATOR,
+        coordinator_id="boss",
     )
-
-
-def test_select_strategy_returns_delegation_for_delegation_protocol() -> None:
-    strategy = select_strategy(
-        CollaborationProtocol(
-            mode=CollaborationMode.DELEGATION,
-            topology=CollaborationTopology.COORDINATOR,
-            coordinator_id="boss",
+    assert executed_protocol_violations(protocol) == ("mode='delegation' is not executed",)
+    with pytest.raises(UnexecutedProtocolError, match="mode='delegation' is not executed"):
+        select_strategy(protocol)
+    with pytest.raises(UnexecutedProtocolError, match="mode='delegation' is not executed"):
+        select_next_turn(
+            Interaction(
+                id="i1",
+                team_id="team",
+                member_ids=("worker", "boss"),
+                protocol=protocol,
+            )
         )
-    )
-    assert isinstance(strategy, DelegationStrategy)
-
-
-def test_delegation_schedules_delegator_first_then_delegates() -> None:
-    interaction = _delegation_interaction()
-    first = select_next_turn(interaction)
-    assert first is not None and first.agent_id == "boss"  # delegator acts first
-    strategy = select_strategy(interaction.protocol)
-    assert strategy.visible_messages(interaction, first) == ()  # acts on the task
-    after_delegator = _delegation_interaction(
-        turns=(Turn(index=0, agent_id="boss", status=TurnStatus.COMPLETED),)
-    )
-    nxt = select_next_turn(after_delegator)
-    assert nxt is not None and nxt.agent_id == "worker"  # delegate next
-    instruction = Message(
-        id="m0", interaction_id="i1", sender="boss", content="do X"
-    )
-    with_msg = after_delegator.model_copy(update={"messages": (instruction,)})
-    assert strategy.visible_messages(with_msg, nxt) == (instruction,)
-    done = _delegation_interaction(
-        turns=(
-            Turn(index=0, agent_id="boss", status=TurnStatus.COMPLETED),
-            Turn(index=1, agent_id="worker", status=TurnStatus.COMPLETED),
-        )
-    )
-    assert select_next_turn(done) is None
 
 
 def test_dispatch_table_is_lock_step_with_executed_envelope() -> None:
@@ -400,16 +313,27 @@ def test_dispatch_table_is_lock_step_with_executed_envelope() -> None:
 @pytest.mark.parametrize(
     "protocol",
     [
-        # Unsupported (mode, topology) COMBOS — every per-axis value is executed
-        # after S100, so only unsupported pairings fail closed now.
-        CollaborationProtocol(
-            mode=CollaborationMode.DEBATE,
+        # Unsupported (mode, topology) COMBOS. Every combination a validated
+        # CollaborationProtocol can express is executed (VOTE forces BROADCAST),
+        # so the pair clause is exercised on unvalidated instances: the scheduler
+        # must still fail closed on them.
+        CollaborationProtocol.model_construct(
+            mode=CollaborationMode.VOTE,
             topology=CollaborationTopology.PIPELINE,
+            aggregation=AggregationStrategy.VOTE,
+            arbitration=ArbitrationStrategy.MAJORITY,
+            coordinator_id=None,
+            vote_options=("yes", "no"),
+            metadata={},
         ),
-        CollaborationProtocol(
-            mode=CollaborationMode.DEBATE,
+        CollaborationProtocol.model_construct(
+            mode=CollaborationMode.VOTE,
             topology=CollaborationTopology.COORDINATOR,
+            aggregation=AggregationStrategy.VOTE,
+            arbitration=ArbitrationStrategy.MAJORITY,
             coordinator_id="a",
+            vote_options=("yes", "no"),
+            metadata={},
         ),
     ],
 )

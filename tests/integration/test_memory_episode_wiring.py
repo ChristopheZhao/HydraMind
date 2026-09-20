@@ -27,7 +27,9 @@ from hydramind.testing import MockProvider, ScriptedTurn
 def _plan_turn() -> ScriptedTurn:
     """Scripted agent-planner plan JSON (S96: no rule planner provides this)."""
     return ScriptedTurn(
-        content=json.dumps({"tasks": [{"key": "work", "role": "executor"}]})
+        content=json.dumps(
+            {"tasks": [{"key": "work", "role": "executor", "execution_mode": "direct"}]}
+        )
     )
 
 

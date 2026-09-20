@@ -36,6 +36,9 @@ from hydramind.orchestration.collaboration_member import NativeTeamMemberRunner
 from hydramind.orchestration.collaboration_runtime import (
     NativeTeamInteractionRuntime,
 )
+from hydramind.orchestration.coordination_projection import (
+    project_coordination_decision_from_outcome,
+)
 
 
 class NativeTeamExecutor:
@@ -71,19 +74,30 @@ class NativeTeamExecutor:
         team = _team_spec_from_config(request.node_config)
         require_executed_team(team)
         await self._events.invocation_started(request=request, team=team)
-        # Drive the team as scheduled kernel turns (ADR-0007). The strategy —
-        # type-directed by ``protocol.topology`` — decides who acts next and what
-        # prior messages that turn may read: BROADCAST keeps members independent,
-        # PIPELINE feeds member N the accumulated output of members 1..N-1. The
-        # ``Interaction`` remains pure scheduling state here; durable records are
-        # submitted through a control-owned logging seam.
+        # Drive the team as scheduled kernel turns (ADR-0007). For the static
+        # recipes the strategy — type-directed by ``protocol.topology`` — decides
+        # who acts next and what prior messages that turn may read: BROADCAST
+        # keeps members independent, PIPELINE feeds member N the accumulated
+        # output of members 1..N-1. For the centralized adaptive recipe
+        # (TEAM/COORDINATOR) the next actor is the Coordinator Agent's own
+        # recorded decision (PLAN-20260809-001 WP2a): the coordinator acts first,
+        # its committed ``assign`` admits exactly one worker, the worker's return
+        # goes back to the coordinator (hub-only channel; the worker's message
+        # is ``in_reply_to`` the assign, WP2b), and its ``conclude`` ends the
+        # loop. A worker reads only its assign and the ``context_refs`` the
+        # coordinator relayed (WP2b). A coordinator turn without an admissible
+        # decision is rejected by Control with zero writes and fails the
+        # interaction — nothing is defaulted, and no safety cap may ever
+        # substitute a fabricated conclude: exhaustion is FAILED.
         #
         # Resume-from-durable-state (S5b): the durable interaction belongs to the
         # NODE (id keyed by session+node), so a fresh attempt after a crash/
         # requeue can CONTINUE the prior in-progress interaction rather than
         # replaying the whole node. We reconstruct the kernel Interaction from the
-        # completed durable turns/messages and the SAME scheduler picks the next
-        # not-yet-completed turn.
+        # completed durable turns/messages (and, for the adaptive recipe, the
+        # recorded decisions) and derive the exact pending operation: the
+        # assigned worker, the coordinator's next turn, or — after a committed
+        # conclude — the completion commit alone. No scheduler is consulted.
         interaction_id = durable_interaction_id(request.session_id, request.node_key)
         resume_from = await self._resumable_interaction(request)
         results: list[dict[str, Any]] = []
@@ -148,6 +162,13 @@ class NativeTeamExecutor:
                     turn_index=turn_index,
                     available_tools=request.tools,
                     seed_messages=scheduled_turn.seed_messages,
+                    # Coordinator turns carry their typed decision into the
+                    # same Control commit as the turn (WP2a, contract §2 B).
+                    decision_projection=(
+                        project_coordination_decision_from_outcome
+                        if scheduled_turn.is_coordinator_turn
+                        else None
+                    ),
                 )
                 member_result = member_turn.payload
                 results.append(member_result)
@@ -214,6 +235,30 @@ class NativeTeamExecutor:
                 results=results,
             )
             protocol_outcome = team_typed_outcome(team, results)
+            # The durable commit is the authoritative completion fact and it is
+            # Control's last chance to reject the aggregate (forged outcome,
+            # undeclared vote options, a tie with no admitted arbitration).
+            # It therefore sits INSIDE the failure path: any rejection lands the
+            # durable interaction in FAILED through the same seam as a member
+            # failure, and the original exception keeps propagating unchanged
+            # (PLAN-20260809-001 WP1 group C). Completion is only announced
+            # after Control has accepted the result.
+            if self._durable is not None:
+                await self._durable.commit_interaction_result(
+                    request.session_id,
+                    interaction_id=runtime.interaction_id,
+                    execution_id=request.execution_id,
+                    vote=(
+                        protocol_outcome
+                        if isinstance(protocol_outcome, VoteOutcome)
+                        else None
+                    ),
+                    coordinator=(
+                        protocol_outcome
+                        if isinstance(protocol_outcome, CoordinatorOutcome)
+                        else None
+                    ),
+                )
         except Exception as exc:
             await self._interaction_log.interaction_failed(
                 request=request,
@@ -241,22 +286,6 @@ class NativeTeamExecutor:
             workspace_id=runtime.workspace_id,
             invocation=invocation,
         )
-        if self._durable is not None:
-            await self._durable.commit_interaction_result(
-                request.session_id,
-                interaction_id=runtime.interaction_id,
-                execution_id=request.execution_id,
-                vote=(
-                    protocol_outcome
-                    if isinstance(protocol_outcome, VoteOutcome)
-                    else None
-                ),
-                coordinator=(
-                    protocol_outcome
-                    if isinstance(protocol_outcome, CoordinatorOutcome)
-                    else None
-                ),
-            )
         return CollaborationInvocationResult(
             invocation=invocation,
             model_invocations=(),

@@ -4,15 +4,74 @@ from __future__ import annotations
 
 import json
 
-from hydramind.control.interaction_state import DurableInteraction, DurableProtocolOutcome
+from hydramind.control.interaction_state import (
+    CoordinationConclusion,
+    DurableInteraction,
+    DurableProtocolOutcome,
+    parse_coordination_decision,
+)
 from hydramind.control.models import RuntimeSession
 from hydramind.control.workflow_contract import workflow_blueprint_digest
-from hydramind.mas.contracts import AggregationStrategy, TeamSpec
+from hydramind.mas.contracts import AggregationStrategy, CollaborationTopology, TeamSpec
 from hydramind.mas.protocol_outcomes import (
     CoordinatorOutcome,
     build_vote_outcome,
     member_vote_record,
 )
+
+
+def admitted_team_spec(
+    session: RuntimeSession,
+    interaction: DurableInteraction,
+) -> TeamSpec | None:
+    """The admitted ``mas_team`` of a team interaction, re-validated strictly.
+
+    Returns ``None`` for subagent interactions and for nodes that admit no
+    team; never invents one. Protocol identity (``coordinator_id`` in
+    particular) is not durable and is always re-read from here.
+    """
+
+    if interaction.interaction_kind != "team":
+        return None
+    node = session.workflow_blueprint.node_spec(interaction.node_key)
+    raw_team = node.config.get("mas_team")
+    if not isinstance(raw_team, dict) or node.config.get("execution_mode") != "team":
+        return None
+    return TeamSpec.model_validate_json(json.dumps(raw_team), strict=True)
+
+
+def is_adaptive_coordinator_interaction(interaction: DurableInteraction) -> bool:
+    """True for the centralized adaptive recipes (topology COORDINATOR)."""
+
+    return (
+        interaction.interaction_kind == "team"
+        and interaction.topology == CollaborationTopology.COORDINATOR.value
+    )
+
+
+def adaptive_coordinator_id(
+    session: RuntimeSession,
+    interaction: DurableInteraction,
+) -> str | None:
+    """The admitted coordinator of an adaptive interaction, else ``None``.
+
+    Raises when the interaction claims the COORDINATOR topology but the admitted
+    team does not declare one: an adaptive interaction without a coordinator
+    has no decision source and must not be executed.
+    """
+
+    if not is_adaptive_coordinator_interaction(interaction):
+        return None
+    team = admitted_team_spec(session, interaction)
+    if (
+        team is None
+        or team.id != interaction.team_id
+        or team.protocol.topology is not CollaborationTopology.COORDINATOR
+        or team.protocol.coordinator_id is None
+        or team.protocol.coordinator_id not in interaction.member_ids
+    ):
+        raise ValueError("adaptive interaction has no admitted coordinator")
+    return team.protocol.coordinator_id
 
 
 def validate_interaction_result_binding(
@@ -67,18 +126,33 @@ def validate_interaction_result_binding(
         return
     if requested is None:
         raise ValueError("admitted team requires a typed aggregation")
-    if len(interaction.turns) != len(team.members):
+    adaptive = is_adaptive_coordinator_interaction(interaction)
+    if not adaptive and len(interaction.turns) != len(team.members):
         raise ValueError("protected aggregation requires one committed turn per member")
     messages = sorted(interaction.messages, key=lambda message: message.turn_index)
     if aggregation is AggregationStrategy.COORDINATOR_SUMMARY:
-        coordinator_messages = [
-            message for message in messages if message.sender == team.protocol.coordinator_id
-        ]
-        if len(coordinator_messages) != 1:
+        # PLAN-20260809-001 WP2a: the summary source is the coordinator message
+        # that carries the latest recorded ``conclude`` decision, recomputed
+        # from durable content (PLAN-002 pattern) — not "the one coordinator
+        # message" and never the requested outcome itself.
+        latest = interaction.latest_decision()
+        if latest is None or latest.kind != "conclude":
             raise ValueError("coordinator result source is absent or ambiguous")
+        message = interaction.message_by_id(
+            f"msg-{interaction.id}-{latest.producer_turn_index}-{latest.producer_agent_id}"
+        )
+        if (
+            message is None
+            or message.sender != team.protocol.coordinator_id
+            or message.turn_index != latest.producer_turn_index
+        ):
+            raise ValueError("coordinator result source is absent or ambiguous")
+        conclusion = parse_coordination_decision(message.content)
+        if not isinstance(conclusion, CoordinationConclusion):
+            raise ValueError("coordinator result source is not a conclude decision")
         expected = CoordinatorOutcome(
             coordinator_id=team.protocol.coordinator_id,
-            summary=coordinator_messages[0].content,
+            summary=conclusion.summary,
         )
         if requested.vote is not None or requested.coordinator != expected:
             raise ValueError("coordinator aggregation conflicts with committed Agent output")

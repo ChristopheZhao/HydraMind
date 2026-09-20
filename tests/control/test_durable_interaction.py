@@ -46,6 +46,7 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
+from tests.orchestration.plan001_wp0r_support import assignment, conclude
 
 NODE_KEY = "collaborate"
 EXECUTION_ID = "exec"
@@ -56,12 +57,16 @@ LONG_BODY = "writer says: " + ("X" * 900)
 
 
 class _ContentHarness(ModelProvider):
-    """Returns per-role scripted content through the provider seam."""
+    """Returns per-role scripted content through the provider seam.
+
+    A role may script a single string or a sequence of strings consumed one
+    episode at a time (a coordinator that assigns and then concludes).
+    """
 
     name = "content"
 
-    def __init__(self, content_by_role: dict[str, str]) -> None:
-        self._content_by_role = content_by_role
+    def __init__(self, content_by_role: dict[str, str | list[str]]) -> None:
+        self._content_by_role: dict[str, str | list[str]] = dict(content_by_role)
 
     async def complete(
         self,
@@ -75,9 +80,11 @@ class _ContentHarness(ModelProvider):
     ) -> InvocationResult:
         del messages, tools, system, model_hint, max_tokens
         role = role or "unknown"
+        scripted = self._content_by_role.get(role, f"done-{role}")
+        content = scripted.pop(0) if isinstance(scripted, list) else scripted
         return InvocationResult(
             provider_id=self.name,
-            content=self._content_by_role.get(role, f"done-{role}"),
+            content=content,
             stop_reason=StopReason.END_TURN,
             model_id=f"model-{role}",
         )
@@ -342,7 +349,11 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
         },
     )
     control, _service, session_id = await _make_control(InMemorySessionStore(), team)
-    harness = _ContentHarness({"lead": "final summary by lead", "helper": "draft"})
+    # PLAN-20260809-001 WP2a: the coordinator drives the interaction; the
+    # durable summary is its conclude, recorded next to its assign decision.
+    harness = _ContentHarness(
+        {"lead": [assignment("helper"), conclude("final summary by lead")], "helper": "draft"}
+    )
 
     await _run_team(
         control=control, session_id=session_id, team=team, provider=harness
@@ -356,6 +367,11 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
     assert interaction.outcome.vote is None
     assert coordinator.coordinator_id == "lead"
     assert coordinator.summary == "final summary by lead"
+    assert [turn.agent_id for turn in interaction.turns] == ["lead", "helper", "lead"]
+    assert [(fact.kind, fact.target_agent_id) for fact in interaction.decisions] == [
+        ("assign", "helper"),
+        ("conclude", None),
+    ]
 
 
 @pytest.mark.asyncio

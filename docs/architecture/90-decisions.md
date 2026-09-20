@@ -285,6 +285,34 @@ that drives behavior.)
 - This sharpens ADR-0007; S90 (dead-surface freeze) and S91 (kernel vocabulary) remain
   valid under the clarified framing.
 
+**Addendum — centralized coordination (PLAN-20260809-001 WP2, 2026-09-11).**
+WP0R proved the TEAM/COORDINATOR trajectory was fixed by the scheduler and the declared
+member order — the Coordinator Agent's output had no causal channel. WP2 closes that
+root cause under this ADR's split of decision vs. recording:
+
+- **The decision fact is Agent-produced, Control-recorded.** The coordinator's committed
+  content parses to `assign(target, instruction, expected_output?, context_refs?)` or
+  `conclude(summary)`; Control validates the SAME bytes and appends a
+  `DurableCoordinationDecision` in the same atomic write as the producing turn. Control
+  never generates a decision from turn counts, membership or a `GateResult`; a missing or
+  malformed decision is refused with zero writes. Admission, completion and resume read
+  that fact — they do not choose.
+- **Hub-only, no handoff.** An `assign` transfers work, not control: the worker's return
+  goes back to the coordinator (`in_reply_to` its assign), a worker never reads a peer
+  unless the coordinator relays it (inline or `context_refs`), and no worker can end the
+  interaction. Handoff, escalate, peer messaging, judge/human arbitration and Debate are
+  deliberately not implemented; DELEGATION left the executed envelope as a duplicate label
+  of this recipe (D1-a), DEBATE stays deferred (DP-20260815-001).
+- **Safety budget aborts to FAILED — a deliberate divergence.** Magentic-One / Microsoft
+  Agent Framework "force a final answer" when the round budget is exhausted. HydraMind
+  does not: a budget or an inadmissible coordinator turn lands the interaction in FAILED.
+  A fabricated conclude would be a runtime-invented decision, which this ADR forbids;
+  completion is only ever the coordinator's recorded `conclude`.
+- **Stall / replan stays Agent reasoning.** Whether a worker's return is good enough,
+  whether to re-assign, relay or conclude is the Coordinator Agent's content, produced in
+  its next turn. Control keeps no stall/replan ledger and no progress FSM: recording that
+  would turn Control into a planning state machine, which this ADR rules out.
+
 ---
 
 ## ADR-0009 — The agent-native kernel rewrite is complete (S92–S102)
@@ -562,3 +590,59 @@ familiarity; integrations with loop-spawn SDKs need an adapter layer.
 - **Enforcement first:** prefer a machine check (a contract test or typed contract) over a
   prose rule. The canonical enforcer for these boundaries is
   `tests/contract/test_architecture_invariants.py`.
+
+---
+
+## ADR-0010 — Centralized MAS: one orchestrator hub, two orchestration modes
+
+**Status:** Proposed (PLAN-20260809-001 premise revision, 2026-09-19; owner-directed)
+
+**Context.** PLAN-20260809-001 made the interaction-level trajectory Agent-driven, but it
+did so by giving a *team member* (`TeamSpec.coordinator_id`) the assign/conclude authority.
+The owner's review found that this creates a second hub below the session orchestrator and
+duplicates the session-level coordination (plan → node → gate → revise_plan) on a second
+substrate (`DurableInteraction`). A survey of production agent systems (Anthropic research
+system and Managed Agents, LangChain Open Deep Research, Manus, OpenAI/Gemini Deep Research)
+shows a single hub with leaf sub-agents as the dominant shape; classical MAS theory (Simon,
+Horling & Lesser, Smith/Sandholm) records the per-level costs of nested hubs. Recursion, in
+the only sense that matters for context isolation, is already what an autonomous
+orchestrator does when it decomposes work into fresh sub-agent episodes.
+
+**Decision.**
+- **One hub.** The session orchestrator agent is the only planner and coordinator. It owns
+  the DAG, every `assign`, every `conclude`, and every `revise_plan`.
+- **Sub-agents are leaf executors.** A sub-agent runs in a fresh Harness episode, works
+  inside its assignment (local reasoning and tool use), and returns a result to the
+  orchestrator only. It does not plan for others, does not assign, does not create
+  sub-agents, and does not end an interaction. Control rejects at admission any child
+  effect that would make a sub-agent a hub.
+- **Two orchestration modes, one mechanism.** *Declared*: the DAG and its recipes
+  (TEAM/BROADCAST, TEAM/PIPELINE, VOTE/BROADCAST) are fixed by code or YAML; the
+  orchestrator executes them and agents fill node content. *Autonomous*: the orchestrator
+  produces the plan, including sub-agent specifications, assigns step by step, and revises
+  after gate feedback. Both modes are admitted by the same Control rules and evaluated by
+  the same pure protocol semantics in `hydramind.mas`; an `assign` may only name a
+  sub-agent the admitted plan declares, and new sub-agents enter only through an admitted
+  `revise_plan`.
+- **Mode is declared, never inferred.** A node or team states its mode in the plan or YAML;
+  Control records it and never derives it from the presence of a field or a caller label.
+- **`TeamSpec.coordinator_id` is retired.** A team is a roster of sub-agents the orchestrator
+  drives; TEAM/COORDINATOR as a member-led recipe is removed from the executed envelope.
+  The decision fact (`DurableCoordinationDecision`), its atomic recording, decision-only
+  admission, derived return edge and resume introduced by PLAN-001 WP2 are kept unchanged;
+  their producer becomes the orchestrator's own episode.
+- **Decentralized coordination is a later, separate decision** (DP-20260815-001 remains
+  the guardrail). It changes where decisions originate, not the semantics layer or the
+  ledger, both of which are designed to be reused.
+
+**Consequences.**
+- ADR-0007's "coordinator/delegation/debate modes" and ADR-0008's "who-acts-next in
+  delegation/debate/coordinator modes" are read as: who-acts-next is the orchestrator's
+  decision in autonomous mode and the declared order in declared mode.
+- One coordination substrate: an orchestrator driving a roster *is* the interaction; the
+  session node no longer nests a second hub.
+- Vocabulary in architecture docs: "orchestrator" and "sub-agent". "Coordinator agent",
+  "planner agent" and "recursion" are not used as design elements.
+- Machine-guarded: `hydramind/mas` imports no layer; Control and Orchestration contain no
+  protocol arithmetic, only calls into `mas.protocol_semantics`; a sub-agent spawning a
+  sub-agent is rejected by an admission test.

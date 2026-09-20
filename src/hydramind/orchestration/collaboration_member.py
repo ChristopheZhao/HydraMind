@@ -18,6 +18,7 @@ from hydramind.orchestration.agent_execution import (
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
 )
+from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
     SubagentContext,
     SubagentSpawnRequest,
@@ -48,6 +49,7 @@ class NativeTeamMemberRunner:
         turn_index: int,
         available_tools: list[ToolSpec] | None,
         seed_messages: tuple[Message, ...] = (),
+        decision_projection: DecisionProjection | None = None,
     ) -> NativeTeamMemberResult:
         if request.child_harness is None:
             raise RuntimeError("team member execution requires the selected Harness")
@@ -84,6 +86,7 @@ class NativeTeamMemberRunner:
             topology=team.protocol.topology.value,
             member_ids=tuple(item.id for item in team.members),
             workspace_id=team.workspace.id if team.workspace else None,
+            decision_projection=decision_projection,
         )
         result = invocation_from_child_outcome(
             outcome,
