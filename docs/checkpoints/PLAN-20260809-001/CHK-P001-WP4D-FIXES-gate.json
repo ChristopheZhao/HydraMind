@@ -1,0 +1,68 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-WP4D-FIXES",
+  "title": "WP4d pre-integration fixes: hub message ids, sub-agent seed isolation, G-02, G-03, conflict unmasking",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "The orchestrator's seed now carries Control's durable message id per committed message and context_refs round-trip end to end; autonomous sub-agents receive exactly their assign plus relayed originals (no parent prompt leak) with R-06 asserting full seed sets; interaction kind is derived from the admitted node (G-02 closed); declared recipes are enablement-gated at admission with the dead electorate clause removed and invariants extended (G-03 closed); a Control rejection at the first claim now propagates unmasked. RED 27/27, focused and s4 suites green, Ruff/mypy/diff-check clean, out-of-scope untouched; 29 fixture premise migrations ledgered. Next: acceptance v4.",
+  "updated_at": "2026-10-02T03:47:28Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4D-FIXES-independent.md",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4D-FIXES-evidence.md",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4D-FIXES-independent.md"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-10-02T03:47:28Z",
+      "finished_at": "2026-10-02T03:47:28Z",
+      "validation_results": [
+        {
+          "command": "pytest RED --runxfail",
+          "exit_code": 0,
+          "passed": true,
+          "output": "27 passed"
+        },
+        {
+          "command": "pytest coordination+wp2b+invariants / focused incl. s4",
+          "exit_code": 0,
+          "passed": true,
+          "output": "95 / 130 / s4 11 passed"
+        },
+        {
+          "command": "ruff / mypy --strict / diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "clean / 150 / clean"
+        },
+        {
+          "command": "out-of-scope diff vs main",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0"
+        },
+        {
+          "command": "source read-through items 1-5",
+          "exit_code": 0,
+          "passed": true,
+          "output": "see independent.md"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "d79937a",
+  "gaps_closed": [
+    "G-02",
+    "G-03",
+    "R8 (context_refs unusable)",
+    "R5 (sub-agent seed leak)",
+    "KeyError masking of first-claim conflicts"
+  ],
+  "next_scope": "acceptance v4 then owner confirmation and integration; commit/push unauthorized",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}

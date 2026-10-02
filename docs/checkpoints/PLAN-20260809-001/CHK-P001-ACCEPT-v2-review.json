@@ -1,0 +1,193 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-ACCEPT-v2",
+  "reviewer_kind": "independent non-executor architecture reviewer",
+  "review_verdict": "accept_with_gaps",
+  "contract_closure": "satisfied",
+  "evidence_sufficiency": "sufficient",
+  "gap_severity": "low",
+  "reviewed_tree": {
+    "worktree": "/mnt/d/code/agent/framework/HydraMind-plan-20260809-001-wp0r",
+    "branch": "codex/plan-20260809-001-wp0r",
+    "head": "d79937a3b0d1d3fdc3bdc01b99fd449fe5ced747 (WP0R..WP2b committed)",
+    "state": "uncommitted WP4a+WP4b on top of HEAD; 58 files changed +1625/-2520 incl. 4 untracked src/tests modules; frozen",
+    "mode": "read-only; no file in the worktree was modified, staged or run with write side effects; probes used InMemorySessionStore only"
+  },
+  "gaps": [
+    {
+      "id": "G-02",
+      "severity": "low",
+      "area": "control admission / recipe recognition (residual of v1 G-01)",
+      "description": "G-01 closed the `topology` label, but the caller-supplied `interaction_kind` label still selects whether Control consults the admitted team at all: `admitted_team_spec` returns None whenever `interaction_kind != \"team\"`, so no protocol is loaded, no cross-check runs and no `_assert_enabled` fires. Reviewer probe (in-memory store): on an autonomous team node, `admit_child_execution(interaction_kind=\"subagent\", actor_id=\"writer\", turn_index=0, team_id=None, protocol_mode=None, topology=None, member_ids=())` was ADMITTED (turn pending + leased, decisions=(), stored kind=subagent) with no orchestrator decision. The mismatch is caught only at completion (`validate_interaction_result_binding` subagent branch raises because the node carries `mas_team`), i.e. after a sub-agent effect. Not a decision theft (no non-Agent source selects an actor; the orchestrator-first rule is skipped, not replaced) and not reachable on the production path: `collaboration_member.py` always passes `interaction_kind=\"team\"` for team nodes and `agent_execution.invoke_subagent` passes \"subagent\" only for plain nodes. Same reachability class as v1 G-01. The `admitted_team_spec` docstring claims the protocol is 'never read from a caller's label', which is not yet true for this label.",
+      "file_refs": [
+        "src/hydramind/control/interaction_result_binding.py:26-46 (admitted_team_spec: `if interaction_kind != \"team\": return None` before consulting the node's mas_team)",
+        "src/hydramind/control/session_durable_interactions.py:137-154 (first-admission cross-check runs only when a team resolved)",
+        "src/hydramind/control/session_durable_interactions.py:668-684 (protocol gating conditioned on `team is not None`)",
+        "src/hydramind/control/session_service.py:734-770 (admit_child_execution: no check that a team node's interaction is kind=team)",
+        "src/hydramind/control/interaction_result_binding.py:82-98 (mismatch detected only at completion)",
+        "src/hydramind/orchestration/collaboration_member.py:78 and src/hydramind/orchestration/agent_execution.py:149 (production callers fix the label)"
+      ],
+      "recommended_disposition": "Record; do not fix inside acceptance. Minimal follow-up inside Control: derive the kind from the admitted node (`execution_mode == \"team\"` and `mas_team` present) and reject a caller `interaction_kind` that disagrees at first admission (one assert next to the G-01 cross-check + one probe test). Owner decides whether to bundle with G-03."
+    },
+    {
+      "id": "G-03",
+      "severity": "low",
+      "area": "control admission for declared recipes / residual declared-electorate arithmetic outside mas",
+      "description": "Control protocol-gates admission only under autonomous orchestration (`_autonomous(team)` guard); declared BROADCAST/PIPELINE/VOTE admissions are accepted for any actor id at any store position and rejected only at completion. Reviewer probes (in-memory): TEAM/BROADCAST admitted the reserved non-member id `orchestrator` at turn 0 (pending); TEAM/PIPELINE admitted `reviewer` before `writer` (declared order not enforced at admission); TEAM/BROADCAST admitted `writer` a second time at turn 1 after its committed turn 0. Orchestration does enforce `enabled_slots` for declared recipes, so the production path is correct, but the contract's 'declared and autonomous share the same functions in Control' holds only at completion (`is_complete`), not at admission. Separately, `interaction_result_binding.py` keeps two declared-electorate clauses that mas does not express (`len(interaction.turns) != len(team.members)` for protected aggregations; `len(sources) != len(team.members)` / distinct senders for VOTE): a second statement of 'exactly one turn per member' outside `hydramind.mas`, unreachable via `enabled_slots` but not covered by the invariant test's regex list. This is the WP4a independent review's accepted deviation #1 ('static-recipe admission remains completion-gated, HEAD behaviour'); no decision is stolen because declared recipes carry no decision.",
+      "file_refs": [
+        "src/hydramind/control/session_durable_interactions.py:668-684 (`_assert_enabled` only when `_autonomous(team)`)",
+        "src/hydramind/control/interaction_result_binding.py:130-134 (one committed turn per member clause)",
+        "src/hydramind/control/interaction_result_binding.py:152-153 (one ballot per member clause)",
+        "tests/contract/test_protocol_semantics_invariants.py:85-92 (PROTOCOL_ARITHMETIC_PATTERNS does not catch `len(turns) != len(members)`)",
+        "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4A-RELOCATE-independent.md (Accepted deviations #1)"
+      ],
+      "recommended_disposition": "Record as an accepted deviation carried into acceptance. Follow-up: call `_assert_enabled` for declared recipes too (enabled_slots already handles them; PIPELINE singleton, BROADCAST/VOTE set) and let `is_complete` alone carry the electorate rule, deleting the two `len(...) != len(team.members)` clauses or moving them into mas."
+    }
+  ],
+  "criteria": {
+    "a_single_hub_no_decision_theft": {
+      "verdict": "pass",
+      "notes": "Every assign/conclude/next-actor/completion on the autonomous path traces to content the orchestrator's own child episode committed. Orchestration: `NativeTeamInteractionRuntime.next_turn` asks `mas.enabled_slots` once per step and picks from the returned set; for autonomous the set is a singleton (`{orchestrator}` with no decision, `{target}` on an unconsumed assign, `{orchestrator}` once consumed, empty after conclude), so `self._order` (declared order) never influences an autonomous choice; `len(self._facts.turns)` is used only as the store position. `record_message` mirrors the decision by re-running `parse_coordination_decision` on the hub's own content and raises on None (no fallback). `NativeTeamExecutor.invoke` loops `while scheduled_turn is not None`, builds the hub as `AgentSpec(id=ORCHESTRATOR_ACTOR_ID, role=request.agent_role, instructions=node system + builtin coordination prompt)` and computes the typed outcome from `outcome_source` (the conclude message) only. Control: `_assert_enabled` admits an actor iff it is in `enabled_slots(...)` over `protocol_facts(interaction)` and claims the next store position; `_coordination_fact` re-parses the committed bytes, requires equality with the projection and defers admissibility to `mas.admissible_decision`; completion is `mas.is_complete`; the hub id is compared against the mas constant, never read from the caller. GateResult only sets the turn's COMPLETED/FAILED/PENDING status. Planner ingestion requires `orchestration`, role, execution_mode and all protocol axes (fail closed). `grep -rn coordinator_id src` = 0; `CollaborationTopology` has only BROADCAST/PIPELINE; `TeamSpec` rejects a member with the reserved id. RED matrix 28/28 under `--runxfail` confirms causality on the real entry (R-01..R-08, R-10). Observation, not a gap: the hub is realized as a fresh child episode per hub turn (all committed messages re-seeded) under the node's role and the node's tool pool, not as the node's parent episode as the WP4 contract's wording ('父 episode 成为 orchestrator 的 turn') suggests; the WP4b gate accepted this realization and it is what keeps the S4 chain intact for hub turns.",
+      "file_refs": [
+        "src/hydramind/mas/protocol_semantics.py:147-173 (enabled_slots), :176-212 (admissible_decision), :215-234 (is_complete), :237-265 (outcome_source)",
+        "src/hydramind/mas/contracts.py:10-11 (ORCHESTRATOR_ACTOR_ID), :200-203 (reserved id rejected on roster), :32-36 (topology enum)",
+        "src/hydramind/orchestration/collaboration_runtime.py:158-182 (next_turn), :222-263 (record_message)",
+        "src/hydramind/orchestration/collaboration_team.py:73-291 (invoke loop), :334-345 (_orchestrator_for)",
+        "src/hydramind/orchestration/builtin_prompts/orchestrator.py",
+        "src/hydramind/control/session_durable_interactions.py:511-555 (_assert_enabled), :558-608 (_coordination_fact), :779-921 (commit_durable_child_execution), :980-1099 (commit_durable_interaction_result)",
+        "src/hydramind/orchestration/planning_payloads.py:211 (_REQUIRED_PROTOCOL_FIELDS)",
+        "tests/orchestration/test_plan001_wp0r_red.py (R-01..R-08, R-10)"
+      ]
+    },
+    "b_protocol_semantics_single_sourced_and_pure": {
+      "verdict": "pass_with_note",
+      "notes": "`hydramind/mas` imports only `hydramind.mas.*`, pydantic, hashlib/json/typing (grep 0 for control/orchestration/harness/runtime). `protocol_semantics` exposes exactly five functions over `CollaborationProtocol`, member ids and the frozen `ProtocolFacts` NamedTuples; no clock/random/module state. Consumption is derived (`_consumed`: a COMPLETED target turn whose `reply_target` equals the assign's producer message id) and the reply edge is derived (`reply_target`); Control writes `in_reply_to` from `_derived_reply_target` and re-checks it in `_assert_committed_turn_reusable`. Declared BROADCAST/PIPELINE/VOTE and autonomous dispatch through one `match` on `(orchestration, topology)` and one on aggregation. Control calls `enabled_slots` (admission), `admissible_decision` (hub commit), `reply_target` (edge), `is_complete` (completion) and `outcome_source` (aggregate binding); Orchestration calls `enabled_slots`/`reply_target` (runtime) and `outcome_source` (typed outcome). The 20 invariant tests are meaningful, not tautological: (a) AST import scan of the mas package with a forbidden-prefix list; (b) regex scan for the specific arithmetic that used to live in Control/Orchestration plus a positive check that the four consumer modules import the mas functions; (c) signature/annotation, import and module-level-state checks plus a determinism test over equal-but-distinct facts; (d) four-recipe parametrized runs that monkeypatch `enabled_slots` to record one call per step and assert the chosen actor is in the set, that an empty set schedules nobody, and that Control refuses completion with zero writes when `is_complete` is stubbed False, plus D2 (multi-element declared sets, PIPELINE singleton). Note (feeds G-03): the (b) regex list does not catch `len(interaction.turns) != len(team.members)` / `len(sources) != len(team.members)` in `interaction_result_binding.py`, which restate the declared electorate outside mas; and `_assert_enabled`'s `expected_index = 1 + max(committed)` is turn-index arithmetic, documented and judged a store-position rule (it never selects an actor).",
+      "file_refs": [
+        "src/hydramind/mas/protocol_semantics.py",
+        "src/hydramind/mas/coordination_decision.py",
+        "src/hydramind/control/interaction_state.py:239-262 (protocol_facts)",
+        "src/hydramind/control/session_durable_interactions.py:73-78 (imports), :406-416 (_derived_reply_target), :527, :591-593, :1039",
+        "src/hydramind/control/interaction_result_binding.py:23, :138",
+        "src/hydramind/orchestration/collaboration_runtime.py:26-34, :159, :192",
+        "src/hydramind/orchestration/collaboration_interaction.py:30, :193",
+        "tests/contract/test_protocol_semantics_invariants.py (20 ids)"
+      ]
+    },
+    "c_explicit_mode_no_inference_g01_closed": {
+      "verdict": "pass",
+      "notes": "`CollaborationProtocol.orchestration: Literal[\"declared\",\"autonomous\"]` is a stated field with validators (autonomous requires team/broadcast/coordinator_summary; coordinator_summary requires autonomous; unknown value rejected). Planner payloads must state it (`_REQUIRED_PROTOCOL_FIELDS`, R-11a, wp1 ingestion test `[orchestration]`); YAML/user recipes default to `declared`, which can never yield autonomous behaviour. Control reads the protocol from `admitted_team_spec(session, node_key, interaction_kind)` at first admission (`start_durable_interaction`, with the caller's team_id/protocol_mode/topology/member_ids/workspace_id cross-checked against the admitted team), at every later admission (`_admitted_team` before `_assert_enabled`), at every commit (`_autonomous(team)` before accepting a decision) and at completion; no durable label stores the mode. v1 G-01 is closed: the probe test `test_worker_admission_under_a_foreign_topology_label_is_rejected_before_any_effect` labels an autonomous node `topology=pipeline` at turn 0, asserts rejection with an unchanged session snapshot and no durable interaction, then asserts the same worker is still refused under the true label and the orchestrator is admitted. `test_declared_team_never_becomes_autonomous_from_a_decision_shaped_output` and `test_orchestration_mode_is_stated_never_inferred` cover the inference side. Residual: the `interaction_kind` label is not cross-checked (G-02).",
+      "file_refs": [
+        "src/hydramind/mas/contracts.py:13-14, :90-140",
+        "src/hydramind/orchestration/planning_payloads.py:189-225",
+        "src/hydramind/orchestration/builtin_prompts/planner.py (PLANNER_SYSTEM orchestration sentence and response shape)",
+        "src/hydramind/control/interaction_result_binding.py:26-71",
+        "src/hydramind/control/session_durable_interactions.py:137-154, :382-403, :668-684, :804-810, :1023-1044",
+        "tests/control/test_plan001_coordination_decision.py:454-477, :636-665",
+        "tests/orchestration/test_plan001_wp1_planner_ingestion.py (missing-axis [orchestration])"
+      ]
+    },
+    "d_leaf_sub_agents": {
+      "verdict": "pass",
+      "notes": "Control rule in `SessionService.admit_child_execution`: a requesting `execution_id` equal to any durable turn's `attempt_id` (a child episode's own id, since `outcome.execution_id == turn.attempt_id` is enforced on commit) is rejected before any write; `test_sub_agent_episode_cannot_spawn_or_assign` uses a committed writer's attempt id as parent and asserts rejection with an unchanged snapshot. Structurally a child episode also has no spawn seam: mode dispatch (`_dispatch_subagent`/`_dispatch_team`) runs only in the parent `invoke` path, while a delegation episode runs `invoke_delegation`, so the Control rule is belt-and-braces rather than the only barrier. `admissible_decision` rejects a decision from any producer other than the hub and any target outside `members`; `commit_durable_child_execution` rejects a decision on a non-hub turn (`test_worker_turn_can_never_carry_a_decision`); `is_complete` is the hub's conclude, so a sub-agent cannot end the interaction. Roster growth: `test_new_sub_agent_enters_only_through_an_admitted_workflow_revision` shows assign(reviewer) rejected with zero writes on roster [writer] and admitted after an admitted `WorkflowRevision` widens `mas_team` (Control refuses to revise an active node, so growth precedes the node run, matching the session-level revise_plan path). No recursion/depth parameter, sub-orchestrator, session nesting, Debate, peer channel, handoff or arbitration exists in src (`grep -rni recurs|depth` over mas/control-durable/orchestration-collaboration = 0; DEBATE/DELEGATION remain outside `EXECUTED_MODES` and fail closed at projection, session admission and executor).",
+      "file_refs": [
+        "src/hydramind/control/session_service.py:734-746",
+        "src/hydramind/control/session_durable_interactions.py:296-315 (outcome.execution_id == attempt_id), :805-810",
+        "src/hydramind/mas/protocol_semantics.py:192-204",
+        "src/hydramind/orchestration/agent_invocation.py:342-370 and src/hydramind/orchestration/execution_harness.py:431-452 (dispatch only on the parent path)",
+        "src/hydramind/mas/capability.py:37-71",
+        "tests/control/test_plan001_coordination_decision.py:500-512, :668-694, :697-720"
+      ]
+    },
+    "e_s4_authority_chain_preserved": {
+      "verdict": "pass",
+      "notes": "Hub turns and sub-agent turns go through the same `NativeTeamMemberRunner.run` → `AgentExecutionRuntime.invoke_child_episode` → Control `admit_child_execution` (pending + leased) → child Harness episode → GateResult → `consume_child_execution_outcome` (atomic commit; the hub's decision rides in the same write via `decision_projection`). `git diff HEAD --stat` on harness/, gating/, agent_invocation.py, agent.py, agent_execution.py, planning*.py, goal_agent.py, execution_harness.py, control/gate_contracts.py is empty; vs `ad3b56e` the only file in that set with a diff is `agent_execution.py` (+11/-1: the `decision_projection` keyword and the `decision=` pass-through, the WP2a change). R-10 (`test_r10_every_child_effect_is_admitted_gated_and_committed[team/autonomous]`) asserts for each of the three model effects (hub, A, hub) a preceding pending+leased admission and a child-harness episode on the same turn index, a live lease at the moment of the effect, and a committed GateResult + digest on every turn; `test_s4_owner_boundary_red.py` changed only its enum import path.",
+      "file_refs": [
+        "src/hydramind/orchestration/collaboration_member.py:42-105",
+        "src/hydramind/orchestration/agent_execution.py:162-262 (diff vs ad3b56e: :34, :181-188, :259-261)",
+        "tests/orchestration/test_plan001_wp0r_red.py:698-762 (R-10)",
+        "tests/orchestration/test_s4_owner_boundary_red.py (import path only)"
+      ]
+    },
+    "f_behavior_causality_preserved_test_diffs_semantic": {
+      "verdict": "pass",
+      "notes": "The 28 remaining RED ids keep their causal assertions with only the premise migrated (hub = ORCHESTRATOR under the node role, roster [A, B], one recipe): R-02 'hub said target → worker_effects == (target,)'; R-03 'empty/malformed/unknown → zero worker effects, one pending turn'; R-04 '(hub, A, hub), only the hub saw A's output'; R-05 'conclude first → zero worker effects, completion with only the hub's turn, idempotent replay'; R-06 'B's seed is exactly its assign'; R-07 'resume runs exactly the assigned worker / returns to the hub / reuses committed turns'; R-08 'tampered fact → zero worker effects'. The four removed ids are the `team/coordinator/collect` parametrizations (owner decision 2026-09-19). Sampled 11 modified existing test files across mas/control/orchestration/contract from `git diff HEAD -- tests`: tests/mas/test_capability.py (COORDINATOR params removed, autonomous protocol added, asserts the topology value is gone), tests/mas/test_contracts.py (coordinator_id rules → reserved-id and autonomous validators incl. unknown value), tests/control/test_durable_interaction.py (roster no longer contains the hub, turns [hub, helper, hub], coordinator_id assert dropped because the field is gone), tests/contract/test_plan002_outcome_truth.py (fixture actors (HUB, writer, HUB), producer-forgery param removed with the field, topology corruption value migrated to the true broadcast; every PLAN-002 truth kept), tests/contract/test_protocol_outcomes.py (payload without coordinator_id), tests/orchestration/test_collaboration.py (results [hub, reviewer, hub, writer, hub] with roster order deliberately not followed, per-episode seeds, orchestrator_role asserted, no coordinator_id), tests/orchestration/test_collaboration_runtime.py (RecordedDecision → DecisionFact with digest, return edge asserted via the same `reply_target` Control uses, new fail-closed test for a missing/non-reserved hub spec), tests/orchestration/test_collaboration_events.py (handoff detail 'orchestrator'), tests/orchestration/test_planner_prompt_envelope.py (asserts orchestration choice string and new combination sentences, coordinator_id absent), tests/orchestration/test_plan001_wp1_planner_ingestion.py (+orchestration axis), tests/contract/test_architecture_invariants.py (forbidden-name list follows the relocation). Every change is a semantic change, a premise migration or a field-removal consequence; no assertion was loosened. wp2b's `scheduler_untouched` spy was replaced by the stronger `enablement_resolved` fixture asserting the exact enabled-set sequence on resume.",
+      "file_refs": [
+        "tests/orchestration/test_plan001_wp0r_red.py",
+        "tests/orchestration/plan001_wp0r_support.py",
+        "tests/orchestration/test_plan001_wp2b_ownership.py:181-301",
+        "tests/mas/test_capability.py", "tests/mas/test_contracts.py",
+        "tests/control/test_durable_interaction.py:342-383",
+        "tests/contract/test_plan002_outcome_truth.py",
+        "tests/contract/test_protocol_outcomes.py:158-170",
+        "tests/orchestration/test_collaboration.py:438-283, :539-392",
+        "tests/orchestration/test_collaboration_runtime.py",
+        "tests/orchestration/test_collaboration_events.py",
+        "tests/orchestration/test_planner_prompt_envelope.py",
+        "tests/orchestration/test_plan001_wp1_planner_ingestion.py",
+        "tests/contract/test_architecture_invariants.py:486-504",
+        "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4B-HUB-evidence.md §3-§4 (ledger cross-checked)"
+      ]
+    },
+    "g_docs": {
+      "verdict": "pass",
+      "notes": "ADR-0013 is Accepted (2026-09-27, owner acceptance 2026-09-20) and its Decision/Consequences/Realized-field-names match the code (orchestration Literal, validators, reserved hub id, child-episode realization, leaf rule location, no durable mode label). ADR-0007 and ADR-0009 carry status-line amendment pointers to ADR-0013 with notes (durable only in Control; kernel retired; executed envelope = enums minus DEBATE/DELEGATION; dispatch = protocol_semantics). 00-overview has the ownership row 'Protocol semantics → hydramind.mas (pure)', drops the 'kernel is not a separate layer' sentence in favour of 'there is no separate kernel layer', and adds the orchestrator/sub-agent/two-modes/mechanism-vs-policy glossary. 40-orchestration §7 and §7.1 are rewritten in orchestrator/sub-agent vocabulary (§7.1 bullets match enabled_slots/admissible_decision/is_complete/reply_target and the leaf rule). 96 §6 mas row added. In the edited sections 'recursion', 'depth', 'coordinator agent' and 'planner agent' do not appear as design terms: ADR-0013 uses 'Recursion' once in Context to say what is not being built and once in Consequences to ban it; 40 §6:163 'Recursive child execution' is the pre-existing S4 harness term outside the edited sections; 90-decisions:301/323 'Coordinator Agent' sit in the un-amended ADR-0008 addendum (see follow-ups). The ADR-0010→0013 renumbering by the WP4b reviewer is consistent across src/tests/docs (grep 'ADR-0013' in the diff).",
+      "file_refs": [
+        "docs/architecture/90-decisions.md:185-196 (ADR-0007 amendment), :331-345 (ADR-0009 amendment), :621-685 (ADR-0013)",
+        "docs/architecture/00-overview.md:35-64",
+        "docs/architecture/40-orchestration.md:172-200, :240-279",
+        "docs/architecture/96-agent-layering-and-harness-synthesis.md:162",
+        "examples/native_team/README.md:94-127"
+      ]
+    }
+  },
+  "additional_verifications": {
+    "hub_visibility_and_seed": "Sub-agent seed = task input (`request.messages`) + the orchestrator message carrying its assign + `context_refs` originals verbatim in listed order, resolved from `DecisionFact.context_refs` (no content re-parse); a missing ref raises rather than relaying something else. Orchestrator seed = every committed message. wp2b `test_three_decision_trajectory_matches_the_durable_sequence` pins seeds per episode and return edges.",
+    "return_edge": "`in_reply_to` = `mas.reply_target(...)` at commit; tamper → 'committed child message is incomplete' at the next admission (`test_tampered_return_edge_is_rejected_before_the_next_effect`).",
+    "resume": "`seed_from_durable` reloads only COMPLETED turns/messages/decisions; wp2b asserts the enabled-set sequence on resume is exactly [{B},{orchestrator},∅] / [{orchestrator},∅] / [∅].",
+    "content_parity": "`child_result_content` (Control) is the single input of `project_coordination_decision_from_outcome` (Orchestration) and of Control's re-parse in `_coordination_fact`.",
+    "declared_recipes": "TEAM/BROADCAST, TEAM/PIPELINE, VOTE/BROADCAST still run through `enabled_slots` in orchestration (R-09 positive controls, wp2b static visibility test); VOTE tally untouched in `mas/protocol_outcomes.py` (diff: CoordinatorOutcome drops coordinator_id only).",
+    "scope": "`git diff --check` clean; out-of-scope dirs untouched vs HEAD and vs ad3b56e except the WP2a pass-through in agent_execution.py; `src/hydramind/kernel` absent; no `hydramind.kernel` import in src/tests (one docstring mention).",
+    "reviewer_probes": "P1 (G-02): kind=subagent label on an autonomous team node → writer ADMITTED at turn 0 pending+leased, decisions=(). P2 (G-03): declared BROADCAST admitted the reserved id `orchestrator` at turn 0 and `writer` twice; PIPELINE admitted `reviewer` before `writer`. Both probes used InMemorySessionStore in the scratchpad; the worktree was not touched."
+  },
+  "observed_counts": {
+    "red_module_plain": "28 passed (tests/orchestration/test_plan001_wp0r_red.py)",
+    "red_module_runxfail": "28 passed, 0 failed, 0 xfailed (--runxfail -rA; 28 PASSED lines)",
+    "control_coordination_decision": "59 passed",
+    "wp2b_ownership": "9 passed",
+    "protocol_semantics_invariants": "20 passed",
+    "three_modules_together": "88 passed",
+    "full_suite": "1533 passed, 0 failed (pytest tests -q -p no:cacheprovider, 57.09s)",
+    "ruff": "ruff check src tests --no-cache: All checks passed!",
+    "mypy_strict": "Success: no issues found in 150 source files",
+    "git_diff_check": "clean",
+    "grep_coordinator_id_src": "0",
+    "src_diff_stat_vs_head": "22 tracked files +737/-1394 (3 kernel files deleted) plus 3 untracked src modules (protocol_semantics 279, coordination_decision 160, orchestrator prompt 36); net -182 as ledgered",
+    "interpreter": "PYTHONPATH=<worktree>/src PYTHONDONTWRITEBYTECODE=1 /mnt/d/code/agent/framework/HydraMind/.venv/bin/python -m pytest -p no:cacheprovider"
+  },
+  "follow_ups_outside_plan": [
+    "G-02 disposition: cross-check the caller's `interaction_kind` against the admitted node at first admission (team node ⇒ kind must be 'team'), so no caller label decides whether the admitted protocol is consulted.",
+    "G-03 disposition: protocol-gate declared-recipe admission with the same `_assert_enabled` call and retire the two `len(...) != len(team.members)` clauses in interaction_result_binding.py (move the electorate rule into mas or rely on `is_complete`); extend the invariant regex list to catch `len(... turns) != len(... members)`.",
+    "ADR-0008 (90-decisions.md:252-330) has no amendment pointer although ADR-0013 Consequences reinterpret it; its 2026-09-11 addendum still says 'Coordinator Agent' (lines 301, 323). Add the same status-line pointer used for ADR-0007/0009.",
+    "Autonomous loop still has no round/turn budget cap (`NativeTeamExecutor.invoke` loops while an actor is enabled); 40 §7.1 'Safety budget' describes a cap that does not exist. Carried over from v1; should be the first post-acceptance slice.",
+    "VOTE tie deadlock (N1) untouched per contract: a tie is rejected at completion and nothing is enabled to break it, so the interaction lands FAILED rather than 'undecided'.",
+    "The built-in orchestrator prompt tells the hub to cite committed message ids in `context_refs` but does not surface those ids (`durable_message_id` scheme) in the hub's seed; relay-by-reference is usable only by callers that know the scheme (carried over from WP2b).",
+    "YAML/user recipes default `orchestration: declared`; if 'stated, never inferred' is meant to bind user YAML as well as planner output, add the field to the example and consider requiring it in workflow validation.",
+    "`docs/deferred-plans/` (DP-20260815-001) is still untracked in git on main (carried over from v1).",
+    "Hub tooling: the orchestrator's team turns inherit the node's full tool pool (the existing rule for an actor without declared tools); the contract did not specify hub tooling — confirm this is intended."
+  ],
+  "cited_evidence": [
+    "dev-notes/plans/active/PLAN-20260809-001.md §0 (2026-09-19 amendment), §2, §5, §6, §7 (2026-09-26/27 entries)",
+    "dev-notes/plans/PLAN-20260809-001-WP4-contract.md §2 WP4a 1-8, WP4b 1-6, §4, §5",
+    "dev-notes/research/PLAN-20260809-001-target-architecture.md, -relocation-discussion-card.md (C1-C9, D1-D5, N1-N3), -recursion-and-mas-patterns.md §3-§4",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4A-RELOCATE-{gate.json,independent.md} and worktree CHK-P001-WP4A-RELOCATE-evidence.md §1-§10",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4B-HUB-{gate.json,independent.md} and worktree CHK-P001-WP4B-HUB-evidence.md §1-§8",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-review.json (v1, G-01)",
+    "worktree docs/architecture/90-decisions.md ADR-0013 + ADR-0007/0009 amendments; 00-overview.md; 40-orchestration.md §7/§7.1; 96 §6; examples/native_team/README.md (git diff HEAD read in full)",
+    "worktree `git diff HEAD -- src` (all 22 tracked files) plus the 3 untracked src modules read in full; `git diff ad3b56e --stat` on the out-of-scope set",
+    "worktree `git diff HEAD -- tests` for 23 modified test files (read in full) and the new invariant module",
+    "tests/orchestration/test_plan001_wp0r_red.py + plan001_wp0r_support.py, tests/control/test_plan001_coordination_decision.py, tests/orchestration/test_plan001_wp2b_ownership.py, tests/contract/test_protocol_semantics_invariants.py (read in full)",
+    "reviewer reruns: RED plain/--runxfail, three focused modules, full suite, ruff, mypy --strict, git diff --check, grep coordinator_id",
+    "reviewer probes (scratchpad, InMemorySessionStore): kind-label admission on an autonomous node; declared-recipe admission of a non-member / out-of-order / repeated actor"
+  ],
+  "reviewed_at": "2026-09-27T12:40:35Z"
+}

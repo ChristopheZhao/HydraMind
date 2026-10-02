@@ -1,0 +1,67 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-WP4C-VOTE",
+  "title": "WP4c VOTE leaves the executed envelope",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "VOTE/MAJORITY left the executed envelope with enum values kept only for named rejection; all vote-specific logic (ballot model, tally, canonicalization, Control recompute and tie branch, vote parameters, orchestration vote payloads/events, planner prose) deleted with no compat; executed envelope is now modes {team}, pairs {(team,broadcast),(team,pipeline)}, aggregations {collect, coordinator_summary}; RED 27/27; static clean; net src -530 vs HEAD; out-of-scope untouched. Next: acceptance v3.",
+  "updated_at": "2026-09-27T14:00:28Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4C-VOTE-independent.md",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4C-VOTE-evidence.md",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4C-VOTE-independent.md"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-27T14:00:28Z",
+      "finished_at": "2026-09-27T14:00:28Z",
+      "validation_results": [
+        {
+          "command": "pytest RED plain/--runxfail",
+          "exit_code": 0,
+          "passed": true,
+          "output": "27/27"
+        },
+        {
+          "command": "pytest coordination+wp2b+invariants+mas+protocol_outcomes",
+          "exit_code": 0,
+          "passed": true,
+          "output": "117 passed"
+        },
+        {
+          "command": "ruff / mypy --strict / diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "clean"
+        },
+        {
+          "command": "grep -i vote src (semantic predicate)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "6 hits: enum values + deletion notes only"
+        },
+        {
+          "command": "executed envelope introspection",
+          "exit_code": 0,
+          "passed": true,
+          "output": "team; (team,broadcast),(team,pipeline); collect,coordinator_summary; coordinator,none"
+        },
+        {
+          "command": "out-of-scope diff vs main",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "d79937a",
+  "next_scope": "acceptance v3 (snapshot, dual-env baseline, independent review) then owner confirmation; commit/push unauthorized",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}

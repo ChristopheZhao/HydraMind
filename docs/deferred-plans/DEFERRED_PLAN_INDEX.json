@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "plans": [
+    {
+      "id": "DP-20260815-001",
+      "title": "Debate Protocol Independent Evolution",
+      "status": "active",
+      "owner": "zhaojj",
+      "file_path": "docs\\deferred-plans\\active\\DP-20260815-001.md",
+      "scope_tags": [
+        "mas",
+        "orchestration",
+        "protocol",
+        "centralized"
+      ],
+      "topic_tags": [
+        "debate",
+        "decentralized",
+        "hybrid",
+        "centralized",
+        "coordinator"
+      ],
+      "plan_kinds": [
+        "feature",
+        "fix"
+      ],
+      "goal": "\u5c06 Debate \u4f5c\u4e3a\u72ec\u7acb\u534f\u4f5c\u6cbb\u7406\u6a21\u578b\u6f14\u8fdb\uff0c\u4e0d\u518d\u4e0e\u5f53\u524d centralized hub-and-spoke \u6267\u884c\u4e3b\u7ebf\u5171\u7528\u9690\u5f0f topology\u3001\u8c03\u5ea6\u548c\u5b8c\u6210\u8bed\u4e49\u3002",
+      "why_not_now": "\u5f53\u524d\u7248\u672c\u5fc5\u987b\u5148\u95ed\u5408\u5408\u7406\u7684 centralized hub-and-spoke\uff1bDebate \u82e5\u8981\u6210\u7acb\uff0c\u9700\u8981\u72ec\u7acb\u5b9a\u4e49\u53c2\u4e0e\u8005\u901a\u4fe1\u3001\u5bfb\u5740\u3001\u8f6e\u6b21\u6216\u7ec8\u6b62\u3001\u4ef2\u88c1\u53ca\u6062\u590d contract\uff0c\u73b0\u5728\u6269\u5c55\u4f1a\u628a\u4e2d\u592e\u5316\u7ea0\u504f\u91cd\u65b0\u81a8\u80c0\u4e3a\u8c03\u5ea6\u5e73\u53f0\u3002",
+      "current_deviation": "\u73b0\u6709 DEBATE/BROADCAST \u7531 Python \u56fa\u5b9a round-robin\u3001\u5b8c\u6574 transcript \u53ef\u89c1\u548c\u56fa\u5b9a rounds \u7ec4\u5408\u800c\u6210\uff0c\u65e2\u975e centralized moderated debate\uff0c\u4e5f\u975e\u95ed\u5408 decentralized protocol\uff0c\u5e76\u4e0e PLAN-001 \u7684\u4e2d\u592e\u5316\u51b3\u7b56\u6240\u6709\u6743\u6df7\u5728\u4e00\u8d77\u3002",
+      "do_not": [
+        "\u4e0d\u5f97\u628a Debate\u3001peer debate \u6216 DEBATE/BROADCAST \u4f5c\u4e3a supported behavior \u6216\u6cbb\u7406\u8bed\u4e49\u7eb3\u5165 PLAN-20260809-001 \u7684 centralized \u5b9e\u73b0 contract\uff1b\u4ec5\u5141\u8bb8 capability omit/reject \u7684\u53bb\u8026\u52a8\u4f5c\u3002",
+        "\u4e0d\u5f97\u628a\u5f53\u524d\u56fa\u5b9a round-robin\u3001\u5168 transcript \u53ef\u89c1\u6216 fixed rounds \u884c\u4e3a\u5305\u88c5\u6210 centralized\u3001decentralized \u6216 hybrid \u7684\u517c\u5bb9\u8bed\u4e49\u3002",
+        "\u4e0d\u5f97\u4e3a Debate \u9884\u5efa\u901a\u7528 routing DSL\u3001scheduler framework\u3001registry\u3001manifest\u3001outbox\u3001\u7b2c\u4e8c durable state \u6216 provider FSM\u3002"
+      ],
+      "allowed_now": [
+        "\u5f53\u524d centralized \u4e3b\u7ebf\u53ef\u5bf9 DEBATE/BROADCAST fail closed \u6216\u660e\u786e\u6807\u8bb0 unsupported\uff0c\u4f46\u4e0d\u5f97\u987a\u624b\u5b9e\u73b0 Debate\u3002",
+        "\u53ef\u4fdd\u7559\u8f7b\u91cf\u3001\u72ec\u7acb\u3001\u975e\u6267\u884c\u6027\u7684 Debate \u8bbe\u8ba1\u8fb9\u754c\u548c\u4ee3\u7801\u907f\u514d\u6269\u5f20\u7ea6\u675f\u3002",
+        "static broadcast/pipeline \u53ef\u4f5c\u4e3a\u663e\u5f0f recipe \u4fdd\u7559\uff0c\u4e0d\u56e0\u6b64\u5ba3\u79f0\u652f\u6301 decentralized/hybrid\u3002"
+      ],
+      "reopen_trigger": [
+        "centralized hub-and-spoke \u5df2\u5b9e\u73b0\u5e76\u901a\u8fc7\u72ec\u7acb acceptance\uff0c\u4e14 owner \u660e\u786e\u9009\u62e9\u542f\u52a8 Debate \u4e13\u9879\u8ba1\u5212\u3002",
+        "\u72ec\u7acb execution contract \u5df2\u5b9a\u4e49\u901a\u4fe1\u6743\u9650\u3001assignment/return\u3001termination/arbitration\u3001durable binding \u4e0e crash/resume \u8bed\u4e49\u3002"
+      ],
+      "evidence_refs": [
+        "dev-notes/plans/active/PLAN-20260809-001.md",
+        "docs/architecture/90-decisions.md#adr-0008--decision-authority-is-the-orchestrator-agent-cross-cutting-guarantees-are-layer-responsibilities-not-a-state-machine"
+      ],
+      "review_after": null,
+      "supersedes": null,
+      "superseded_by": null,
+      "created_at": "2026-08-15T02:09:45Z",
+      "updated_at": "2026-08-15T02:09:45Z",
+      "activated_at": "2026-08-15T02:09:45Z",
+      "completed_at": null,
+      "archived_at": null
+    }
+  ]
+}

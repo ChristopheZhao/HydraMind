@@ -1,0 +1,88 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-PRE-WP0R",
+  "title": "Accepted WP0R RED contract transition to isolated executable RED",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "Owner accepted the WP0R executable RED contract on 2026-09-06; PLAN-001 is the only in_progress plan, PLAN-002/003 are completed and integrated, src/tests are byte-identical to main@ad3b56e, and the Debate deferred guardrail is active. PLAN-001 may create one isolated worktree for R-01..R-11 production RED plus the durable-sufficiency judgment only.",
+  "updated_at": "2026-09-06T14:03:27Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-PRE-WP0R-checklist.md",
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-06T14:03:27Z",
+      "finished_at": "2026-09-06T14:03:27Z",
+      "validation_results": [
+        {
+          "command": "grep -q -- '- Status: in_progress' dev-notes/plans/active/PLAN-20260809-001.md",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "test $(grep -h '^- Status: in_progress' dev-notes/plans/active/*.md | wc -l) -eq 1",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "grep -q -- '- Status: completed' dev-notes/plans/active/PLAN-20260809-002.md && grep -q -- '- Status: completed' dev-notes/plans/active/PLAN-20260809-003.md",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "grep -q 'accepted / active_for_wp0r / wp0r_red_authorized' dev-notes/plans/PLAN-20260809-001-WP0R-RED-contract.md",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "grep -q 'Status: active' docs/deferred-plans/CURRENT.md",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "git diff --exit-code ad3b56e -- src tests",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "test -z \"$(git status --porcelain -- src tests)\"",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": ""
+        },
+        {
+          "command": "git rev-parse HEAD",
+          "exit_code": 0,
+          "passed": true,
+          "output": "ad3b56e2e7bdc5a16381125d421de158dda6d94e"
+        },
+        {
+          "command": "python3 /home/zhaojj/.claude/skills/layered-project-memory/scripts/memory_ops.py doctor --root . 2>&1 | tail -1",
+          "exit_code": 0,
+          "passed": true,
+          "output": "issues: 48",
+          "note": "48 pre-existing issues: 24 events written on Windows carry backslash insight_ref paths; non-blocking, unrelated to PLAN-001; recorded, not waived"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "ad3b56e",
+  "next_scope": "PLAN-001 WP0R production RED (R-01..R-11), positive controls and durable-sufficiency judgment in codex/plan-20260809-001-wp0r only",
+  "implementation_authority": true,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}

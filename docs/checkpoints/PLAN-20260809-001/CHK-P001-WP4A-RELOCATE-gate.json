@@ -1,0 +1,76 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-WP4A-RELOCATE",
+  "title": "WP4a protocol-semantics relocation (behavior-preserving)",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "Protocol semantics now live once in hydramind.mas (protocol_semantics + coordination_decision) over neutral fact views; the kernel package is deleted; Control and Orchestration each call the pure functions once and contain no protocol arithmetic (machine-guarded by 20 new invariant tests); consumption and the reply edge are derived, context_refs is stored on the single decision fact, and G-01 is closed by reading the protocol from the admitted mas_team at first admission. RED matrix 32/32, full suite 1536 passed / 0 failed with the exact -30/+21 id delta reconciled against HEAD d79937a, Ruff/mypy/diff-check clean, net src -247 lines, out-of-scope dirs untouched. Next scope: WP4b hub lift in the same worktree.",
+  "updated_at": "2026-09-26T15:01:28Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4A-RELOCATE-checklist.md",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4A-RELOCATE-evidence.md",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4A-RELOCATE-independent.md"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-26T15:01:28Z",
+      "finished_at": "2026-09-26T15:01:28Z",
+      "validation_results": [
+        {
+          "command": "pytest test_plan001_wp0r_red.py (plain, --runxfail)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "32 / 32"
+        },
+        {
+          "command": "pytest coordination_decision + wp2b_ownership + protocol_semantics_invariants",
+          "exit_code": 0,
+          "passed": true,
+          "output": "86 passed"
+        },
+        {
+          "command": "pytest tests -q",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1536 passed"
+        },
+        {
+          "command": "collect-only per-id diff vs d79937a",
+          "exit_code": 0,
+          "passed": true,
+          "output": "-30 kernel ids, +20 invariants, +1 G-01; nothing else"
+        },
+        {
+          "command": "ruff / mypy --strict / git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "clean / 149 / clean"
+        },
+        {
+          "command": "grep protocol arithmetic in control+orchestration; grep mas layer imports; ls kernel",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0 / 0 / absent"
+        },
+        {
+          "command": "net src line delta",
+          "exit_code": 0,
+          "passed": true,
+          "output": "-247"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "d79937a",
+  "gaps_closed": [
+    "G-01"
+  ],
+  "next_scope": "WP4b hub lift (orchestrator produces assign/conclude; retire coordinator_id; explicit mode; leaf sub-agents; COLLECT removal; ADR-0007/0009/0010 + overview/40 docs) in codex/plan-20260809-001-wp0r; commit/push unauthorized",
+  "implementation_authority": true,
+  "production_repair_authority": true,
+  "commit_push_authority": false
+}

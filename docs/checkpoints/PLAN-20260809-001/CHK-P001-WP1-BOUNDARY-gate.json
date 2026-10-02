@@ -1,0 +1,85 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-WP1-BOUNDARY",
+  "title": "WP1 planner/vote/tie/capability boundary honesty",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "Groups A-D closed on main@ad3b56e in the isolated worktree: planner model output without role/execution_mode/protocol fails closed after the existing one-shot repair, votes without declared options and ties produce no winner, a Control rejection at final commit now lands the durable interaction in FAILED with the original exception re-raised, and DEBATE left the executed capability surface. R-09 x2 and R-11 x5 turned green without weakening; R-01..R-08 remain exactly RED (16 under --runxfail). Full suite 1458 passed / 16 xfailed / 0 failed, Ruff and strict mypy clean, control/harness/gating untouched; one export-only kernel/__init__.py change accepted. Progression limited to drafting the WP2 contract for owner acceptance.",
+  "updated_at": "2026-09-09T16:22:24Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP1-BOUNDARY-checklist.md",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP1-BOUNDARY-evidence.md",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP1-BOUNDARY-independent.md"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-09T16:22:24Z",
+      "finished_at": "2026-09-09T16:22:24Z",
+      "validation_results": [
+        {
+          "command": "pytest tests/orchestration/test_plan001_wp0r_red.py -q",
+          "exit_code": 0,
+          "passed": true,
+          "output": "16 passed, 16 xfailed"
+        },
+        {
+          "command": "pytest ... --runxfail",
+          "exit_code": 1,
+          "passed": true,
+          "output": "16 failed = exactly R-01..R-08 ids (expected)"
+        },
+        {
+          "command": "pytest tests -q",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1458 passed, 16 xfailed"
+        },
+        {
+          "command": "ruff check src tests --no-cache",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "mypy --strict src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "149 source files clean"
+        },
+        {
+          "command": "git diff --stat -- src/hydramind/control src/hydramind/harness src/hydramind/gating",
+          "exit_code": 0,
+          "passed": true,
+          "output": "empty"
+        },
+        {
+          "command": "git diff --stat -- src",
+          "exit_code": 0,
+          "passed": true,
+          "output": "9 files, +114/-129; 8 on whitelist + kernel/__init__.py export-only (accepted)"
+        },
+        {
+          "command": "source and test-ledger read-through",
+          "exit_code": 0,
+          "passed": true,
+          "output": "see CHK-P001-WP1-BOUNDARY-independent.md"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "ad3b56e",
+  "accepted_deviations": [
+    "kernel/__init__.py DebateStrategy re-export removal (export-only)",
+    "R-09 zero-effect test body strengthened after admission-time rejection",
+    "41 scripted-planner fixtures completed with execution_mode/role",
+    "public_api_snapshot DebateStrategy entry removed"
+  ],
+  "next_scope": "Draft PLAN-20260809-001-WP2-contract.md (Coordinator ownership + single DurableCoordinationDecision fact) for owner acceptance; WP2 implementation, commit and push remain unauthorized",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}

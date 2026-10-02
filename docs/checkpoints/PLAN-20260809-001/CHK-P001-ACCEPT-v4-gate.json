@@ -1,0 +1,88 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-ACCEPT-v4",
+  "title": "Final scoped acceptance after WP4a/b/c/d",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "summary": "On the frozen post-WP4d tree every PLAN-001 target-contract item holds under ADR-0013 (single orchestrator turn as decision source, leaf sub-agents, explicit declared/autonomous mode, protocol semantics single-sourced in hydramind.mas, envelope TEAM/BROADCAST + TEAM/PIPELINE + autonomous): RED 27/27 under --runxfail; full suite 1485 passed / 0 failed on WSL and 1478 passed / 7 failed on Windows-native with the 7 failing ids identical to the pre-existing baseline; added 170 / removed 126 ids identical across environments and attributed to WP ledgers; Ruff/mypy/diff-check clean; frozen snapshot (62 files) unchanged; WP4d closed G-02, G-03, the unusable context_refs (R8), the sub-agent seed leak (R5) and the masked first-claim conflict. Independent non-executor review: accept, no gaps. Nothing fixed during acceptance. Plan moves to awaiting_user_confirmation; commit, merge and push remain unauthorized.",
+  "updated_at": "2026-10-02T04:09:42Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-checklist.md",
+  "acceptance_target": "PLAN-20260809-001 §2 (amended) and §5 on frozen codex/plan-20260809-001-wp0r @ d79937a + WP4a/b/c/d",
+  "independent_review": "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-review.json",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-baseline-diff.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-full-pytest.txt",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-source-snapshot.json",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-baseline-diff-wsl.json",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-baseline-diff-windows.json"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-10-02T04:09:42Z",
+      "finished_at": "2026-10-02T04:09:42Z",
+      "validation_results": [
+        {
+          "command": "source snapshot 62 files before/after",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0 changed"
+        },
+        {
+          "command": "pytest RED --runxfail",
+          "exit_code": 0,
+          "passed": true,
+          "output": "27 passed"
+        },
+        {
+          "command": "WSL full main vs worktree (junit per-id)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1440/1 -> 1485/0; +170/-126; 1 env flip (S1 audit)"
+        },
+        {
+          "command": "Windows-native full main vs worktree",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1434/7 -> 1478/7; +170/-126; 0 status changes"
+        },
+        {
+          "command": "cross-env id-set equality",
+          "exit_code": 0,
+          "passed": true,
+          "output": "equal / equal"
+        },
+        {
+          "command": "ruff / mypy --strict / diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "clean / 150 / clean"
+        },
+        {
+          "command": "independent review CHK-P001-ACCEPT-v4-review.json",
+          "exit_code": 0,
+          "passed": true,
+          "output": "accept; no gaps"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "ad3b56e",
+  "branch_head": "d79937a",
+  "gaps_recorded": [],
+  "follow_ups_outside_plan": [
+    "PLAN-20261002-001 (interaction contract closure: acceptance contract, harness end contract, ContextAssembler, channel binding, loop unification E1/E2, max_loop)",
+    "member instruction fallback to node system (R6) and tool-pool default (R7)",
+    "structured id channel vs header spoofing",
+    "ADR-0008 amendment pointer",
+    "docs/deferred-plans untracked on main"
+  ],
+  "next_scope": "awaiting_user_confirmation: owner confirms completion and integration (two-layer checkpoint commit on branch -> fast-forward main); push separately",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}

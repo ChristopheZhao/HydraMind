@@ -1,0 +1,135 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-ACCEPT-v4",
+  "reviewer_kind": "independent non-executor architecture reviewer",
+  "review_verdict": "accept",
+  "contract_closure": "satisfied",
+  "evidence_sufficiency": "sufficient",
+  "gap_severity": "none",
+  "reviewed_tree": {
+    "worktree": "/mnt/d/code/agent/framework/HydraMind-plan-20260809-001-wp0r",
+    "branch": "codex/plan-20260809-001-wp0r",
+    "head": "d79937a",
+    "state": "uncommitted WP4a+WP4b+WP4c+WP4d on top of HEAD; 85 `git status` entries before and after review; 27 tracked src files +841/-1777 vs HEAD; 3 untracked src modules; frozen",
+    "mode": "read-only; nothing modified, staged or committed in the worktree; pytest run with -p no:cacheprovider and PYTHONDONTWRITEBYTECODE=1 from the worktree root"
+  },
+  "gaps": [],
+  "criteria": {
+    "a_single_hub_no_decision_theft": {
+      "verdict": "pass",
+      "notes": "Unchanged by WP4d. Runtime still asks mas.enabled_slots once per step and records only the hub's parsed decision; Control still re-checks the same function at admission (now for every recipe). RED 27/27 incl. r01-r05, r08, r10.",
+      "file_refs": ["collaboration_runtime.py:161-186", "collaboration_runtime.py:226-267", "session_durable_interactions.py:685-700"]
+    },
+    "b_protocol_semantics_single_sourced_and_pure": {
+      "verdict": "pass",
+      "notes": "hydramind/mas untouched by WP4d (snapshot sha256 v3==v4 for all 6 mas files; no mas file mtime after 2026-09-27). Invariant module 22 passed, incl. the new len(turns)!=len(members) pattern (0 hits in control/ + orchestration/; pattern verified to match the deleted clause text).",
+      "file_refs": ["tests/contract/test_protocol_semantics_invariants.py:88-98", "src/hydramind/mas/protocol_semantics.py:147-173"]
+    },
+    "c_explicit_mode_no_inference_g01": {
+      "verdict": "pass",
+      "notes": "G-01 cross-check (assert_interaction_matches_team) still runs at the first admission after the new kind derivation; the recipe is read from admitted_team_spec on every admission and commit. r11a x3 green.",
+      "file_refs": ["session_durable_interactions.py:140-165", "interaction_result_binding.py:22-39", "interaction_result_binding.py:56-74"]
+    },
+    "d_leaf_sub_agents": {
+      "verdict": "pass",
+      "notes": "session_service.py unchanged by WP4d (mtime 2026-09-27, snapshot equal); the attempt-id-as-parent rejection and admissible_decision target rule are as in v3.",
+      "file_refs": ["session_service.py:734-746", "mas/protocol_semantics.py:176-190"]
+    },
+    "e_s4_authority_chain_preserved": {
+      "verdict": "pass",
+      "notes": "Hub and sub-agent turns still run NativeTeamMemberRunner.run -> invoke_child_episode -> Control admission (pending+lease) -> child Harness -> consume_child_execution_outcome. WP4d only changed what the seed contains (member_seed_messages) and what the hub seed renders. agent_execution.py unchanged. s4 module 11 passed.",
+      "file_refs": ["collaboration_member.py:42-107", "agent_execution.py:162-269"]
+    },
+    "f_behavior_causality_preserved_test_diffs_semantic": {
+      "verdict": "pass",
+      "notes": "RED 27 passed plain and under --runxfail (27 PASSED lines, 0 xfail/xpass). R-06 x2 and r04 keep their WP0R assertions and ADD full-seed assertions; no RED id deleted. Full suite 1485/0 (v3 baseline 1472; +14 new ids, -1 parametrized replacement, matching the executor ledger §5.1).",
+      "file_refs": ["tests/orchestration/test_plan001_wp0r_red.py:327-404"]
+    },
+    "g_docs": {
+      "verdict": "pass",
+      "notes": "WP4d contract items 1-5 are code+test items; docs/architecture snapshots are byte-identical v3->v4. ADR-0013 Accepted status from v3 stands. Module docstrings state the new rules (session_durable_interactions.py:20-25, collaboration_runtime.py:64-72).",
+      "file_refs": ["session_durable_interactions.py:1-29", "collaboration_runtime.py:54-73"]
+    },
+    "h_wp4c_completeness": {
+      "verdict": "pass",
+      "notes": "grep -rn -i vote src = 6 lines, all enum values or deletion/rejection notes (contracts.py:20,23,31,46; capability.py:37; protocol_outcomes.py:11). grep coordinator_id src = 0.",
+      "file_refs": ["src/hydramind/mas/contracts.py:20-46", "src/hydramind/mas/capability.py:37"]
+    },
+    "i_r8_message_id_reachable": {
+      "verdict": "pass",
+      "notes": "Hub seed = every committed message rendered by orchestrator_seed_message: first line MESSAGE_ID_HEADER_TEMPLATE.format(message.id) then content verbatim. message.id is MessageFact.id = durable_message_id(interaction, turn, sender) on the live path (runtime.record_message :260) and the resume path (interaction_state.protocol_facts :247 over DurableMessage.id written by Control :830/:901) - one id scheme. Prompt names the header format once (MESSAGE_ID_HEADER_TEMPLATE is the single statement) and restricts context_refs to header ids; no other prompt source in src mentions context_refs (grep). Round trip proven on the production entry: wp2b three-decision test computes the hub's relay line from its OWN seed (seen_message_id), asserts the relayed id == durable_message_id(interaction,1,A), Control committed it (interaction.messages[2]), and B's full seed is [(assistant,orchestrator,relay),(assistant,A,A's return)]. Sub-agent and declared seeds stay bare (harness_message_from_interaction), so relayed originals arrive verbatim. Residual ways to an unresolvable ref are model behaviour only: hallucination, or copying a header-looking line embedded in a sub-agent's BODY (the header is a plain first line, not out-of-band). Both fail closed: Control rejects at the hub's commit with zero worker effects (test_relay_of_an_uncommitted_ref_is_rejected_with_zero_worker_effects) and the interaction FAILS. Recorded as an observation, not a gap.",
+      "file_refs": ["builtin_prompts/orchestrator.py:13-31", "collaboration_interaction.py:113-137", "collaboration_runtime.py:169-183", "collaboration_runtime.py:255-266", "control/interaction_state.py:238-260", "control/interaction_state.py:288-295", "tests/orchestration/test_plan001_wp2b_ownership.py:98-170", "tests/orchestration/plan001_wp0r_support.py:120-138"]
+    },
+    "ii_r5_sub_agent_seed_no_leak": {
+      "verdict": "pass_with_note",
+      "notes": "member_seed_messages is the only composition point: autonomous roster member -> exactly the runtime relay (assign + context_refs originals); orchestrator and declared members -> relay + request.messages. Traced every path from the seed to the model: SubagentContext(seed_messages, metadata) -> Control request_payload (digest only) -> SubagentSpawner.spawn (no mutation) -> child Harness: HydraMindExecutionHarness -> invoke_delegation builds messages ONLY from delegation.parent_context.seed_messages and system ONLY from delegation.instructions (agent_invocation.py:256-270); ExplicitSubmit _run_submit_loop does the same (:160-165) and only calls compose_messages when delegation is None. metadata carries session/node/team/member ids only. memory_context enters only AgentPromptContextBuilder.compose_messages (node prompt) and therefore only request.messages / request.system - never a child episode directly. Full-seed assertions (role, sender, content) now cover A, B and the hub in R-06 x2, wp2b and the unit rule test. NOTE (outside WP4d item 2, which scopes the USER prompt / request.messages): the SYSTEM channel still falls back `instructions = member.instructions or request.system` (collaboration_member.py:57, audit R6). With the built-in default template that is role/node/workflow name only, but a YAML template shares one variable pool for system and user (prompts.py:38-40), so a template that places {memory_context} or {context} in `system` would reach a roster member without `instructions`. RED fixture members have no instructions and the test provider discards `system` (support :245 `del tools, system`), so this channel is unasserted. Follow-up, not a WP4d gap.",
+      "file_refs": ["collaboration_member.py:57", "collaboration_member.py:115-132", "collaboration_member.py:135-148", "agent_invocation.py:243-270", "explicit_submit_execution_harness.py:157-172", "agent_context.py:33-76", "prompts.py:32-46", "builtin_prompts/defaults.py:8-10", "tests/orchestration/test_collaboration_member.py:95-139", "tests/orchestration/plan001_wp0r_support.py:240-270"]
+    },
+    "iii_g02_closed": {
+      "verdict": "pass",
+      "notes": "admitted_team_spec(session, *, node_key) takes no kind; admitted_interaction_kind(team) -> 'team' iff execution_mode=='team' with a strictly re-validated mas_team, else 'subagent'. start_durable_interaction derives it and raises DurableInteractionConflictError BEFORE DurableInteraction(...) is constructed; SessionService.put runs only after bookkeeping, so a raise means zero store writes (snapshot equality in both tests). Later admissions cross-check the label against the stored kind in _assert_interaction_binding. Both directions tested: v3 probe (team node, 'subagent' label, no team labels -> rejected, no interaction, then true label admits only the orchestrator, stored kind 'team') and mirror (subagent node dressed as a pipeline team -> rejected, then admitted as 'subagent'). validate_interaction_result_binding also reads the admitted node, not the label, for the subagent branch (:85-101).",
+      "file_refs": ["interaction_result_binding.py:22-49", "session_durable_interactions.py:140-165", "session_durable_interactions.py:395-409", "session_service.py:679-693", "tests/control/test_plan001_coordination_decision.py:493-566"]
+    },
+    "iv_g03_closed": {
+      "verdict": "pass",
+      "notes": "For every admitted team with a non-COMPLETED target position, _assert_coordination_facts runs only if autonomous and _assert_enabled runs unconditionally; the declared branch has its own error text (:545-549). Dead clause gone (interaction_result_binding.py:124-130 now goes typed-aggregation check -> outcome_source). Regex added and verified against the deleted text; 0 hits. Spy test: exactly one enabled_slots call per admission with (admitted protocol, declared roster, ProtocolFacts()) for team/broadcast, team/pipeline, team/autonomous; nobody-enabled test parametrized over the same three. Probes (reserved orchestrator id on BROADCAST turn 0; writer twice on BROADCAST; reviewer before writer on PIPELINE and writer at a wrong store position) all rejected with snapshot equality and a positive control after. Reclaim path checked: _acted counts COMPLETED only, so a PENDING slot's owner stays enabled, and a different member re-claiming it is stopped by the agent_id check in _assert_turn_binding/_assert_recovered_turn_payload.",
+      "file_refs": ["session_durable_interactions.py:521-565", "session_durable_interactions.py:685-700", "session_durable_interactions.py:715-775", "interaction_result_binding.py:124-134", "mas/protocol_semantics.py:79-80", "tests/contract/test_protocol_semantics_invariants.py:88-98", "tests/contract/test_protocol_semantics_invariants.py:411-451", "tests/control/test_plan001_coordination_decision.py:569-625"]
+    },
+    "v_item5_unmasked_conflict": {
+      "verdict": "pass",
+      "notes": "Production path (CollaborationExecutor.invoke_team -> NativeTeamExecutor -> Control) on a plain node with the executor's 'team' label raises DurableInteractionConflictError matching \"interaction kind label 'team' conflicts\"; test asserts not KeyError, __context__ is not a KeyError, and session.durable_interactions == {}. Exception audit of fail_interaction: ControlPlane.fail_interaction -> SessionService.fail_interaction -> get_session raises SessionNotFoundError(LookupError) [not a KeyError subclass, so NOT swallowed]; fail_durable_interaction raises DurableInteractionConflictError(RuntimeError) for completed / conflicting-error [not swallowed]; store.put errors (sqlite3.*) [not swallowed]; _require is the ONLY KeyError source and fires only when no aggregate exists. The bare `raise` after the handler re-raises the ORIGINAL exception in every case, so the except clause never changes what propagates; it only skips the FAILED-marking side effect, and only when there is nothing to mark. Pre-existing and unchanged: a non-KeyError raised by fail_interaction still replaces the original exception (with __context__ set).",
+      "file_refs": ["collaboration_team.py:230-250", "session_durable_interactions.py:960-966", "session_durable_interactions.py:1133-1161", "session_service.py:104-110", "session_service.py:260-264", "session_service.py:865-882", "tests/orchestration/test_s4_owner_boundary_red.py:409-427"]
+    },
+    "vi_fixture_migrations_premise_only": {
+      "verdict": "pass",
+      "notes": "Sampled git diff HEAD for 6 files: test_child_execution_commit (adds _TEAM_NODE_CONFIG, 1 config= line), test_child_execution_admission (same), test_interaction_turn_lease (team node config), test_sqlite_session_store (_team_blueprint), test_agent (prior crashed-attempt interaction on plain node -> interaction_kind='subagent' with team labels None/(); lease-recovery assertions unchanged), test_s4_owner_boundary_red (team=_team() on 3 ids + new item-5 test). Across the 5 non-s4 files the only changed assert line is test_agent's coordinator_id -> orchestration=='declared', which is the WP4b label migration, not WP4d. test_negative_acceptance and test_durable_interaction likewise add team-node fixtures marked 'WP4d (G-02)'. Kernel->interaction_state imports are WP4a.",
+      "file_refs": ["tests/control/test_child_execution_commit.py", "tests/control/test_child_execution_admission.py", "tests/control/test_interaction_turn_lease.py", "tests/control/test_sqlite_session_store.py", "tests/orchestration/test_agent.py", "tests/orchestration/test_s4_owner_boundary_red.py"]
+    },
+    "vii_scope_unchanged_outside_wp4d": {
+      "verdict": "pass",
+      "notes": "Two independent signals. (1) sha256 diff of CHK-P001-ACCEPT-v3-source-snapshot.json vs v4: 22 changed paths = 7 src files (interaction_result_binding, session_durable_interactions, builtin_prompts/orchestrator, collaboration_interaction, collaboration_member, collaboration_runtime, collaboration_team) + 15 test files; 1 added (tests/orchestration/test_collaboration_member.py); 0 removed; all 6 mas/ files, planning_payloads.py, observability, docs equal. (2) find src -name '*.py' -newer interaction_state.py (mtime 2026-09-27 21:40): exactly the same 7 src files, all 2026-10-02 11:20-11:41; nothing under harness/, gating/, memory/, planning*, agent*.py, agent_invocation.py, session_service.py, control_plane.py, interaction_state.py, mas/. Snapshot does not list harness/gating/memory paths, so the mtime scan is the evidence for those directories.",
+      "file_refs": ["docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v3-source-snapshot.json", "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v4-source-snapshot.json"]
+    }
+  },
+  "observed_counts": {
+    "red_module_plain": "27 passed (tests/orchestration/test_plan001_wp0r_red.py)",
+    "red_module_runxfail": "27 passed; 27 PASSED lines; 0 FAILED/XFAIL/XPASS (--runxfail -rA)",
+    "control_coordination_decision": "64 passed",
+    "wp2b_ownership": "9 passed",
+    "protocol_semantics_invariants": "22 passed",
+    "s4_owner_boundary_module": "11 passed",
+    "collaboration_member_runtime_collaboration": "29 passed (3 modules)",
+    "full_suite": "1485 passed, 0 failed (pytest tests -q -p no:cacheprovider -rA, 67.04s); 1485 PASSED lines",
+    "ruff": "ruff check src tests --no-cache: All checks passed!",
+    "mypy_strict": "Success: no issues found in 150 source files",
+    "git_diff_check": "clean",
+    "grep_coordinator_id_src": "0",
+    "grep_vote_src_ci": "6 lines: contracts.py:20, :23, :31, :46; capability.py:37; protocol_outcomes.py:11 (enum values + deletion/rejection notes only)",
+    "invariant_regex_len_turns_ne_len_members": "matches the deleted clause text; 0 hits in src/hydramind/control + src/hydramind/orchestration",
+    "snapshot_v3_to_v4": "22 changed (7 src + 15 tests), 1 added test module, 0 removed",
+    "src_files_mtime_after_v3": "7 (the WP4d files only)",
+    "git_status_entries": "85 before and after review",
+    "interpreter": "PYTHONPATH=<worktree>/src PYTHONDONTWRITEBYTECODE=1 /mnt/d/code/agent/framework/HydraMind/.venv/bin/python -m pytest -p no:cacheprovider"
+  },
+  "follow_ups_outside_plan": [
+    "R6 system-channel fallback (collaboration_member.py:57 `member.instructions or request.system`): a roster member without `instructions` inherits the node system prompt; YAML templates share one variable pool for system and user (prompts.py:38-40), so {memory_context}/{context} placed in `system` would reach a sub-agent. The RED test provider discards `system`, so this channel is unasserted. Make member instructions explicit (or assert the child system) in the content-plane plan.",
+    "R7 tool pool: tools_for_agent gives a member with no declared tools the whole node pool (collaboration_member.py:174-192); carried.",
+    "Header-in-body spoofing: the hub's id header is a plain first line of an ASSISTANT message; a sub-agent body containing a header-looking line could induce the hub to cite it. Control rejects (fail closed, interaction FAILED), but a structured/out-of-band id channel would remove the failure mode; candidate for the message I/O binding work.",
+    "fail_interaction non-KeyError exceptions (completed/conflicting-error, store errors) still replace the original exception in NativeTeamExecutor.invoke's failure path (pre-existing, unchanged by item 5).",
+    "Carried from v3: ADR-0008 amendment pointer; autonomous loop round/turn budget (R13); YAML `orchestration` default vs 'stated, never inferred'; docs/deferred-plans untracked on main.",
+    "Audit §2-§5 items explicitly deferred by the WP4d contract (H1 memory preview backflow, H2 wire payload binding, R10 report builder reshaping, child gate policy, Harness end-of-episode contract, dual loop) remain open for the next plan."
+  ],
+  "cited_evidence": [
+    "dev-notes/plans/PLAN-20260809-001-WP4-contract.md §2 WP4d items 1-5",
+    "dev-notes/research/PLAN-20260809-001-mechanism-audit-20261002.md §2 R5/R8, §5 G-03, §7",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v3-review.json (criteria a-h, gaps G-02/G-03)",
+    "<worktree>/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4D-FIXES-evidence.md §1-§7",
+    "<worktree>/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-v3-source-snapshot.json vs CHK-P001-ACCEPT-v4-source-snapshot.json (sha256 per file)",
+    "git diff HEAD -- src (27 files +841/-1777) and per-file diffs of the 6 sampled test modules",
+    "src/hydramind/orchestration/{collaboration_member,collaboration_interaction,collaboration_runtime,collaboration_team,agent_execution,agent_invocation,agent_context,explicit_submit_execution_harness,prompts,subagent_spawn}.py; builtin_prompts/{orchestrator,defaults}.py",
+    "src/hydramind/control/{session_durable_interactions,interaction_result_binding,interaction_state,session_service,control_plane,store}.py; src/hydramind/mas/protocol_semantics.py",
+    "tests: test_plan001_wp0r_red.py, plan001_wp0r_support.py, test_plan001_wp2b_ownership.py, test_collaboration_member.py, tests/control/test_plan001_coordination_decision.py, tests/contract/test_protocol_semantics_invariants.py, test_s4_owner_boundary_red.py",
+    "reviewer runs: RED plain + --runxfail, coordination, wp2b, invariants, s4, collaboration x3, full suite, ruff, mypy --strict, git diff --check, greps, regex scan, snapshot diff, mtime scan"
+  ],
+  "reviewed_at": "2026-10-02"
+}

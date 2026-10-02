@@ -1,0 +1,98 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-ACCEPT",
+  "title": "Scoped acceptance of Agent-driven centralized coordination (WP3)",
+  "profile": "acceptance",
+  "verdict": "pass",
+  "summary": "All eight target-contract items of PLAN-001 are closed on the frozen worktree: the WP0R RED matrix is 32/32 green under --runxfail; 77 new WP1/WP2 tests pass; full suite 1545 passed / 0 failed on WSL and 1538 passed / 7 failed on Windows-native where the 7 failing ids are exactly the pre-existing PLAN-002-era baseline; added (135) and removed (31) test ids are identical across environments and fully attributed to WP ledgers; Ruff, strict mypy and diff --check are clean; scope is confined to the whitelisted files with one new durable field; the frozen source snapshot (44 files) is unchanged before and after acceptance. The independent non-executor review returns accept_with_gaps with criteria a-e all PASS and one LOW gap G-01 (Control classifies adaptive vs static from the caller-supplied topology label at first admission rather than from the admitted mas_team; not reachable from the production executor; pre-dates this plan). Per the WP3 contract nothing was fixed during acceptance; G-01 is recorded for the owner's disposition. Plan moves to awaiting_user_confirmation; commit, merge and push remain unauthorized.",
+  "updated_at": "2026-09-12T03:52:40Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-checklist.md",
+  "acceptance_target": "PLAN-20260809-001 §2 Target Contract 1-8 and §5 Done Signals on frozen codex/plan-20260809-001-wp0r @ ad3b56e",
+  "independent_review": "docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-review.json",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-baseline-diff.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-full-pytest.txt",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-ACCEPT-source-snapshot.json"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-12T03:52:40Z",
+      "finished_at": "2026-09-12T03:52:40Z",
+      "validation_results": [
+        {
+          "command": "source snapshot (44 files) before/after",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0 changed"
+        },
+        {
+          "command": "pytest test_plan001_wp0r_red.py --runxfail",
+          "exit_code": 0,
+          "passed": true,
+          "output": "32 passed"
+        },
+        {
+          "command": "pytest wp1_planner_ingestion + control decision + wp2b_ownership",
+          "exit_code": 0,
+          "passed": true,
+          "output": "77 passed"
+        },
+        {
+          "command": "WSL full: main vs worktree (junit per-id)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1440/1 -> 1545/0; added 135, removed 31, status changed 1 (S1 audit historical baseline, environmental)"
+        },
+        {
+          "command": "Windows-native full: main vs worktree (junit per-id)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1434/7 -> 1538/7; added 135, removed 31, status changed 0; identical 7 failing ids"
+        },
+        {
+          "command": "ruff / mypy --strict / git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "clean / 150 files / clean"
+        },
+        {
+          "command": "scope: out-of-scope diff, durable fields, forbidden shapes, DP guardrail",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0 / decisions only / none / unchanged"
+        },
+        {
+          "command": "independent review CHK-P001-ACCEPT-review.json",
+          "exit_code": 0,
+          "passed": true,
+          "output": "accept_with_gaps; a-e PASS; gaps: G-01 low"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "ad3b56e",
+  "gaps_recorded": [
+    {
+      "id": "G-01",
+      "severity": "low",
+      "description": "Control derives adaptive-vs-static from the caller-supplied topology label at first admission; a mislabelled admission bypasses decision rules until completion. Not reachable from NativeTeamExecutor; caller-trust shape pre-dates PLAN-001.",
+      "suggested_fix": "one Control assert of the interaction label against the admitted mas_team at first admission + one test",
+      "disposition": "owner decision at confirmation: mini follow-up slice before integration, or backlog"
+    }
+  ],
+  "follow_ups_outside_plan": [
+    "coordinator prompt lacks committed message ids for context_refs",
+    "adaptive loop has no round/turn budget cap",
+    "commit docs/deferred-plans as governance anchor (currently untracked)",
+    "cosmetic inline msg-id f-string in interaction_result_binding.py"
+  ],
+  "next_scope": "awaiting_user_confirmation: owner confirms plan completion, G-01 disposition and integration boundary (two-layer checkpoint commit -> fast-forward main); push separately",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}

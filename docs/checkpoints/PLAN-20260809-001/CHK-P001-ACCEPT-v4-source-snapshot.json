@@ -1,0 +1,254 @@
+{
+ "kind": "PLAN-20260809-001 acceptance v4 source snapshot",
+ "head": "d79937a3b0d1d3fdc3bdc01b99fd449fe5ced747",
+ "files": [
+  {
+   "path": "docs/architecture/00-overview.md",
+   "sha256": "fcc5018456f4843738d2860d0fba3ef8e87921e3a07918a2d507948cf62d16df"
+  },
+  {
+   "path": "docs/architecture/40-orchestration.md",
+   "sha256": "544b35fcd6b28225604c95252c55a26883fc28994e05ea102f209df2489dbb2f"
+  },
+  {
+   "path": "docs/architecture/90-decisions.md",
+   "sha256": "0c684ec726e311fe2e61fbcd3f8626928ad9c3e112b694221e63297191489a11"
+  },
+  {
+   "path": "docs/architecture/96-agent-layering-and-harness-synthesis.md",
+   "sha256": "dad8c8169ab3a03d5ee8c81f5e5db8e4b9a197c5dec601fe24d4ffe542542988"
+  },
+  {
+   "path": "examples/native_team/README.md",
+   "sha256": "b34348c619c71235e6bbc2a2b80142ebd5aaa1d309274a3a2f4e1ac770c383db"
+  },
+  {
+   "path": "src/hydramind/control/control_plane.py",
+   "sha256": "57be7202473f5903831fddf2c6272a1e030c9aceb4f0bb7ddfdd734ee73453cd"
+  },
+  {
+   "path": "src/hydramind/control/episode_admission.py",
+   "sha256": "92bc3a7fcfc8698fba325c85a8806c8fd069a0bcaf79cd847011a737c80fcf94"
+  },
+  {
+   "path": "src/hydramind/control/interaction_result_binding.py",
+   "sha256": "79e0f66fa2f08be8c38f787b666ee4cade803d1cfa34f41d54433cbacb0481d0"
+  },
+  {
+   "path": "src/hydramind/control/interaction_state.py",
+   "sha256": "f56edb8b0946456ee3f39a6bcc271a0efae444c62486f991e182bc98580e6fd0"
+  },
+  {
+   "path": "src/hydramind/control/interaction_turn_lease.py",
+   "sha256": "740472782fbd786d1edd3fbe32a05e7aef05ad7b2d9f1795a857cc14ceeb00c2"
+  },
+  {
+   "path": "src/hydramind/control/models.py",
+   "sha256": "ac7840b6f3410386800bfe88bf3e529e43ca59c56fc5e83a2c31e1f5d42288a3"
+  },
+  {
+   "path": "src/hydramind/control/session_durable_interactions.py",
+   "sha256": "59c32606ddc4770615cc17579d1c1874e642bb1f7d5a79eea01ee091c66efe4f"
+  },
+  {
+   "path": "src/hydramind/control/session_service.py",
+   "sha256": "745062cb4a6b8abb393edbc01a9ef2aeffe62d643520d31058401b2429bb8335"
+  },
+  {
+   "path": "src/hydramind/mas/__init__.py",
+   "sha256": "74653101321524803f3612c8a1490cf0fb446bbec50ad8d6298e19d44dbaeaee"
+  },
+  {
+   "path": "src/hydramind/mas/capability.py",
+   "sha256": "991955e64f9d88dc0d8627ea1de1fe7193cca7056f344e723ef24259a87f4ba6"
+  },
+  {
+   "path": "src/hydramind/mas/contracts.py",
+   "sha256": "1c3f1307e669fa949e1bc8bfcda0c3f45d10102473daf5e56d113d4fbe45ea90"
+  },
+  {
+   "path": "src/hydramind/mas/coordination_decision.py",
+   "sha256": "f146966e1aacbbab9d800a38641f7fd0c982c70dffae005a13c1cfeb5acbe5ea"
+  },
+  {
+   "path": "src/hydramind/mas/protocol_outcomes.py",
+   "sha256": "e6d312efe18e199f49256ce5cc100e79b680584042256dd5bfad5b7bcfe210f0"
+  },
+  {
+   "path": "src/hydramind/mas/protocol_semantics.py",
+   "sha256": "b9f2faf1c20ead3cf32b8e3003389ababf019ad9c95aee875d801bf902441268"
+  },
+  {
+   "path": "src/hydramind/observability/events.py",
+   "sha256": "e50ad0ec92bf261693a8dda5ca248687487e90c47e57cf4320692393aa46d9d0"
+  },
+  {
+   "path": "src/hydramind/orchestration/builtin_prompts/__init__.py",
+   "sha256": "5d039df0582afd77d7b58af8271429175a6598c042db61bf972dc4eb13b92c3d"
+  },
+  {
+   "path": "src/hydramind/orchestration/builtin_prompts/orchestrator.py",
+   "sha256": "d8c52e1fa9afda35dd427bd3bfba14b55b997ec7400b1cc1280aac48dff17f2a"
+  },
+  {
+   "path": "src/hydramind/orchestration/builtin_prompts/planner.py",
+   "sha256": "493e047340e5483ffd8ba655e4ef35638ebf2fa975c6ea302aced8a536a2001c"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_contracts.py",
+   "sha256": "6ce2a6fab7de5fcd5aa79a5f26be67e5aef5d6373460e2590aea309ae89ad886"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_events.py",
+   "sha256": "fd70c9ec3a2d10d91728cb3cf98605281a179e5965892028d029b70257b11dfc"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_interaction.py",
+   "sha256": "d3d85f65a0d431de8aca9736b09659db5a23ea4d7d0a78447864e797ef649ce2"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_logging.py",
+   "sha256": "d875235bdbf0ad50582b338604ed4e88cf8d28acb6fab8a73ffbcd7b14301949"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_member.py",
+   "sha256": "c67aa539976948fc34f256d122464d02f5c8c465a14eca7db24130dc1436509f"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_runtime.py",
+   "sha256": "ea6aaad2c727b3944ed189898e94284f8a4e0277ca2e172cb2c336530980b60b"
+  },
+  {
+   "path": "src/hydramind/orchestration/collaboration_team.py",
+   "sha256": "012e70bdf35659d3581bf1c2a8aaea135a93229434c8aa22ea3239402db448c4"
+  },
+  {
+   "path": "src/hydramind/orchestration/coordination_projection.py",
+   "sha256": "a31d553ad7f64cb356126a0ec45171f5ed5c0d94e7f9c4aa5e50da7ee0aa8711"
+  },
+  {
+   "path": "src/hydramind/orchestration/planning_payloads.py",
+   "sha256": "d757393fe4cb6d35bfee4d1848568c936a4d19df9113d86f83dcf7392c05fdf0"
+  },
+  {
+   "path": "tests/acceptance/test_negative_acceptance.py",
+   "sha256": "1610fbccfd3f354bc7abd3cf5a7b3735750fa8f6473ac21b36d5c72bcec7348d"
+  },
+  {
+   "path": "tests/contract/public_api_snapshot.json",
+   "sha256": "8e60d0e06f26ab7d4864aa1ab51ec8b868e5408df3e194bfeb858dc58234f053"
+  },
+  {
+   "path": "tests/contract/test_architecture_invariants.py",
+   "sha256": "521dca84a241e1bb4532e642de85b1b487f5c5a105dcadd533cd7d7cf952a2ce"
+  },
+  {
+   "path": "tests/contract/test_event_detail_schema.py",
+   "sha256": "1ef31424f9f7284ce70798eddae61dacb3e93e0fcdc02ebb7fd3adbd39f96fda"
+  },
+  {
+   "path": "tests/contract/test_plan002_outcome_truth.py",
+   "sha256": "3d377885212ad46ef17917199ed1cee7e5d2efd715e89aad44323c516e43ff0d"
+  },
+  {
+   "path": "tests/contract/test_protocol_outcomes.py",
+   "sha256": "3bd029c00272cc974a8536ea30283fc56aff163049822eb6fc418d0dfe315871"
+  },
+  {
+   "path": "tests/contract/test_protocol_semantics_invariants.py",
+   "sha256": "6888f5a2327a7ccc656bb3b34681b2739267316b71a6b8ff6f0ad28c34c28adb"
+  },
+  {
+   "path": "tests/control/test_child_execution_admission.py",
+   "sha256": "778c3975298c3bce1e2e246ef99dd38f472e297636cc2831b8954b56b2c59cfe"
+  },
+  {
+   "path": "tests/control/test_child_execution_commit.py",
+   "sha256": "ee17d547aef6ac213038e2bf70129332115438de126ace50198392216ee36aff"
+  },
+  {
+   "path": "tests/control/test_durable_interaction.py",
+   "sha256": "d7419187dde26df7fc85a15c8d4d67249b48958bb1864d74e112eb1f277df138"
+  },
+  {
+   "path": "tests/control/test_interaction_turn_lease.py",
+   "sha256": "f0a58fb7fc7640714f9dacc36a167fc3ad2cc6ae1d00eb564490c07f8b06629c"
+  },
+  {
+   "path": "tests/control/test_plan001_coordination_decision.py",
+   "sha256": "c1adf0ed4b9674d01bfcd9ceb5055dbe28179acf7b331d34730d3110ed503358"
+  },
+  {
+   "path": "tests/control/test_sqlite_session_store.py",
+   "sha256": "af9202429366e8c2358ea82dcb2e014e2fdd77b65969598e3bf0ddc9e8bc3881"
+  },
+  {
+   "path": "tests/mas/test_capability.py",
+   "sha256": "731edc905c05b52e751031e2b75209a044a640677eb101cf93c7ce70b3907619"
+  },
+  {
+   "path": "tests/mas/test_contracts.py",
+   "sha256": "b46572049916a6f2b51fd0d264198d9a2a93aad99aa3336726fed88ec7b9bb54"
+  },
+  {
+   "path": "tests/orchestration/plan001_wp0r_support.py",
+   "sha256": "78db5b4a5d63dc17ec98602571f1a80506614378db73e4ae5a00f23b3de92aaa"
+  },
+  {
+   "path": "tests/orchestration/test_agent.py",
+   "sha256": "34582530c4778517b4f8eaa401e16e405ad2bcdf9041e2c8775b8bbf94180a4b"
+  },
+  {
+   "path": "tests/orchestration/test_collaboration.py",
+   "sha256": "f737360614c472b26482c3fa5f533963b78a1b01094550ed60c20b27f7e285de"
+  },
+  {
+   "path": "tests/orchestration/test_collaboration_events.py",
+   "sha256": "9b1099d60d32c0c4489b785109dc155473b7e082f642e0f7b3fc0ca934dba961"
+  },
+  {
+   "path": "tests/orchestration/test_collaboration_member.py",
+   "sha256": "c30fe8fa54a625845c9bcad11563afbbf6fbe95d0099a1f41acf95d6b4f3fbd1"
+  },
+  {
+   "path": "tests/orchestration/test_collaboration_runtime.py",
+   "sha256": "8c4b289a8604ce908061398f9a3604a808aaab819db3a41e90f065319907364a"
+  },
+  {
+   "path": "tests/orchestration/test_dead_surface_freeze.py",
+   "sha256": "d1f4cd93f8f2f87d34403c44c583ae764b9954a63c1faf7064965d19416ef225"
+  },
+  {
+   "path": "tests/orchestration/test_interaction_resume.py",
+   "sha256": "b4742e7463ece2de459b5a5303b04e3bc384eb948c17abfff395990be7b47e4b"
+  },
+  {
+   "path": "tests/orchestration/test_native_mas_planning.py",
+   "sha256": "5811f1f32d29de06f0e47bf2d1fd63b8bfd49aa589aa1789f4fffa0f936f861f"
+  },
+  {
+   "path": "tests/orchestration/test_plan001_wp0r_red.py",
+   "sha256": "771a7f824321cd3509f8b512c8ca7474c18926a49f0a798f56a154ddb76eba80"
+  },
+  {
+   "path": "tests/orchestration/test_plan001_wp1_planner_ingestion.py",
+   "sha256": "71cf57e341c6e037966d84811db41a0940aadde67f7eaa1b23dec7fdf433a698"
+  },
+  {
+   "path": "tests/orchestration/test_plan001_wp2b_ownership.py",
+   "sha256": "20b45e70cc0df135a0b92058938191c3b05bf1af5b7a22f43ecd8b38282e7036"
+  },
+  {
+   "path": "tests/orchestration/test_planner_prompt_envelope.py",
+   "sha256": "ea3a208c11b2da1f6ca9a86b5efb548e489c6f97bfbb846b7363956f90e0d1ea"
+  },
+  {
+   "path": "tests/orchestration/test_planning_payloads.py",
+   "sha256": "e1afae5b858a0774c3cf1d1543653795d85360f334fce8186f40ff263e780940"
+  },
+  {
+   "path": "tests/orchestration/test_s4_owner_boundary_red.py",
+   "sha256": "d8fbec0c8e9ccd16e711f17cd4a0448db6990c761a3532ed9627ee50cba91186"
+  }
+ ]
+}

@@ -1,0 +1,82 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-WP4B-HUB",
+  "title": "WP4b hub lift (ADR-0013: one orchestrator hub, two explicit modes, leaf sub-agents)",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "The session orchestrator's own episode now produces every assign/conclude (reserved actor id emitted by mas from the admitted protocol), TeamSpec.coordinator_id and the COORDINATOR topology are gone, orchestration mode is an explicit protocol field dispatched by mas.protocol_semantics and read from the admitted mas_team on every admission and commit, sub-agent spawning is rejected at admission, assign is restricted to the admitted roster, COLLECT-on-autonomous is rejected, and ADR-0007/0009/0012 plus overview/40/96 docs are updated. RED 28/28 (four collect parametrizations removed by owner decision), full suite 1533 passed / 0 failed with the -22/+19 id delta ledgered, Ruff/mypy/diff-check clean, out-of-scope files untouched, net src -182 vs HEAD. One accepted-contract stop-rule is not met: S3 per-segment line delta is +65 for WP4b (ADR-mandated additions). Owner acknowledgement required; on acceptance verdict becomes pass.",
+  "updated_at": "2026-09-27T03:57:23Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4B-HUB-checklist.md",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4B-HUB-evidence.md",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP4B-HUB-independent.md"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-27T00:19:45Z",
+      "finished_at": "2026-09-27T00:19:45Z",
+      "validation_results": [
+        {
+          "command": "pytest test_plan001_wp0r_red.py (plain, --runxfail)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "28 / 28"
+        },
+        {
+          "command": "pytest coordination_decision + wp2b + protocol_semantics_invariants + architecture_invariants",
+          "exit_code": 0,
+          "passed": true,
+          "output": "168 passed"
+        },
+        {
+          "command": "pytest tests -q",
+          "exit_code": 0,
+          "passed": true,
+          "output": "1533 passed"
+        },
+        {
+          "command": "collect-only per-id diff vs WP4a",
+          "exit_code": 0,
+          "passed": true,
+          "output": "-22 / +19, module counts match ledger"
+        },
+        {
+          "command": "ruff / mypy --strict / git diff --check",
+          "exit_code": 0,
+          "passed": true,
+          "output": "clean / 150 / clean"
+        },
+        {
+          "command": "grep -rn coordinator_id src; out-of-scope diff",
+          "exit_code": 0,
+          "passed": true,
+          "output": "0 / 0"
+        },
+        {
+          "command": "net src line delta vs HEAD (segment WP4b)",
+          "exit_code": 1,
+          "passed": true,
+          "output": "-182 overall; WP4b segment +65 (S3 breach, ADR-mandated) -> needs_user_confirmation -> accepted by owner 2026-09-27"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "d79937a",
+  "reviewer_corrections": [
+    "ADR renumbered 0010 -> 0013 (collision with existing harness ADR-0010/0011); numbering note removed; dev-notes and artifact synced",
+    "40-orchestration §6 'planner agent' wording corrected"
+  ],
+  "pending_owner_decisions": [],
+  "next_scope": "acceptance v2 on the frozen tree: snapshot, dual-environment full-suite baseline vs main@ad3b56e, independent non-executor review, CHK-P001-ACCEPT-v2; commit/push unauthorized",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false,
+  "owner_decision": {
+    "at": "2026-09-27T03:57:23Z",
+    "decision": "S3 (+65 lines in WP4b) accepted: additions are ADR-0013-mandated behavior; the real invariants (single rule implementation, no registry/FSM, additions traceable to ADR items) held. S3 is retired as a per-segment line-count gate; future contracts use semantic predicates with proxies allowed only as escalating tripwires (recorded in execution-contract-designer/references/contract-fields.md)."
+  }
+}

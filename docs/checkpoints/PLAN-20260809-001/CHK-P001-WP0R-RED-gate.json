@@ -1,0 +1,87 @@
+{
+  "plan_id": "PLAN-20260809-001",
+  "checkpoint": "CHK-P001-WP0R-RED",
+  "title": "WP0R production RED (R-01..R-11) and durable-sufficiency judgment",
+  "profile": "default",
+  "verdict": "pass",
+  "summary": "23 strict-xfail production-path RED cases (R-01..R-09, R-11a/b/c) fail on main@ad3b56e exactly under --runxfail and 9 controls/sentinels (R-06 control, R-09 static recipes, R-10 x2, R-11 control) pass; independent rerun matches the executor on every count; src is untouched and no existing test changed; the durable judgment answers all five binding questions with RED evidence and proposes one typed immutable coordination fact inside DurableInteraction as WP2 input. Progression is limited to drafting the WP1 planner/vote/capability boundary contract for owner acceptance.",
+  "updated_at": "2026-09-06T14:31:03Z",
+  "checklist_path": "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP0R-RED-checklist.md",
+  "evidence_paths": [
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP0R-RED-evidence.md",
+    "D:/code/agent/framework/HydraMind-plan-20260809-001-wp0r/docs/checkpoints/PLAN-20260809-001/CHK-P001-WP0R-durable-judgment.md",
+    "docs/checkpoints/PLAN-20260809-001/CHK-P001-WP0R-RED-independent.md"
+  ],
+  "attempts": [
+    {
+      "attempt": 1,
+      "started_at": "2026-09-06T14:31:03Z",
+      "finished_at": "2026-09-06T14:31:03Z",
+      "validation_results": [
+        {
+          "command": "pytest tests/orchestration/test_plan001_wp0r_red.py -q (worktree src)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "9 passed, 23 xfailed"
+        },
+        {
+          "command": "pytest ... --runxfail",
+          "exit_code": 1,
+          "passed": true,
+          "output": "23 failed, 9 passed; failing ids are exactly the RED set (expected)"
+        },
+        {
+          "command": "ruff check tests/orchestration/test_plan001_wp0r_red.py tests/orchestration/plan001_wp0r_support.py",
+          "exit_code": 0,
+          "passed": true,
+          "output": "All checks passed!"
+        },
+        {
+          "command": "pytest focused 11 suites (collaboration, interaction_resume, s4_owner_boundary_red, durable_interaction, mas, kernel, plan002_outcome_truth, native_team_e2e, collaboration_runtime, native_mas_planning, dead_surface_freeze)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "243 passed"
+        },
+        {
+          "command": "git diff --stat -- src (worktree)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "empty"
+        },
+        {
+          "command": "git status --porcelain (worktree)",
+          "exit_code": 0,
+          "passed": true,
+          "output": "?? docs/checkpoints/PLAN-20260809-001/  ?? tests/orchestration/plan001_wp0r_support.py  ?? tests/orchestration/test_plan001_wp0r_red.py"
+        },
+        {
+          "command": "contract conformance read-through of RED module and judgment",
+          "exit_code": 0,
+          "passed": true,
+          "output": "see CHK-P001-WP0R-RED-independent.md"
+        }
+      ],
+      "auto_fix_rounds": [],
+      "matched_user_confirmation_triggers": []
+    }
+  ],
+  "waiver": null,
+  "base_sha": "ad3b56e",
+  "red_matrix": {
+    "R-01": "RED",
+    "R-02": "RED x4",
+    "R-03": "RED x3",
+    "R-04": "RED",
+    "R-05": "RED",
+    "R-06": "RED + control GREEN",
+    "R-07": "RED x2",
+    "R-08": "RED x3",
+    "R-09": "RED x2 + 2 static-recipe controls GREEN",
+    "R-10": "GREEN x2 (sentinel)",
+    "R-11": "RED x5 (a x3, b, c) + control GREEN"
+  },
+  "next_scope": "Draft PLAN-20260809-001-WP1-contract.md (planner/vote/capability boundary) for owner acceptance; WP1/WP2 implementation, src changes, commit and push remain unauthorized",
+  "implementation_authority": false,
+  "production_repair_authority": false,
+  "commit_push_authority": false
+}
