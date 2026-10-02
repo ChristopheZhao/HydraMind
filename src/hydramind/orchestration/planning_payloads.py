@@ -189,11 +189,12 @@ def agent_from_payload(raw: Any, *, task_key: str) -> AgentSpec | None:
 def team_from_payload(raw: Any, *, task_key: str) -> TeamSpec | None:
     """Project a model-emitted team, requiring an explicit collaboration protocol.
 
-    ``CollaborationProtocol`` carries field defaults for user-declared static
-    recipes and the public API; a planner (model) output is not allowed to lean
-    on them (PLAN-20260809-001 WP1 group A). The protocol object and each of
-    its semantic axes must be stated, otherwise the plan is not executable and
-    the caller's one-shot semantic repair pass gets a precise reason.
+    ``CollaborationProtocol`` carries field defaults for user-declared recipes
+    and the public API; a planner (model) output is not allowed to lean on them
+    (PLAN-20260809-001 WP1 group A; the orchestration mode is stated, never
+    inferred, ADR-0013). The protocol object and each of its semantic axes must
+    be stated, otherwise the plan is not executable and the caller's one-shot
+    semantic repair pass gets a precise reason.
     """
 
     if raw is None:
@@ -207,14 +208,14 @@ def team_from_payload(raw: Any, *, task_key: str) -> TeamSpec | None:
         raise ValueError(f"task {task_key!r} has invalid team spec: {exc}") from exc
 
 
-_REQUIRED_PROTOCOL_FIELDS = ("mode", "topology", "aggregation", "arbitration")
+_REQUIRED_PROTOCOL_FIELDS = ("orchestration", "mode", "topology", "aggregation", "arbitration")
 
 
 def _require_explicit_protocol(raw: Any, *, task_key: str) -> None:
     if raw is None:
         raise ValueError(
-            f"task {task_key!r} team is missing protocol; a planner team must "
-            "declare protocol.mode, topology, aggregation and arbitration explicitly"
+            f"task {task_key!r} team is missing protocol; a planner team must declare "
+            "protocol.orchestration, mode, topology, aggregation and arbitration explicitly"
         )
     if not isinstance(raw, dict):
         raise ValueError(f"task {task_key!r} team protocol must be an object")

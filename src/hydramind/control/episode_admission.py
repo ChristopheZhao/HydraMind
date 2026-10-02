@@ -14,6 +14,7 @@ from hydramind.control.episode_contracts import (
     ProposedTransitionKind,
     VerifierProofStatus,
 )
+from hydramind.control.interaction_state import TurnStatus
 from hydramind.control.models import NodeAttempt, RuntimeSession
 from hydramind.control.states import (
     AttemptStatus,
@@ -23,7 +24,6 @@ from hydramind.control.states import (
     SessionStatus,
     ToolExecutionStatus,
 )
-from hydramind.kernel.contracts import TurnStatus
 
 
 class EpisodeAdmissionError(RuntimeError):

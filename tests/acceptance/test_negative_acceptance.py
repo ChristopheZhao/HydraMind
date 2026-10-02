@@ -8,7 +8,8 @@ report type is itself exercised.
 
 The five cases:
 
-  (a) invalid vote schema fails/gates instead of raw-text tallying [S3b]
+  (a) an unexecuted protocol declaration (VOTE) fails closed at admission
+      instead of degrading to flat fan-out [WP4c]
   (b) prompt-affecting memory observer failure is surfaced (not swallowed) [S4a]
   (c) duplicate queue delivery does not duplicate side effects /
       memory / repair / interaction turns [S4c]
@@ -44,6 +45,8 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.interaction_state import TurnStatus
+from hydramind.control.workflow_contract import validate_workflow_blueprint
 from hydramind.gating import GateRegistry
 from hydramind.governance import (
     AcceptanceClass,
@@ -55,8 +58,13 @@ from hydramind.governance import (
     TaskRef,
     require_offline_class,
 )
-from hydramind.kernel.contracts import TurnStatus
-from hydramind.mas import ArbitrationStrategy, build_vote_outcome, member_vote_record
+from hydramind.mas import (
+    AgentSpec,
+    CollaborationProtocol,
+    TeamSpec,
+    UnexecutedProtocolError,
+    require_executed_team,
+)
 from hydramind.memory import (
     AgentTurnMemoryObserver,
     InMemoryMemoryStore,
@@ -114,44 +122,75 @@ def _single_node_workflow() -> WorkflowBlueprint:
     )
 
 
-# ---- (a) invalid vote schema gates instead of raw-text tally [S3b] ----------
-
-
-def test_negative_a_invalid_vote_does_not_become_majority_key() -> None:
-    declared = ("approve", "reject")
-    votes = [
-        member_vote_record(agent_id="a", raw="approve", declared_options=declared),
-        # Free-form text: under a raw-text tally this would be its own key.
-        member_vote_record(
-            agent_id="b",
-            raw="let's table this for now",
-            declared_options=declared,
+def _team_node_workflow() -> WorkflowBlueprint:
+    # WP4d (G-02): a "team" child admission needs a team node its labels restate.
+    return WorkflowBlueprint(
+        name="acceptance-negative-team",
+        nodes=(
+            WorkflowNodeSpec(
+                key="work",
+                role="writer",
+                config={
+                    "execution_mode": "team",
+                    "mas_team": {
+                        "id": "team-1",
+                        "members": [{"id": "writer", "role": "writer"}],
+                        "protocol": {"topology": "pipeline"},
+                    },
+                },
+            ),
         ),
-        member_vote_record(
-            agent_id="c", raw="not sure honestly", declared_options=declared
-        ),
-    ]
-    outcome = build_vote_outcome(
-        votes,
-        arbitration=ArbitrationStrategy.MAJORITY,
-        declared_options=declared,
     )
 
-    # Free-form text is INVALID and never tallied — it cannot win.
-    assert outcome.tally == {"approve": 1}
-    assert outcome.winner == "approve"
-    assert {r.agent_id for r in outcome.invalid} == {"b", "c"}
-    assert all(not r.valid for r in outcome.invalid)
+
+# ---- (a) unexecuted VOTE declaration fails closed at admission [WP4c] -------
+
+
+def test_negative_a_vote_declaration_fails_closed_instead_of_degrading() -> None:
+    # PLAN-20260809-001 WP4c (2026-09-27): VOTE left the executed envelope. A
+    # team that still declares it is rejected by the capability guard and by
+    # workflow admission, naming every unexecuted axis; it never runs as flat
+    # fan-out and no raw-text tally exists to fall back to.
+    team = TeamSpec(
+        id="vote-team",
+        members=(
+            AgentSpec(id="a", role="voter"),
+            AgentSpec(id="b", role="voter"),
+            AgentSpec(id="c", role="voter"),
+        ),
+        protocol=CollaborationProtocol(
+            mode="vote", topology="broadcast", aggregation="vote", arbitration="majority"
+        ),
+    )
+    with pytest.raises(UnexecutedProtocolError) as guard:
+        require_executed_team(team)
+    assert guard.value.violations == (
+        "mode='vote' is not executed",
+        "aggregation='vote' is not executed",
+        "arbitration='majority' is not executed",
+    )
+    workflow = WorkflowBlueprint(
+        name="acceptance-negative-vote",
+        nodes=(
+            WorkflowNodeSpec(
+                key="decide",
+                role="orchestrator",
+                config={"execution_mode": "team", "mas_team": team.model_dump(mode="json")},
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="mode='vote' is not executed"):
+        validate_workflow_blueprint(workflow)
 
     report = _offline_report(
-        task_id="neg-a-invalid-vote",
-        description="invalid/free-form votes gate instead of raw-text tally",
+        task_id="neg-a-unexecuted-vote",
+        description="a declared VOTE protocol fails closed at admission instead of degrading",
         acceptance_class=AcceptanceClass.CONTRACT,
         success=True,  # the GATE behavior is the desired outcome.
         recovery=RecoveryBehavior.GATED,
-        evaluator="vote-canonicalization (S3b VoteOutcome)",
-        evidence_refs=("src/hydramind/mas/protocol_outcomes.py",),
-        notes="2 free-form votes surfaced as invalid, never a majority key",
+        evaluator="capability guard (hydramind.mas.capability)",
+        evidence_refs=("src/hydramind/mas/capability.py",),
+        notes="mode, aggregation and arbitration each named; zero member effects",
     )
     assert report.acceptance_class is AcceptanceClass.CONTRACT
     assert report.recovery_behavior is RecoveryBehavior.GATED
@@ -287,7 +326,7 @@ async def test_negative_d_crash_resumes_from_durable_state() -> None:
             profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_single_node_workflow())
+    session = await service.create_session(_team_node_workflow())
     interaction_id = durable_interaction_id(session.id, "work")
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")

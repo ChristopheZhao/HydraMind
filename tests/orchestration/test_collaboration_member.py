@@ -5,10 +5,11 @@ from __future__ import annotations
 import pytest
 
 from hydramind.harness import Message, MessageRole, ToolSpec
-from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec
+from hydramind.mas import ORCHESTRATOR_ACTOR_ID, AgentSpec, SharedWorkspace, TeamSpec
 from hydramind.orchestration.collaboration import CollaborationExecutionRequest
 from hydramind.orchestration.collaboration_member import (
     member_parent_metadata,
+    member_seed_messages,
     tools_for_agent,
 )
 
@@ -89,3 +90,50 @@ def test_member_parent_metadata_preserves_team_context_shape() -> None:
         "member_id": "writer",
         "workspace_id": "shared",
     }
+
+
+def test_autonomous_sub_agent_seed_is_the_relay_alone_and_the_hub_keeps_the_node_task() -> None:
+    # PLAN-20260809-001 WP4d (R5): seed composition per (orchestration, actor).
+    # An autonomous sub-agent starts from exactly the runtime's relay; the
+    # orchestrator and every declared-recipe member also read the node task.
+    task = [Message(role=MessageRole.USER, content="node task + upstream outputs + memory")]
+    relay = (
+        Message(role=MessageRole.ASSISTANT, content="assign writer", name=ORCHESTRATOR_ACTOR_ID),
+    )
+    writer = AgentSpec(id="writer", role="writer")
+    reviewer = AgentSpec(id="reviewer", role="reviewer")
+    hub = AgentSpec(id=ORCHESTRATOR_ACTOR_ID, role="lead")
+    request = CollaborationExecutionRequest(
+        session_id="session",
+        node_key="node",
+        execution_id="exec",
+        trace_id="trace",
+        messages=task,
+        system="node system",
+        tools=None,
+        agent_role="lead",
+        node_config={},
+        harness_id="harness",
+        child_harness=None,
+    )
+    autonomous = TeamSpec(
+        id="autonomous",
+        members=(writer, reviewer),
+        protocol={
+            "orchestration": "autonomous",
+            "topology": "broadcast",
+            "aggregation": "coordinator_summary",
+        },
+    )
+
+    assert member_seed_messages(
+        team=autonomous, member=writer, request=request, seed_messages=relay
+    ) == relay
+    assert member_seed_messages(
+        team=autonomous, member=hub, request=request, seed_messages=relay
+    ) == (*relay, *task)
+    for topology in ("broadcast", "pipeline"):
+        declared = TeamSpec(id="declared", members=(writer, reviewer), protocol={"topology": topology})
+        assert member_seed_messages(
+            team=declared, member=reviewer, request=request, seed_messages=relay
+        ) == (*relay, *task)

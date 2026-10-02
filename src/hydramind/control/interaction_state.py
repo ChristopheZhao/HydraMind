@@ -1,12 +1,8 @@
 """Durable, control-owned native MAS interaction state.
 
-This module introduces the AUTHORITATIVE durable form of native MAS interaction
-state, distinct from the :class:`InteractionLogRecord` projection in
-``models.py``:
+This module is the AUTHORITATIVE durable form of native MAS interaction state,
+distinct from the :class:`InteractionLogRecord` projection in ``models.py``:
 
-- The kernel ``Interaction``/``Turn``/``Message`` value types
-  (``hydramind.kernel.contracts``) stay orchestration-private and ephemeral —
-  the runtime advances them in memory and they are lost on crash.
 - ``InteractionLogRecord`` is an append-only PROJECTION carrying only a bounded
   ``content_preview`` (max 512 chars). It is NOT authoritative durable state.
 - The aggregates here are the durable, control-owned source of truth: full
@@ -15,34 +11,35 @@ state, distinct from the :class:`InteractionLogRecord` projection in
   ``SessionService`` (single-writer rule, AGENTS.md §3).
 
 Child execution claims, outcome evidence, GateResult, and authoritative
-messages are stored on these aggregates. Scheduling and actor selection remain
-outside Control.
+messages are stored on these aggregates. Protocol semantics (who is enabled,
+what a turn answers, when the interaction is complete) live in
+``hydramind.mas.protocol_semantics`` and read these facts through
+:func:`protocol_facts` (PLAN-20260809-001 WP4a); Control never derives them.
 
-PLAN-20260809-001 WP2a adds the single coordination fact of the centralized
-adaptive team (``TEAM/COORDINATOR``; ``DELEGATION`` left the executed envelope
-in WP2b): ``DurableCoordinationDecision``, appended to
+PLAN-20260809-001 WP2a adds the single coordination fact of autonomous
+orchestration (ADR-0013): ``DurableCoordinationDecision``, appended to
 ``DurableInteraction.decisions`` by Control in the SAME atomic commit as the
-coordinator turn that produced it. The fact is parsed from the coordinator's
-committed message content with ``parse_coordination_decision`` (the canonical
-shape is documented there) and bound to its producer through
+orchestrator turn that produced it. The fact is parsed from the orchestrator's
+committed message content with ``parse_coordination_decision``
+(``hydramind.mas.coordination_decision``) and bound to its producer through
 ``producer_outcome_digest`` and ``decision_digest``. Consumption of an
-``assign`` is never stored: it is derived from the target's COMPLETED turn at
-``producer_turn_index + 1``. The worker's return edge (WP2b) is likewise
-derived, not stored as a new field: its ``DurableMessage.in_reply_to`` is the
-id of the coordinator message that carried the consumed ``assign``
-(``durable_message_id``).
+``assign`` is never stored: it is derived by ``mas`` from the target's
+COMPLETED answer. The sub-agent's return edge (WP2b) is likewise derived: its
+``DurableMessage.in_reply_to`` is the id of the orchestrator message that
+carried the consumed ``assign`` (``durable_message_id``); the stored copy is an
+integrity check, not a source.
 
-Protocol outcomes reuse the S3b typed contracts
-(``hydramind.mas.protocol_outcomes``) as the payload — the canonicalization /
-tally logic is not duplicated here.
+Protocol outcomes reuse the S3b typed contract
+(``hydramind.mas.protocol_outcomes``) as the payload — the outcome logic is not
+duplicated here.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,16 +50,53 @@ from hydramind.control.gate_contracts import (
     GateResult,
     NodeGatePolicy,
 )
-from hydramind.kernel.contracts import (
-    InteractionStatus,
-    MessageRole,
-    TurnStatus,
+from hydramind.mas.coordination_decision import (
+    COORDINATION_ASSIGNMENT_KEY,
+    COORDINATION_CONCLUDE_KEY,
+    CoordinationAssignment,
+    CoordinationConclusion,
+    CoordinationDecision,
+    CoordinationDecisionKind,
+    canonical_coordination_decision,
+    coordination_decision_digest,
+    parse_coordination_decision,
 )
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
+from hydramind.mas.protocol_outcomes import CoordinatorOutcome
+from hydramind.mas.protocol_semantics import (
+    DecisionFact,
+    MessageFact,
+    ProtocolFacts,
+    TurnFact,
+)
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class MessageRole(StrEnum):
+    """Origin role of an interaction message."""
+
+    SYSTEM = "system"
+    USER = "user"
+    AGENT = "agent"
+
+
+class TurnStatus(StrEnum):
+    """Lifecycle of a single child-episode occurrence."""
+
+    PENDING = "pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class InteractionStatus(StrEnum):
+    """Lifecycle of a durable interaction."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 DurableInteractionKind = Literal["subagent", "team"]
@@ -116,32 +150,30 @@ class DurableTurn(BaseModel):
 
 
 class DurableProtocolOutcome(BaseModel):
-    """Typed durable wrapper for a vote/coordinator protocol outcome.
+    """Typed durable wrapper for the coordinator protocol outcome.
 
-    Reuses the S3b typed outcomes as the payload (no duplicate canonicalization
-    logic). Exactly one of ``vote``/``coordinator`` is set per interaction.
+    Reuses the S3b typed outcome as the payload (no duplicate logic); an
+    interaction with a typed outcome carries exactly one ``coordinator``.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    vote: VoteOutcome | None = None
     coordinator: CoordinatorOutcome | None = None
     recorded_at: datetime = Field(default_factory=_utc_now)
 
 
-CoordinationDecisionKind = Literal["assign", "conclude"]
-
-
 class DurableCoordinationDecision(BaseModel):
-    """The single durable coordination fact of a centralized adaptive team.
+    """The single durable coordination fact of an autonomous team interaction.
 
-    Written ONLY by Control, in the same atomic commit as the coordinator turn
+    Written ONLY by Control, in the same atomic commit as the orchestrator turn
     ``producer_turn_index`` whose committed message content it was parsed from.
     ``producer_outcome_digest`` equals that turn's ``admitted_outcome_digest``;
     ``decision_digest`` is :func:`coordination_decision_digest` of the parsed
     decision, so a stored fact that no longer matches its producer's committed
     content is rejected (PLAN-20260809-001 WP0R R-08). ``target_agent_id`` is a
-    declared non-coordinator member for ``assign`` and ``None`` for ``conclude``.
+    declared roster member for ``assign`` and ``None`` for ``conclude``;
+    ``context_refs`` are the committed message ids an ``assign`` relays to its
+    target (WP4a, ruling D4: the same fact, already covered by the digest).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -153,6 +185,7 @@ class DurableCoordinationDecision(BaseModel):
     producer_outcome_digest: str
     kind: CoordinationDecisionKind
     target_agent_id: str | None = None
+    context_refs: tuple[str, ...] = ()
     decision_digest: str
     recorded_at: datetime = Field(default_factory=_utc_now)
 
@@ -201,10 +234,31 @@ class DurableInteraction(BaseModel):
                 return message
         return None
 
-    def latest_decision(self) -> DurableCoordinationDecision | None:
-        """The coordination fact that governs the next admission, if any."""
 
-        return self.decisions[-1] if self.decisions else None
+def protocol_facts(interaction: DurableInteraction) -> ProtocolFacts:
+    """The neutral facts view ``hydramind.mas.protocol_semantics`` reads (WP4a)."""
+
+    return ProtocolFacts(
+        turns=tuple(
+            TurnFact(turn.turn_index, turn.agent_id, turn.status.value, turn.admitted_outcome_digest)
+            for turn in interaction.turns
+        ),
+        messages=tuple(
+            MessageFact(message.id, message.sender, message.turn_index, message.content)
+            for message in interaction.messages
+        ),
+        decisions=tuple(
+            DecisionFact(
+                decision.producer_turn_index,
+                decision.producer_agent_id,
+                decision.kind,
+                decision.target_agent_id,
+                decision.context_refs,
+                decision.decision_digest,
+            )
+            for decision in interaction.decisions
+        ),
+    )
 
 
 def durable_interaction_payload(interaction: DurableInteraction) -> dict[str, Any]:
@@ -226,7 +280,7 @@ def canonical_child_request_digest(request_payload: dict[str, Any]) -> str:
 
 
 def coordination_decision_id(interaction_id: str, producer_turn_index: int) -> str:
-    """Stable id of the decision produced by one coordinator turn."""
+    """Stable id of the decision produced by one orchestrator turn."""
 
     return f"decision-{interaction_id}-{producer_turn_index}"
 
@@ -235,145 +289,10 @@ def durable_message_id(interaction_id: str, turn_index: int, sender: str) -> str
     """Stable id of the authoritative message one committed turn produced.
 
     Shared by Control (the writer) and the orchestration runtime (which resolves
-    a coordinator's ``context_refs`` and a worker's ``in_reply_to`` against it).
+    an assign's ``context_refs`` and a sub-agent's ``in_reply_to`` against it).
     """
 
     return f"msg-{interaction_id}-{turn_index}-{sender}"
-
-
-# --- typed coordination decision (pure parse / canonical digest) ---------------
-#
-# Canonical shape of the coordinator's committed content (the compact JSON that
-# ``default_report_builder`` yields for a JSON object output, re-serialised by
-# ``child_result_content`` with sorted keys). Exactly ONE top-level key:
-#
-#   {"assignment": {"target": "<member id>", "instruction": "<text>",
-#                   "expected_output": "<text>"?, "context_refs": ["<msg id>", ...]?}}
-#   {"conclude": {"summary": "<text>"}}
-#
-# ``target`` and ``instruction`` are required non-empty strings;
-# ``expected_output`` is an optional string; ``context_refs`` is an optional list
-# of distinct non-empty message ids. Any other shape parses to ``None``: there is
-# no default target, no fallback to member order and no "closest" member.
-
-COORDINATION_ASSIGNMENT_KEY = "assignment"
-COORDINATION_CONCLUDE_KEY = "conclude"
-_ASSIGNMENT_KEYS = frozenset({"target", "instruction", "expected_output", "context_refs"})
-_CONCLUDE_KEYS = frozenset({"summary"})
-
-
-@dataclass(frozen=True)
-class CoordinationAssignment:
-    """A parsed ``assign``: the coordinator hands ONE worker ONE instruction."""
-
-    target: str
-    instruction: str
-    expected_output: str | None = None
-    context_refs: tuple[str, ...] = ()
-
-    @property
-    def kind(self) -> CoordinationDecisionKind:
-        return "assign"
-
-
-@dataclass(frozen=True)
-class CoordinationConclusion:
-    """A parsed ``conclude``: the coordinator ends the interaction."""
-
-    summary: str
-
-    @property
-    def kind(self) -> CoordinationDecisionKind:
-        return "conclude"
-
-
-CoordinationDecision = CoordinationAssignment | CoordinationConclusion
-
-
-def _non_empty_text(value: object) -> str | None:
-    if isinstance(value, str) and value.strip():
-        return value
-    return None
-
-
-def parse_coordination_decision(content: str) -> CoordinationDecision | None:
-    """Parse committed coordinator content into a typed decision, or ``None``.
-
-    Pure: reads nothing but ``content``. A result of ``None`` means "no
-    admissible decision" and is rejected by Control with zero writes.
-    """
-
-    text = content.strip()
-    if not (text.startswith("{") and text.endswith("}")):
-        return None
-    try:
-        payload = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(payload, dict) or len(payload) != 1:
-        return None
-    key, body = next(iter(payload.items()))
-    if not isinstance(body, dict):
-        return None
-    if key == COORDINATION_CONCLUDE_KEY:
-        if set(body) != _CONCLUDE_KEYS or not isinstance(body["summary"], str):
-            return None
-        return CoordinationConclusion(summary=body["summary"])
-    if key != COORDINATION_ASSIGNMENT_KEY or not set(body) <= _ASSIGNMENT_KEYS:
-        return None
-    target = _non_empty_text(body.get("target"))
-    instruction = _non_empty_text(body.get("instruction"))
-    if target is None or instruction is None:
-        return None
-    expected_output: str | None = None
-    if "expected_output" in body:
-        expected_output = _non_empty_text(body["expected_output"])
-        if expected_output is None:
-            return None
-    refs: tuple[str, ...] = ()
-    if "context_refs" in body:
-        raw_refs = body["context_refs"]
-        if not isinstance(raw_refs, list):
-            return None
-        collected: list[str] = []
-        for item in raw_refs:
-            ref = _non_empty_text(item)
-            if ref is None or ref in collected:
-                return None
-            collected.append(ref)
-        refs = tuple(collected)
-    return CoordinationAssignment(
-        target=target,
-        instruction=instruction,
-        expected_output=expected_output,
-        context_refs=refs,
-    )
-
-
-def canonical_coordination_decision(decision: CoordinationDecision) -> dict[str, Any]:
-    """The canonical JSON-ready form the digest is computed over."""
-
-    if isinstance(decision, CoordinationAssignment):
-        return {
-            "kind": "assign",
-            "target": decision.target,
-            "instruction": decision.instruction,
-            "expected_output": decision.expected_output,
-            "context_refs": list(decision.context_refs),
-        }
-    return {"kind": "conclude", "summary": decision.summary}
-
-
-def coordination_decision_digest(decision: CoordinationDecision) -> str:
-    """sha256 over the canonical parsed decision; shared by Orchestration and Control."""
-
-    canonical = json.dumps(
-        canonical_coordination_decision(decision),
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def durable_interaction_id(session_id: str, node_key: str) -> str:
@@ -409,4 +328,5 @@ __all__ = [
     "durable_interaction_payload",
     "durable_message_id",
     "parse_coordination_decision",
+    "protocol_facts",
 ]

@@ -40,7 +40,7 @@ def _executed_team() -> TeamSpec:
     return TeamSpec(
         id="team",
         members=_members(),
-        protocol=CollaborationProtocol(coordinator_id="reviewer"),
+        protocol=CollaborationProtocol(),
         workspace=SharedWorkspace(id="shared"),
     )
 
@@ -49,7 +49,7 @@ def _team() -> TeamSpec:
     return TeamSpec(
         id="team",
         members=_members(),
-        protocol=CollaborationProtocol(coordinator_id="reviewer"),
+        protocol=CollaborationProtocol(),
         workspace=SharedWorkspace(id="shared"),
     )
 

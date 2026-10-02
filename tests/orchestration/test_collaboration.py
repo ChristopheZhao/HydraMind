@@ -21,6 +21,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.interaction_state import durable_interaction_id, durable_message_id
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
@@ -31,7 +32,13 @@ from hydramind.harness import (
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
-from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec, UnexecutedProtocolError
+from hydramind.mas import (
+    ORCHESTRATOR_ACTOR_ID,
+    AgentSpec,
+    SharedWorkspace,
+    TeamSpec,
+    UnexecutedProtocolError,
+)
 from hydramind.memory import (
     AgentTurnMemoryObserver,
     InMemoryMemoryStore,
@@ -93,7 +100,7 @@ class _SeedRecordingHarness(ModelProvider):
 
     Lets the watershed test prove a PIPELINE member reads its predecessor's output
     while BROADCAST members stay independent. ``script`` optionally sequences a
-    role's content per episode (a coordinator that assigns, then concludes);
+    role's content per episode (an orchestrator that assigns, then concludes);
     unscripted roles say ``done-{role}``. ``seed_by_role`` keeps the LAST
     episode's seed; ``seeds_by_role`` keeps every episode's.
     """
@@ -151,6 +158,14 @@ def _parsed(content: str) -> Any:
         return json.loads(content)
     except ValueError:
         return content
+
+
+def _hub_seed(message: Message) -> tuple[str | None, str, Any]:
+    """(sender, header id, parsed body) of one orchestrator seed message (WP4d, R8)."""
+
+    header, body = message.content.split("\n", 1)
+    assert header.startswith("[message id: ") and header.endswith("]"), header
+    return (message.name, header[len("[message id: ") : -1], _parsed(body))
 
 
 async def _wired_team_request(
@@ -432,28 +447,30 @@ async def test_interaction_log_records_bounded_message_preview() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_topology_emits_handoff_to_coordinator() -> None:
-    # COORDINATOR: control is handed to the coordinator member -> AGENT_HANDOFF.
-    # PLAN-20260809-001 WP2a: the coordinator acts first and again after the
-    # assigned worker returns, so a handoff is emitted for each coordinator turn.
+async def test_autonomous_orchestration_emits_handoff_to_the_orchestrator() -> None:
+    # Autonomous orchestration (ADR-0013): control returns to the orchestrator's
+    # own turn -> AGENT_HANDOFF, attributed to the reserved orchestrator actor.
+    # The orchestrator acts first and again after the assigned sub-agent
+    # returns, so a handoff is emitted for each orchestrator turn. Its scripted
+    # lines are keyed by the node role ("coordinator" in the wired request).
     events = await _collect_team_events(
-        "coordinator",
+        "autonomous",
         members=(
             AgentSpec(id="writer", role="writer"),
-            AgentSpec(id="lead", role="lead"),
+            AgentSpec(id="helper", role="helper"),
         ),
         protocol={
-            "topology": "coordinator",
+            "orchestration": "autonomous",
+            "topology": "broadcast",
             "aggregation": "coordinator_summary",
-            "coordinator_id": "lead",
         },
-        script={"lead": [assignment("writer"), conclude("done")]},
+        script={"coordinator": [assignment("writer"), conclude("done")]},
     )
     handoffs = [e for e in events if e.kind is ObservationEventKind.AGENT_HANDOFF]
-    assert [e.actor for e in handoffs] == ["lead", "lead"]
-    assert [e.detail["handoff"] for e in handoffs] == ["coordinator", "coordinator"]
+    assert [e.actor for e in handoffs] == [ORCHESTRATOR_ACTOR_ID, ORCHESTRATOR_ACTOR_ID]
+    assert [e.detail["handoff"] for e in handoffs] == ["orchestrator", "orchestrator"]
     turns = [e for e in events if e.kind is ObservationEventKind.AGENT_TURN_STARTED]
-    assert [e.actor for e in turns] == ["lead", "writer", "lead"]
+    assert [e.actor for e in turns] == [ORCHESTRATOR_ACTOR_ID, "writer", ORCHESTRATOR_ACTOR_ID]
 
 
 @pytest.mark.asyncio
@@ -510,8 +527,8 @@ async def _run_team_topology(
 @pytest.mark.asyncio
 async def test_pipeline_member_reads_predecessor_output() -> None:
     # The watershed: protocol.topology=PIPELINE makes member N read member N-1's
-    # output (speaker-attributed via Message.name), driven solely by the kernel
-    # scheduler — not a flat fan-out.
+    # output (speaker-attributed via Message.name), driven solely by the protocol
+    # semantics (``hydramind.mas.protocol_semantics``) — not a flat fan-out.
     backend, _ = await _run_team_topology("pipeline")
     assert backend.seed_by_role["writer"] == ()  # first member has no predecessor
     reviewer_seed = backend.seed_by_role["reviewer"]
@@ -531,28 +548,31 @@ async def test_broadcast_members_stay_independent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> None:
-    # COORDINATOR topology (PLAN-20260809-001 WP2a): the coordinator acts first
-    # and its recorded assign selects ONE worker at a time; every worker return
-    # goes back to the coordinator, which reads all committed messages; its
-    # conclude ends the interaction and COORDINATOR_SUMMARY is that conclude's
-    # summary (distinct from COLLECT's all-member list). Declared order is
-    # (writer, reviewer, lead); the coordinator deliberately picks reviewer first.
+async def test_orchestrator_routes_sub_agents_and_summary_aggregation_reduces() -> None:
+    # Autonomous orchestration (PLAN-20260809-001 WP2a/WP4b, ADR-0013): the
+    # orchestrator's own turn acts first and its recorded assign selects ONE
+    # sub-agent at a time; every return goes back to the orchestrator, which
+    # reads all committed messages; its conclude ends the interaction and
+    # COORDINATOR_SUMMARY is that conclude's summary (distinct from COLLECT's
+    # all-member list). Declared roster order is (writer, reviewer); the
+    # orchestrator deliberately picks reviewer first. Its model effects run
+    # under the node's role ("coordinator"), its messages under the reserved
+    # actor id.
+    hub = ORCHESTRATOR_ACTOR_ID
     backend = _SeedRecordingHarness(
-        {"lead": [assignment("reviewer"), assignment("writer"), conclude("lead verdict")]}
+        {"coordinator": [assignment("reviewer"), assignment("writer"), conclude("lead verdict")]}
     )
 
     team = TeamSpec(
-        id="coordinator-team",
+        id="autonomous-team",
         members=(
             AgentSpec(id="writer", role="writer"),
             AgentSpec(id="reviewer", role="reviewer"),
-            AgentSpec(id="lead", role="lead"),
         ),
         protocol={
-            "topology": "coordinator",
+            "orchestration": "autonomous",
+            "topology": "broadcast",
             "aggregation": "coordinator_summary",
-            "coordinator_id": "lead",
         },
     )
     executor, request = await _wired_team_request(backend=backend, team=team)
@@ -560,37 +580,49 @@ async def test_coordinator_routes_workers_and_summary_aggregation_reduces() -> N
     result = await executor.invoke_team(request)
 
     results = result.invocation.raw["mas_team"]["results"]
-    assert [r["agent_id"] for r in results] == ["lead", "reviewer", "lead", "writer", "lead"]
-    # A worker reads exactly the coordinator's assign that admitted it (WP2b:
+    assert [r["agent_id"] for r in results] == [hub, "reviewer", hub, "writer", hub]
+    assert [r["role"] for r in results if r["agent_id"] == hub] == ["coordinator"] * 3
+    # A sub-agent reads exactly the orchestrator's assign that admitted it (WP2b:
     # relay-by-reference; nothing else is relayed here), never a peer's return;
-    # the coordinator reads every committed message so far, including each
-    # worker's return.
+    # the orchestrator reads every committed message so far, including each
+    # sub-agent's return.
     assert [(m.name, _parsed(m.content)) for m in backend.seed_by_role["reviewer"]] == [
-        ("lead", _parsed(assignment("reviewer"))),
+        (hub, _parsed(assignment("reviewer"))),
     ]
     assert [(m.name, _parsed(m.content)) for m in backend.seed_by_role["writer"]] == [
-        ("lead", _parsed(assignment("writer"))),
+        (hub, _parsed(assignment("writer"))),
     ]
-    # Committed coordinator content is the compact re-serialization of the
+    # Committed orchestrator content is the compact re-serialization of the
     # JSON it produced (agent_invocation.default_report_builder), so compare parsed.
+    # WP4d R8: the orchestrator reads each committed message under Control's
+    # durable id (a header line it can copy into ``context_refs``).
+    interaction_id = durable_interaction_id(request.session_id, request.node_key)
+
+    def _id(turn_index: int, sender: str) -> str:
+        return durable_message_id(interaction_id, turn_index, sender)
+
     assert [
-        [(m.name, _parsed(m.content)) for m in seed] for seed in backend.seeds_by_role["lead"]
+        [_hub_seed(m) for m in seed] for seed in backend.seeds_by_role["coordinator"]
     ] == [
         [],
-        [("lead", _parsed(assignment("reviewer"))), ("reviewer", "done-reviewer")],
         [
-            ("lead", _parsed(assignment("reviewer"))),
-            ("reviewer", "done-reviewer"),
-            ("lead", _parsed(assignment("writer"))),
-            ("writer", "done-writer"),
+            (hub, _id(0, hub), _parsed(assignment("reviewer"))),
+            ("reviewer", _id(1, "reviewer"), "done-reviewer"),
+        ],
+        [
+            (hub, _id(0, hub), _parsed(assignment("reviewer"))),
+            ("reviewer", _id(1, "reviewer"), "done-reviewer"),
+            (hub, _id(2, hub), _parsed(assignment("writer"))),
+            ("writer", _id(3, "writer"), "done-writer"),
         ],
     ]
 
-    # COORDINATOR_SUMMARY reduces the team result to the coordinator's conclude.
+    # COORDINATOR_SUMMARY reduces the team result to the orchestrator's conclude.
     aggregation = result.invocation.raw["mas_team"]["aggregation"]
     assert aggregation["strategy"] == "coordinator_summary"
-    assert aggregation["coordinator_id"] == "lead"
     assert aggregation["summary"] == "lead verdict"
+    assert "coordinator_id" not in aggregation
+    assert result.invocation.raw["mas_team"]["orchestrator_role"] == "coordinator"
 
 
 @pytest.mark.asyncio
@@ -637,10 +669,14 @@ async def test_debate_team_fails_closed_before_any_member_runs() -> None:
 
 
 @pytest.mark.asyncio
-async def test_vote_tallies_and_majority_picks_plurality_and_emits_agent_vote() -> None:
-    # 3 voters; two share a role -> same content -> same vote -> plurality.
-    events = await _collect_team_events(
-        "broadcast",
+async def test_vote_team_fails_closed_before_any_member_runs() -> None:
+    # PLAN-20260809-001 WP4c (2026-09-27): VOTE left the executed envelope like
+    # DEBATE (WP1) and DELEGATION (WP2b). Workflow admission (session start)
+    # fails closed on the team naming every unexecuted axis, so no executor is
+    # ever wired for it, no member harness call is recorded and no vote event exists.
+    backend = _SeedRecordingHarness()
+    team = TeamSpec(
+        id="mode-team",
         members=(
             AgentSpec(id="v1", role="yes"),
             AgentSpec(id="v2", role="yes"),
@@ -651,67 +687,23 @@ async def test_vote_tallies_and_majority_picks_plurality_and_emits_agent_vote() 
             "topology": "broadcast",
             "aggregation": "vote",
             "arbitration": "majority",
-            "vote_options": ("done-yes", "done-no"),
         },
     )
-    votes = [e for e in events if e.kind is ObservationEventKind.AGENT_VOTE]
-    # AGENT_VOTE emitted once per voter, attributed to the voter.
-    assert [e.actor for e in votes] == ["v1", "v2", "v3"]
-    assert votes[0].detail["vote"] == "done-yes"
-    # S3b: canonical vote rides alongside raw without removing the raw key.
-    assert votes[0].detail["vote_canonical"] == "done-yes"
-
-    backend, result = await _run_team(
-        members=(
-            AgentSpec(id="v1", role="yes"),
-            AgentSpec(id="v2", role="yes"),
-            AgentSpec(id="v3", role="no"),
-        ),
-        protocol={
-            "mode": "vote",
-            "topology": "broadcast",
-            "aggregation": "vote",
-            "arbitration": "majority",
-            "vote_options": ("done-yes", "done-no"),
-        },
+    with pytest.raises(UnexecutedProtocolError) as guard:
+        executor, request = await _wired_team_request(backend=backend, team=team)
+        await executor.invoke_team(request)
+    assert guard.value.violations == (
+        "mode='vote' is not executed",
+        "aggregation='vote' is not executed",
+        "arbitration='majority' is not executed",
     )
-    del backend
-    aggregation = result.invocation.raw["mas_team"]["aggregation"]
-    assert aggregation["strategy"] == "vote"
-    # Tally keys are CANONICAL vote values (not raw content.strip()).
-    assert aggregation["tally"] == {"done-yes": 2, "done-no": 1}
-    assert aggregation["winner"] == "done-yes"
-    assert aggregation["winner_count"] == 2
-    # S3b typed-derived keys: no tie, no invalid votes, all per-voter records.
-    assert aggregation["tie"] is False
-    assert aggregation["tied_options"] == []
-    assert aggregation["invalid"] == []
-    assert [v["agent_id"] for v in aggregation["votes"]] == ["v1", "v2", "v3"]
-    assert all(v["valid"] for v in aggregation["votes"])
-
-
-@pytest.mark.asyncio
-async def test_vote_majority_tie_without_admitted_decision_fails_closed() -> None:
-    # Canonical alpha-first ordering is not an admitted arbitration decision.
-    with pytest.raises(RuntimeError, match="tied vote"):
-        await _run_team(
-            members=(
-                AgentSpec(id="v1", role="bbb"),
-                AgentSpec(id="v2", role="aaa"),
-            ),
-            protocol={
-                "mode": "vote",
-                "topology": "broadcast",
-                "aggregation": "vote",
-                "arbitration": "majority",
-                "vote_options": ("done-aaa", "done-bbb"),
-            },
-        )
+    assert backend.seed_by_role == {}
+    assert not hasattr(ObservationEventKind, "AGENT_VOTE")
 
 
 @pytest.mark.asyncio
 async def test_delegation_team_fails_closed_before_any_member_runs() -> None:
-    # PLAN-20260809-001 WP2b (D1-a): DELEGATION/COORDINATOR was TEAM/COORDINATOR
+    # PLAN-20260809-001 WP2b (D1-a): DELEGATION named the member-led hub recipe
     # under a second label and left the executed envelope like DEBATE (WP1).
     # Workflow admission (session start) fails closed on the team, so no
     # executor is ever wired for it and no member harness call is recorded.
@@ -719,7 +711,7 @@ async def test_delegation_team_fails_closed_before_any_member_runs() -> None:
     team = TeamSpec(
         id="mode-team",
         members=(AgentSpec(id="delegate", role="delegate"), AgentSpec(id="boss", role="boss")),
-        protocol={"mode": "delegation", "topology": "coordinator", "coordinator_id": "boss"},
+        protocol={"mode": "delegation"},
     )
     with pytest.raises(UnexecutedProtocolError, match="mode='delegation' is not executed"):
         executor, request = await _wired_team_request(backend=backend, team=team)

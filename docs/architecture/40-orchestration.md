@@ -149,7 +149,7 @@ verify-good-enough and repair are agent decisions. The quality contract on
 `TaskContract.quality_contract` (loaded via
 `--quality-contract <path.json>`) supplies the semantic rubric. The
 `VerifierFeedbackEvaluator` gate MECHANISM remains (authorization, not a decision); on a
-verifier-failure gate the orchestrator asks the planner agent's `revise_plan` to repair,
+verifier-failure gate the orchestrator's planner (`revise_plan`) repairs,
 bounded only by a deterministic max-iterations safety guard.
 
 Direct OrchestratorAgent/GoalDrivenOrchestratorAgent construction does not implicitly
@@ -176,27 +176,30 @@ Native multi-agent collaboration is expressed with public contracts under
 
 - `AgentSpec` describes one role-bearing participant, including its declared
   tool subset.
-- `TeamSpec` groups agents and validates unique member ids plus coordinator
-  membership.
-- `CollaborationProtocol` describes routing and arbitration policy without
-  embedding prompts in code.
+- `TeamSpec` is the roster of sub-agents the orchestrator drives; member ids are
+  unique and may not claim the reserved orchestrator id.
+- `CollaborationProtocol` states the orchestration mode (`declared` |
+  `autonomous`), routing and arbitration policy without embedding prompts in code.
 - `SharedWorkspace` is a lightweight scoped identity/metadata marker for a team.
   (Its `artifact_refs`/`memory_refs` fields were removed in S102 — collaboration
-  data flows through the message-passing kernel seam, peer transcripts, not
-  workspace references.)
+  data flows through the interaction's committed messages, not workspace
+  references.)
 
 Goal-derived tasks carry these specs as typed fields (`PlanTaskSpec.agent` and
 `PlanTaskSpec.team`). Projection to `WorkflowNodeSpec.config` writes
 `mas_agent`/`mas_team` JSON and selects `execution_mode="team"` for teams. A team
-executes inside `NativeTeamExecutor`. The static recipes (TEAM/BROADCAST,
-TEAM/PIPELINE, VOTE/BROADCAST) advance through the S91 kernel scheduler
-(`select_strategy`/`select_next_turn`), each an interpreted `SchedulingStrategy`;
-the centralized adaptive recipe (TEAM/COORDINATOR) advances only through the
-Coordinator Agent's recorded decisions (§7.1). Node dispatch is type-directed via
-`NodeExecutionMode` (no magic-string `execution_mode` sniffing). DEBATE and
-DELEGATION stay declared in the ontology but are NOT executed: both fail closed at
-`require_executed_team` (PLAN-20260809-001 WP1 / WP2b, D1-a — DELEGATION named the
-same hub-and-spoke recipe under a second label).
+executes inside `NativeTeamExecutor` in one of two orchestration modes, both
+admitted by the same Control rules and evaluated by the same pure functions in
+`hydramind.mas.protocol_semantics` (ADR-0013). *Declared*: the recipe is fixed
+(TEAM/BROADCAST, TEAM/PIPELINE); the orchestrator executes it and sub-agents
+fill node content. *Autonomous*: the orchestrator's own turns assign one
+sub-agent at a time and conclude (§7.1). Node dispatch is type-directed via
+`NodeExecutionMode` (no magic-string `execution_mode` sniffing). DEBATE,
+DELEGATION and VOTE stay declared in the ontology but are NOT executed: all fail
+closed at `require_executed_team` (PLAN-20260809-001 WP1 / WP2b / WP4c); the
+member-led `coordinator` topology was removed in WP4b. Voting, if ever needed,
+is an aggregation option of the declared BROADCAST recipe (undecided allowed,
+next step decided by the orchestrator), not a mode.
 
 The legacy `config.subagents` / `execution_mode="subagent_group"` path was RETIRED
 (S98) — it is removed from source and fails closed; a node with an out-of-envelope
@@ -236,39 +239,43 @@ exist, and passes only those specs to the harness for the matching node. A
 workflow node that omits both declarations receives `[]`, and undeclared tool
 calls fail before any tool runner executes.
 
-### 7.1 Centralized adaptive recipe (TEAM/COORDINATOR)
+### 7.1 Autonomous orchestration (`orchestration: autonomous`)
 
-PLAN-20260809-001 WP2 makes the Coordinator Agent's own output the single source
-of the trajectory; nothing in Orchestration, Kernel or Control invents a decision.
+ADR-0013 (PLAN-20260809-001 WP2/WP4b): the session orchestrator is the only hub.
+Its own episode produces every `assign`/`conclude` of a team node; nothing in
+Orchestration or Control invents a decision, and no roster member is a hub.
 
-- **Coordinator-first.** With no decision recorded, only the coordinator is
-  admissible. It reads the task and every committed message of the interaction.
-- **One decision fact.** A coordinator turn's committed content must parse
-  (`orchestration/coordination_projection.py`) to exactly one of
+- **Orchestrator-first.** With no decision recorded, only the orchestrator is
+  admissible (reserved actor id `ORCHESTRATOR_ACTOR_ID`, run as a child episode
+  under the node's role and instructions plus `builtin_prompts/orchestrator.py`).
+  It reads the task and every committed message of the interaction.
+- **One decision fact.** Its committed content must parse
+  (`hydramind.mas.coordination_decision`) to exactly one of
   `{"assignment": {target, instruction, expected_output?, context_refs?}}` or
   `{"conclude": {summary}}`. Control re-parses the same bytes and records a
   `DurableCoordinationDecision` in the same atomic write as the turn; anything
-  else (empty, prose, unknown or self target, uncommitted ref) is rejected with
-  zero writes and fails the interaction. There is no fallback actor.
-- **Assign admits exactly its target** at `producer_turn_index + 1`; consumption
-  is derived from that worker's COMPLETED turn, never stored. A consumed assign
-  admits only the coordinator again (hub-only return; no worker-to-worker
-  channel, no handoff of control).
-- **Worker visibility.** A worker's seed is the task input, the coordinator
-  message carrying its assign, and the committed messages that assign names in
-  `context_refs`, verbatim and in the listed order. A peer's output is visible
-  only if the coordinator relayed it (inline or by reference).
-- **Return edge.** The worker's `DurableMessage.in_reply_to` is the id of the
-  coordinator message that carried its assign (derived; no new durable field).
+  else (empty, prose, non-roster target, uncommitted ref) is rejected with zero
+  writes and fails the interaction. There is no fallback actor.
+- **Roster rule.** `assign` names only a member the admitted plan declares; a new
+  sub-agent enters only through an admitted workflow revision (`revise_plan`).
+- **Assign admits exactly its target**; consumption is derived from that
+  sub-agent's COMPLETED turn, never stored. A consumed assign admits only the
+  orchestrator again (hub-only return; no sub-agent-to-sub-agent channel).
+- **Leaf sub-agents.** A sub-agent's seed is the task input, the orchestrator
+  message carrying its assign and that assign's `context_refs` originals,
+  verbatim and in order. It cannot carry a decision, cannot end the interaction,
+  and cannot spawn or assign: Control rejects any child admission whose
+  requesting parent is a child attempt (`SessionService.admit_child_execution`).
+- **Return edge.** The sub-agent's `DurableMessage.in_reply_to` is the id of the
+  orchestrator message that carried its assign (derived; no new durable field).
 - **Conclude-driven completion.** The interaction completes only when the latest
   decision is a `conclude` produced by the last committed turn;
-  `CoordinatorOutcome.summary` is that conclude's summary. Membership counts
-  never complete an adaptive interaction (they remain the static recipes' rule).
+  `CoordinatorOutcome.summary` is that summary. Membership counts never complete
+  an autonomous interaction (they remain the declared recipes' rule).
 - **Resume from decisions.** A fresh attempt reloads COMPLETED turns and the
   recorded decisions and executes exactly the pending operation: the assigned
-  worker, the coordinator's next turn, or — after a committed conclude — the
-  completion commit alone. No `SchedulingStrategy.next_turn` is consulted; the
-  kernel raises `AdaptiveRecipeError` if one is.
+  sub-agent, the orchestrator's next turn, or — after a committed conclude — the
+  completion commit alone.
 - **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
   it may never fabricate a conclude (see ADR-0008 addendum).
 
@@ -288,8 +295,8 @@ of the trajectory; nothing in Orchestration, Kernel or Control invents a decisio
 - **Parallel node execution** — workflow nodes are scheduled one at a time in P0; concurrency is P1.
 - **Replanning** — orchestrator does not re-derive the blueprint; that's P2.
 - **Full protocol engine** — S53a/S53b establish typed native MAS specs and a
-  collaboration executor bridge. Rich protocol execution for
-  debate/vote/arbitrated routing is a later slice.
+  collaboration executor bridge. Debate and arbitrated routing are not executed
+  (DP-20260815-001); VOTE left the envelope as a mode (ADR-0013, WP4c).
 
 ## 10. Heritage Diff vs Reference Project
 

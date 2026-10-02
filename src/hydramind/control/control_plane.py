@@ -49,7 +49,7 @@ from hydramind.control.states import (
     NodeStatus,
     SessionStatus,
 )
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
+from hydramind.mas.protocol_outcomes import CoordinatorOutcome
 
 __all__ = [
     "ControlPlane",
@@ -371,7 +371,6 @@ class ControlPlane:
         *,
         interaction_id: str,
         execution_id: str,
-        vote: VoteOutcome | None = None,
         coordinator: CoordinatorOutcome | None = None,
     ) -> DurableInteraction:
         """Atomically complete a team from fully gated child facts."""
@@ -380,7 +379,6 @@ class ControlPlane:
             session_id,
             interaction_id=interaction_id,
             execution_id=execution_id,
-            vote=vote,
             coordinator=coordinator,
         )
 

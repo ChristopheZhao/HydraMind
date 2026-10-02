@@ -21,16 +21,33 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.interaction_state import TurnStatus
 from hydramind.control.store import InMemorySessionStore
-from hydramind.kernel.contracts import TurnStatus
 
 NODE_KEY = "collaborate"
 
 
 def _blueprint() -> WorkflowBlueprint:
+    # WP4d (G-02): a "team" interaction needs a team node its labels restate.
     return WorkflowBlueprint(
         name="turn-lease-wf",
-        nodes=(WorkflowNodeSpec(key=NODE_KEY, role="coordinator"),),
+        nodes=(
+            WorkflowNodeSpec(
+                key=NODE_KEY,
+                role="coordinator",
+                config={
+                    "execution_mode": "team",
+                    "mas_team": {
+                        "id": "team",
+                        "members": [
+                            {"id": "writer", "role": "writer"},
+                            {"id": "reviewer", "role": "reviewer"},
+                        ],
+                        "protocol": {"topology": "pipeline"},
+                    },
+                },
+            ),
+        ),
     )
 
 

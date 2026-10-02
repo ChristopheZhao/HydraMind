@@ -1,7 +1,7 @@
 """PLAN-20260809-001 WP1 group A: planner ingestion states semantics or fails closed.
 
 Model output must declare ``role``, ``execution_mode`` and, for a team, the full
-``protocol`` (mode / topology / aggregation / arbitration). A miss goes through the
+``protocol`` (orchestration / mode / topology / aggregation / arbitration). A miss goes through the
 EXISTING one-shot semantic repair pass (PLAN-002 ``phase="semantic_repair"``); a
 second miss raises ``ValueError`` and the plan is not executable. Nothing here
 infers a value from description or falls back to a default.
@@ -19,6 +19,7 @@ from hydramind.orchestration.planning_payloads import execution_plan_from_payloa
 from hydramind.testing import MockProvider, ScriptedTurn
 
 _PROTOCOL: dict[str, Any] = {
+    "orchestration": "declared",
     "mode": "team",
     "topology": "broadcast",
     "aggregation": "collect",
@@ -55,13 +56,13 @@ def test_explicit_role_mode_and_protocol_project() -> None:
     assert task.team is not None
     assert task.team.protocol.model_dump(mode="json") == {
         **_PROTOCOL,
-        "coordinator_id": None,
-        "vote_options": [],
         "metadata": {},
     }
 
 
-@pytest.mark.parametrize("axis", ["mode", "topology", "aggregation", "arbitration"])
+@pytest.mark.parametrize(
+    "axis", ["orchestration", "mode", "topology", "aggregation", "arbitration"]
+)
 def test_partial_protocol_names_the_missing_axis(axis: str) -> None:
     protocol = {key: value for key, value in _PROTOCOL.items() if key != axis}
     task = _team_task(team={**_team_task()["team"], "protocol": protocol})

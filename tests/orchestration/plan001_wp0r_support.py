@@ -8,8 +8,8 @@ the test process:
 
 * :class:`ScriptedTeamProvider` — the model seam. It records every child model
   effect (actor, peer messages seen, produced content) in arrival order and lets
-  a test script what the Coordinator Agent "says" (an assignment, a conclude, a
-  malformed decision) per episode.
+  a test script what the orchestrator "says" on its team turns (an assignment, a
+  conclude, a malformed decision) per episode.
 * :class:`RecordingHarness` — a subclass of the production
   ``HydraMindExecutionHarness`` that records every child episode it runs (so the
   recursive-harness path is observable) and can kill a named worker before its
@@ -18,10 +18,13 @@ the test process:
   exact ``(actor, turn_index)`` admission, or before the completion commit —
   the crash windows the R-07 resume cases need (PLAN-001 WP2b).
 
-Under D1-a (PLAN-001 WP2b) the retired ``delegation/coordinator`` label is gone;
-the second hub recipe is the same ``TEAM/COORDINATOR`` recipe with ``collect``
-aggregation (no typed coordinator outcome), so every hub assertion still runs
-over two recipes.
+Under ADR-0013 (PLAN-001 WP4b) the hub is the session orchestrator itself: the
+team node's assign/conclude turns are the orchestrator's own child episodes,
+recorded under the reserved actor id ``ORCHESTRATOR`` with the node's role. The
+roster holds only the two sub-agents; the one executed hub recipe is
+``team/autonomous`` (``orchestration="autonomous"``, ``coordinator_summary``).
+The node's role is set to the same string as the hub actor id so the model seam
+records the orchestrator's effects under that id.
 
 No scheduler or Control helper is called directly by the RED assertions; these
 helpers only observe.
@@ -57,11 +60,12 @@ from hydramind.harness import (
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
-from hydramind.mas import AgentSpec, CollaborationProtocol, TeamSpec
+from hydramind.mas import ORCHESTRATOR_ACTOR_ID, AgentSpec, CollaborationProtocol, TeamSpec
 from hydramind.orchestration.agent import (
     ExecutionHarnessDependencies,
     OrchestratorAgent,
 )
+from hydramind.orchestration.builtin_prompts.orchestrator import MESSAGE_ID_HEADER_TEMPLATE
 from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
     HydraMindExecutionHarness,
@@ -69,30 +73,31 @@ from hydramind.orchestration.execution_harness import (
 
 NODE_KEY = "collaborate"
 TEAM_ID = "hub-team"
-COORDINATOR = "coordinator"
+ORCHESTRATOR = ORCHESTRATOR_ACTOR_ID
 WORKER_A = "worker_a"
 WORKER_B = "worker_b"
 WORKERS = (WORKER_A, WORKER_B)
 
-TEAM_COORDINATOR = "team/coordinator"
-TEAM_COORDINATOR_COLLECT = "team/coordinator/collect"
-HUB_RECIPES = (TEAM_COORDINATOR, TEAM_COORDINATOR_COLLECT)
+TEAM_AUTONOMOUS = "team/autonomous"
+HUB_RECIPES = (TEAM_AUTONOMOUS,)
 
 ProbeFn = Callable[[str], Awaitable[dict[str, Any]]]
+ScriptLine = str | Callable[[list[Message]], str]
+"""What a scripted actor says: a fixed line, or a function of the seed it was handed."""
 
 
 class HardCrash(BaseException):
     """A killed worker: not an ``Exception`` so no fail handler runs."""
 
 
-# --- Coordinator Agent output --------------------------------------------------
+# --- orchestrator output --------------------------------------------------------
 
 
 def assignment(target: str, instruction: str = "solve the delegated task") -> str:
-    """What a Coordinator Agent would say to pick ONE worker.
+    """What the orchestrator says to pick ONE sub-agent.
 
     Emits the canonical shape the typed projection parses (PLAN-001 WP2a,
-    ``hydramind.control.interaction_state.parse_coordination_decision``):
+    ``hydramind.mas.coordination_decision.parse_coordination_decision``):
     ``target`` AND ``instruction`` are required. No RED asserts on the field
     names, only on which actors then act.
     """
@@ -102,14 +107,35 @@ def assignment(target: str, instruction: str = "solve the delegated task") -> st
     )
 
 
-def conclude(summary: str = "coordinator concluded the interaction") -> str:
-    """What a Coordinator Agent would say to finish the interaction."""
+def conclude(summary: str = "orchestrator concluded the interaction") -> str:
+    """What the orchestrator says to finish the interaction."""
 
     return json.dumps({"conclude": {"summary": summary}}, sort_keys=True)
 
 
 def default_output(actor: str) -> str:
     return f"done-{actor}"
+
+
+def header_message_id(content: str) -> str | None:
+    """The durable id a hub-seed message shows in its header line, or ``None`` (WP4d, R8)."""
+
+    prefix, suffix = MESSAGE_ID_HEADER_TEMPLATE.split("{message_id}")
+    first = content.split("\n", 1)[0]
+    if first.startswith(prefix) and first.endswith(suffix) and len(first) > len(prefix + suffix):
+        return first[len(prefix) : len(first) - len(suffix)]
+    return None
+
+
+def seen_message_id(messages: list[Message], sender: str) -> str:
+    """The id the orchestrator's OWN seed shows for ``sender``'s latest committed message."""
+
+    for message in reversed(messages):
+        if message.role is MessageRole.ASSISTANT and message.name == sender:
+            found = header_message_id(message.content)
+            if found is not None:
+                return found
+    raise LookupError(f"the seed shows no message id for {sender!r}")
 
 
 # --- effect log ---------------------------------------------------------------
@@ -124,6 +150,7 @@ class EffectRecord:
     turn_index: int | None = None
     content: str = ""
     peer_messages: tuple[tuple[str, str], ...] = ()
+    messages: tuple[tuple[str, str, str], ...] = ()
     claim: dict[str, Any] = field(default_factory=dict)
 
 
@@ -144,8 +171,8 @@ class EffectLog:
 
         return tuple(record.actor for record in self.of_kind("model"))
 
-    def worker_model_actors(self, coordinator: str = COORDINATOR) -> tuple[str, ...]:
-        return tuple(actor for actor in self.model_actors() if actor != coordinator)
+    def worker_model_actors(self, hub: str = ORCHESTRATOR) -> tuple[str, ...]:
+        return tuple(actor for actor in self.model_actors() if actor != hub)
 
     def model_effects(self, actor: str) -> tuple[EffectRecord, ...]:
         return tuple(record for record in self.of_kind("model") if record.actor == actor)
@@ -157,6 +184,11 @@ class EffectLog:
             tuple(content for _sender, content in record.peer_messages)
             for record in self.model_effects(actor)
         )
+
+    def messages_seen_by(self, actor: str) -> tuple[tuple[tuple[str, str, str], ...], ...]:
+        """Per episode of ``actor``: EVERY message it started from, as (role, sender, content)."""
+
+        return tuple(record.messages for record in self.model_effects(actor))
 
     def peer_senders_seen_by(self, actor: str) -> tuple[tuple[str, ...], ...]:
         return tuple(
@@ -180,8 +212,9 @@ class EffectLog:
 class ScriptedTeamProvider(ModelProvider):
     """Records every child model effect and scripts what each actor says.
 
-    ``role`` on ``complete`` is the member's declared role; hub teams declare
-    ``role == id`` so the recorded actor IS the member id.
+    ``role`` on ``complete`` is the actor's declared role; hub teams declare
+    ``role == id`` for every sub-agent and the node's role is ``ORCHESTRATOR``,
+    so the recorded actor IS the actor id.
     """
 
     name = "plan001-wp0r-provider"
@@ -190,11 +223,11 @@ class ScriptedTeamProvider(ModelProvider):
         self,
         *,
         log: EffectLog,
-        script: dict[str, Iterable[str]] | None = None,
+        script: dict[str, Iterable[ScriptLine]] | None = None,
         probe: ProbeFn | None = None,
     ) -> None:
         self._log = log
-        self._script: dict[str, deque[str]] = {
+        self._script: dict[str, deque[ScriptLine]] = {
             actor: deque(lines) for actor, lines in (script or {}).items()
         }
         self._probe = probe
@@ -218,13 +251,18 @@ class ScriptedTeamProvider(ModelProvider):
         )
         claim = await self._probe(actor) if self._probe is not None else {}
         queued = self._script.get(actor)
-        content = queued.popleft() if queued else default_output(actor)
+        line: ScriptLine = queued.popleft() if queued else default_output(actor)
+        content = line(messages) if callable(line) else line
         self._log.append(
             EffectRecord(
                 kind="model",
                 actor=actor,
                 content=content,
                 peer_messages=peers,
+                messages=tuple(
+                    (message.role.value, message.name or "", message.content)
+                    for message in messages
+                ),
                 claim=claim,
             )
         )
@@ -298,29 +336,20 @@ def hub_members(*ids: str) -> tuple[AgentSpec, ...]:
     return tuple(AgentSpec(id=member_id, role=member_id) for member_id in ids)
 
 
-def hub_team(recipe: str, *, coordinator: str = COORDINATOR) -> TeamSpec:
-    """The centralized hub-and-spoke recipe under test: members [C, A, B]."""
+def hub_team(recipe: str) -> TeamSpec:
+    """The autonomous recipe under test: roster [A, B], hub = the orchestrator."""
 
-    if recipe == TEAM_COORDINATOR:
-        protocol = CollaborationProtocol(
-            mode="team",
-            topology="coordinator",
-            aggregation="coordinator_summary",
-            coordinator_id=coordinator,
-        )
-    elif recipe == TEAM_COORDINATOR_COLLECT:
-        protocol = CollaborationProtocol(
-            mode="team",
-            topology="coordinator",
-            aggregation="collect",
-            coordinator_id=coordinator,
-        )
-    else:
+    if recipe != TEAM_AUTONOMOUS:
         raise ValueError(f"unknown hub recipe {recipe!r}")
     return TeamSpec(
         id=TEAM_ID,
-        members=hub_members(coordinator, WORKER_A, WORKER_B),
-        protocol=protocol,
+        members=hub_members(WORKER_A, WORKER_B),
+        protocol=CollaborationProtocol(
+            orchestration="autonomous",
+            mode="team",
+            topology="broadcast",
+            aggregation="coordinator_summary",
+        ),
     )
 
 
@@ -330,7 +359,7 @@ def blueprint(team: TeamSpec, *, name: str = "plan001-wp0r") -> WorkflowBlueprin
         nodes=(
             WorkflowNodeSpec(
                 key=NODE_KEY,
-                role="coordinator",
+                role=ORCHESTRATOR,
                 gate_policy=BUILTIN_NO_GATE_POLICY,
                 config={
                     "execution_mode": "team",
@@ -484,7 +513,7 @@ def _probe_for(hub: HubSession) -> ProbeFn:
 async def run_attempt(
     hub: HubSession,
     *,
-    script: dict[str, Iterable[str]] | None = None,
+    script: dict[str, Iterable[ScriptLine]] | None = None,
     crash_actors: Iterable[str] = (),
     crash_before_admission: Iterable[str] = (),
     crash_before_admission_at: Iterable[tuple[str, int]] = (),
@@ -498,7 +527,7 @@ async def run_attempt(
     (a durable PENDING turn with a lease exists). ``crash_before_admission``
     kills the parent before the named worker is even claimed (no durable turn);
     ``crash_before_admission_at`` does the same for one exact ``(actor,
-    turn_index)`` claim (e.g. the coordinator's SECOND admission, after the
+    turn_index)`` claim (e.g. the orchestrator's SECOND admission, after the
     assigned worker committed). ``crash_before_completion`` kills the parent
     after the last child commit and before the completion commit.
     """
@@ -538,7 +567,7 @@ async def run_attempt(
 async def run_fresh_hub(
     team: TeamSpec,
     *,
-    script: dict[str, Iterable[str]] | None = None,
+    script: dict[str, Iterable[ScriptLine]] | None = None,
     crash_actors: Iterable[str] = (),
 ) -> tuple[HubSession, AttemptRun]:
     hub = await open_hub_session(team)
@@ -580,11 +609,10 @@ def durable_summary(interaction: DurableInteraction | None) -> dict[str, Any]:
 
 
 __all__ = [
-    "COORDINATOR",
     "HUB_RECIPES",
     "NODE_KEY",
-    "TEAM_COORDINATOR",
-    "TEAM_COORDINATOR_COLLECT",
+    "ORCHESTRATOR",
+    "TEAM_AUTONOMOUS",
     "TEAM_ID",
     "WORKERS",
     "WORKER_A",
@@ -595,6 +623,7 @@ __all__ = [
     "HardCrash",
     "HubSession",
     "RecordingHarness",
+    "ScriptLine",
     "ScriptedTeamProvider",
     "assignment",
     "blueprint",
@@ -602,9 +631,11 @@ __all__ = [
     "default_output",
     "durable_summary",
     "gate_fn",
+    "header_message_id",
     "hub_members",
     "hub_team",
     "open_hub_session",
     "run_attempt",
     "run_fresh_hub",
+    "seen_message_id",
 ]

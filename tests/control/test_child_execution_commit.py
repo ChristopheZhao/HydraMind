@@ -27,14 +27,26 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.interaction_state import TurnStatus
 from hydramind.control.states import ToolExecutionStatus
 from hydramind.gating import GateRegistry
-from hydramind.kernel.contracts import TurnStatus
 
 NODE_KEY = "collaborate"
 HARNESS_ID = "HydraMindExecutionHarness"
 CHILD_TRACE_ID = "trace-parent:child:0:writer"
 CHILD_LEASE_TOKEN = "turn-lease-wp2"
+
+
+# WP4d (G-02): the interaction kind is derived from the admitted node, so a
+# "team" admission needs a team node whose ``mas_team`` the labels restate.
+_TEAM_NODE_CONFIG: dict[str, Any] = {
+    "execution_mode": "team",
+    "mas_team": {
+        "id": "team-a",
+        "members": [{"id": "writer", "role": "writer"}],
+        "protocol": {"topology": "pipeline"},
+    },
+}
 
 
 def _blueprint() -> WorkflowBlueprint:
@@ -45,6 +57,7 @@ def _blueprint() -> WorkflowBlueprint:
                 key=NODE_KEY,
                 role="coordinator",
                 gate_policy=BUILTIN_NO_GATE_POLICY,
+                config=_TEAM_NODE_CONFIG,
             ),
         ),
     )

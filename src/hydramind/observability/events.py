@@ -36,7 +36,6 @@ class ObservationEventKind(StrEnum):
     AGENT_TURN_COMPLETED = "agent_turn_completed"
     AGENT_MESSAGE_SENT = "agent_message_sent"
     AGENT_HANDOFF = "agent_handoff"
-    AGENT_VOTE = "agent_vote"
     TOOL_DRAIN_ROUND = "tool_drain_round"
     TOOL_CALL_STARTED = "tool_call_started"
     TOOL_CALL_COMPLETED = "tool_call_completed"

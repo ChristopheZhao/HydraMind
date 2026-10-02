@@ -26,6 +26,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.interaction_state import InteractionStatus, TurnStatus
 from hydramind.control.store import InMemorySessionStore
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
@@ -37,7 +38,6 @@ from hydramind.harness import (
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
-from hydramind.kernel.contracts import InteractionStatus, TurnStatus
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.collaboration import (

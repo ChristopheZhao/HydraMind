@@ -15,7 +15,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
-from hydramind.kernel.contracts import TurnStatus
+from hydramind.control.interaction_state import TurnStatus
 
 NODE_KEY = "collaborate"
 INTERACTION_KIND = "team"
@@ -23,10 +23,22 @@ HARNESS_ID = "HydraMindExecutionHarness"
 LEASE_TOKEN = "lease-s4-wp1"
 
 
+# WP4d (G-02): the interaction kind is derived from the admitted node, so a
+# "team" admission needs a team node whose ``mas_team`` the labels restate.
+_TEAM_NODE_CONFIG: dict[str, Any] = {
+    "execution_mode": "team",
+    "mas_team": {
+        "id": "team-a",
+        "members": [{"id": "writer", "role": "writer"}],
+        "protocol": {"topology": "pipeline"},
+    },
+}
+
+
 def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="s4-child-admission",
-        nodes=(WorkflowNodeSpec(key=NODE_KEY, role="coordinator"),),
+        nodes=(WorkflowNodeSpec(key=NODE_KEY, role="coordinator", config=_TEAM_NODE_CONFIG),),
     )
 
 

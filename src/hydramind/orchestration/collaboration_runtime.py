@@ -6,77 +6,70 @@ from dataclasses import dataclass
 from typing import Any
 
 from hydramind.control.interaction_state import (
-    CoordinationDecisionKind,
     DurableInteraction,
     durable_message_id,
+    protocol_facts,
 )
 from hydramind.harness.base import Message
-from hydramind.kernel import Interaction, InteractionStatus, select_strategy
-from hydramind.kernel.contracts import Message as InteractionMessage
-from hydramind.kernel.contracts import MessageRole as InteractionMessageRole
-from hydramind.kernel.contracts import Turn as InteractionTurn
-from hydramind.kernel.contracts import TurnStatus as InteractionTurnStatus
-from hydramind.mas import AgentSpec, CollaborationTopology, TeamSpec
+from hydramind.mas import (
+    ORCHESTRATOR_ACTOR_ID,
+    AgentSpec,
+    CollaborationTopology,
+    TeamSpec,
+    require_executed_team,
+)
+from hydramind.mas.coordination_decision import (
+    CoordinationAssignment,
+    coordination_decision_digest,
+    parse_coordination_decision,
+)
+from hydramind.mas.protocol_semantics import (
+    COMPLETED,
+    DecisionFact,
+    MessageFact,
+    ProtocolFacts,
+    TurnFact,
+    enabled_slots,
+    reply_target,
+)
 from hydramind.orchestration.collaboration_interaction import (
     harness_message_from_interaction,
+    orchestrator_seed_message,
     team_turn_detail,
-)
-from hydramind.orchestration.coordination_projection import (
-    CoordinationAssignment,
-    project_coordination_decision,
 )
 
 
 @dataclass(frozen=True)
 class NativeTeamScheduledTurn:
-    """One scheduled native team member turn ready for execution."""
+    """One enabled turn ready for execution: a roster sub-agent or the orchestrator."""
 
-    member: AgentSpec
+    actor: AgentSpec
+    turn_index: int
     turn_detail: dict[str, Any]
     seed_messages: tuple[Message, ...]
-    is_coordinator_handoff: bool
+    is_orchestrator_turn: bool
     workspace_id: str | None
-    _turn: InteractionTurn
-
-    @property
-    def is_coordinator_turn(self) -> bool:
-        """True when this turn's outcome must carry a coordination decision."""
-
-        return self.is_coordinator_handoff
-
-
-@dataclass(frozen=True)
-class RecordedDecision:
-    """The loop's view of one recorded coordination decision.
-
-    ``context_refs`` are the committed message ids the coordinator named for
-    relay-by-reference (PLAN-20260809-001 WP2b); they are re-read from the
-    producer's committed content, never from a stored field.
-    """
-
-    producer_turn_index: int
-    kind: CoordinationDecisionKind
-    target_agent_id: str | None
-    context_refs: tuple[str, ...] = ()
 
 
 class NativeTeamInteractionRuntime:
-    """Advance one team interaction.
+    """Advance one team interaction over its facts view (PLAN-20260809-001 WP4a/WP4b).
 
-    Static recipes (BROADCAST / PIPELINE / VOTE) advance through the pure kernel
-    scheduler. The centralized adaptive recipe (topology COORDINATOR) advances
-    ONLY through the coordinator's recorded decisions (PLAN-20260809-001 WP2a):
-    no decision -> the coordinator acts; an unconsumed ``assign`` -> its target
-    acts; a consumed ``assign`` -> the coordinator acts again; ``conclude`` ->
-    the loop stops. The scheduler is never consulted for the next actor.
+    The runtime holds the same frozen facts Control records and asks
+    ``hydramind.mas.protocol_semantics`` ONCE per step who is enabled; it never
+    derives an actor itself. A multi-element enabled set (BROADCAST) is
+    resolved by declared order — a scheduling choice, not a rule (ruling D2).
+    Autonomous orchestration (ADR-0013) advances only through the recorded
+    ``assign``/``conclude`` facts the orchestrator's own turns produce;
+    ``orchestrator`` is that actor's spec (reserved id ``ORCHESTRATOR_ACTOR_ID``).
 
-    Visibility (WP2b): the coordinator reads every committed message; a worker
-    reads exactly the coordinator message carrying the ``assign`` that admits
-    it plus the committed messages that ``assign`` names in ``context_refs``,
-    verbatim and in the listed order — never a peer's output the coordinator
-    did not relay. Message ids follow Control's durable scheme
-    (``durable_message_id``) so refs resolve identically in fresh and resumed
-    runs.
+    Visibility is a private orchestration rule (ruling D3): the orchestrator
+    reads every committed message; a sub-agent reads exactly the orchestrator
+    message carrying the ``assign`` that admits it plus that assign's
+    ``context_refs`` originals, verbatim and in order; PIPELINE members read
+    their predecessors; BROADCAST members read nothing. Message ids
+    follow Control's ``durable_message_id`` so refs resolve identically on resume;
+    the orchestrator's seed shows each id as a header line so its ``context_refs``
+    can name it (WP4d, R8).
     """
 
     def __init__(
@@ -84,36 +77,28 @@ class NativeTeamInteractionRuntime:
         *,
         team: TeamSpec,
         interaction_id: str,
-        seed_turns: tuple[InteractionTurn, ...] = (),
-        seed_messages: tuple[InteractionMessage, ...] = (),
-        seed_decisions: tuple[RecordedDecision, ...] = (),
+        facts: ProtocolFacts | None = None,
+        orchestrator: AgentSpec | None = None,
     ) -> None:
+        require_executed_team(team)
+        facts = ProtocolFacts() if facts is None else facts
         self._team = team
-        self._members_by_id = {member.id: member for member in team.members}
-        self._strategy = select_strategy(team.protocol)
-        self._decisions: list[RecordedDecision] = list(seed_decisions)
-        # Reconstructing from durable state PRE-SEEDS completed turns/messages so
-        # the SAME deterministic scheduler advances to the next not-yet-completed
-        # turn (S5b resume). The frozen kernel Interaction is built once, fully,
-        # so its _validate_consistency invariant runs over the seeded state and
-        # fails loudly if a durable record can't satisfy it.
-        self._interaction = Interaction(
-            id=interaction_id,
-            team_id=team.id,
-            member_ids=tuple(self._members_by_id),
-            protocol=team.protocol,
-            messages=seed_messages,
-            turns=seed_turns,
-            status=InteractionStatus.RUNNING,
-            workspace_id=team.workspace.id if team.workspace is not None else None,
-        )
-        self._is_coordinator_topology = (
-            team.protocol.topology is CollaborationTopology.COORDINATOR
-        )
-        if self._is_coordinator_topology and team.protocol.coordinator_id is None:
-            raise ValueError("coordinator topology requires a coordinator_id")
-        if not self._is_coordinator_topology and self._decisions:
-            raise ValueError("static recipes carry no coordination decisions")
+        self._members = tuple(member.id for member in team.members)
+        self._actors_by_id = {member.id: member for member in team.members}
+        self._interaction_id = interaction_id
+        self._workspace_id = team.workspace.id if team.workspace is not None else None
+        self._autonomous = team.protocol.orchestration == "autonomous"
+        if self._autonomous:
+            if orchestrator is None or orchestrator.id != ORCHESTRATOR_ACTOR_ID:
+                raise ValueError(
+                    "autonomous orchestration requires the orchestrator's AgentSpec "
+                    f"under the reserved id {ORCHESTRATOR_ACTOR_ID!r}"
+                )
+            self._actors_by_id[ORCHESTRATOR_ACTOR_ID] = orchestrator
+        elif facts.decisions:
+            raise ValueError("declared recipes carry no coordination decisions")
+        self._order = tuple(self._actors_by_id)
+        self._facts = facts
 
     @classmethod
     def seed_from_durable(
@@ -121,281 +106,165 @@ class NativeTeamInteractionRuntime:
         *,
         team: TeamSpec,
         interaction: DurableInteraction,
+        orchestrator: AgentSpec | None = None,
     ) -> NativeTeamInteractionRuntime:
-        """Reconstruct an in-memory runtime from a durable interaction (S5b).
+        """Reconstruct the runtime from a durable interaction (S5b resume).
 
-        Only COMPLETED durable turns (and their authoritative messages) are
-        reloaded, so a static recipe's scheduler treats them as already-acted
-        and ``next_turn`` returns the NEXT not-yet-completed turn. Already-
-        completed turns are NOT re-run (no repeated tool side effects /
-        authoritative messages); their messages are reloaded as visible context
-        for the remaining members. For the adaptive recipe the Control-recorded
-        ``decisions`` are reloaded as well, so the pending operation is read
-        from the facts (PLAN-20260809-001 WP2a/WP2b) and never re-derived: a
-        fresh attempt after ``assign`` runs exactly the target, after the
-        target's commit returns to the coordinator, and after ``conclude``
-        commits completion without any child effect.
+        Only COMPLETED durable turns (their authoritative messages, and the
+        decisions they produced) are reloaded, so the same protocol functions
+        resolve the exact pending operation — the assigned sub-agent, the
+        orchestrator's next turn, or nothing after a committed ``conclude`` —
+        and already-completed turns are never re-run.
         """
 
-        members_by_id = {member.id: member for member in team.members}
-        completed = sorted(
-            (
-                turn
-                for turn in interaction.turns
-                if turn.status is InteractionTurnStatus.COMPLETED
-            ),
-            key=lambda turn: turn.turn_index,
-        )
-        seed_turns: list[InteractionTurn] = []
-        seed_messages: list[InteractionMessage] = []
-        for turn in completed:
-            if turn.agent_id not in members_by_id:
+        runtime = cls(team=team, interaction_id=interaction.id, orchestrator=orchestrator)
+        durable = protocol_facts(interaction)
+        completed = frozenset(turn.turn_index for turn in durable.turns if turn.status == COMPLETED)
+        for turn in durable.turns:
+            if turn.turn_index in completed and turn.agent_id not in runtime._actors_by_id:
                 raise ValueError(
                     f"durable turn agent_id {turn.agent_id!r} is not a current "
-                    f"team member; cannot reconstruct interaction {interaction.id!r}"
+                    f"team actor; cannot reconstruct interaction {interaction.id!r}"
                 )
-            turn_messages = tuple(
-                InteractionMessage(
-                    id=message.id,
-                    interaction_id=interaction.id,
-                    turn_index=message.turn_index,
-                    sender=message.sender,
-                    role=InteractionMessageRole.AGENT,
-                    content=message.content,
-                    in_reply_to=message.in_reply_to,
-                )
-                for message in interaction.messages
-                if message.turn_index == turn.turn_index
-            )
-            seed_messages.extend(turn_messages)
-            seed_turns.append(
-                InteractionTurn(
-                    index=turn.turn_index,
-                    agent_id=turn.agent_id,
-                    status=InteractionTurnStatus.COMPLETED,
-                    message_ids=tuple(m.id for m in turn_messages),
-                )
-            )
-        completed_indices = {turn.index for turn in seed_turns}
-        messages_by_id = {message.id: message for message in seed_messages}
-        seed_decisions: list[RecordedDecision] = []
-        for decision in interaction.decisions:
-            if decision.producer_turn_index not in completed_indices:
-                continue
-            # ``context_refs`` are part of the committed content the fact's
-            # digest covers (Control re-checks that binding at admission), so
-            # they are re-read from the producer message rather than stored.
-            producer = messages_by_id.get(
-                durable_message_id(
-                    interaction.id, decision.producer_turn_index, decision.producer_agent_id
-                )
-            )
-            parsed = None if producer is None else project_coordination_decision(producer.content)
-            seed_decisions.append(
-                RecordedDecision(
-                    producer_turn_index=decision.producer_turn_index,
-                    kind=decision.kind,
-                    target_agent_id=decision.target_agent_id,
-                    context_refs=(
-                        parsed.context_refs
-                        if isinstance(parsed, CoordinationAssignment)
-                        else ()
-                    ),
-                )
-            )
-        return cls(
-            team=team,
-            interaction_id=interaction.id,
-            seed_turns=tuple(seed_turns),
-            seed_messages=tuple(seed_messages),
-            seed_decisions=tuple(seed_decisions),
+        runtime._facts = ProtocolFacts(
+            turns=tuple(t for t in durable.turns if t.turn_index in completed),
+            messages=tuple(m for m in durable.messages if m.turn_index in completed),
+            decisions=tuple(d for d in durable.decisions if d.producer_turn_index in completed),
         )
+        return runtime
 
     @property
     def completed_turn_count(self) -> int:
-        return len(self._interaction.turns)
+        return len(self._facts.turns)
 
     @property
     def interaction_id(self) -> str:
-        return self._interaction.id
+        return self._interaction_id
 
     @property
     def workspace_id(self) -> str | None:
-        return self._interaction.workspace_id
+        return self._workspace_id
 
     @property
-    def decisions(self) -> tuple[RecordedDecision, ...]:
-        return tuple(self._decisions)
+    def facts(self) -> ProtocolFacts:
+        return self._facts
+
+    @property
+    def decisions(self) -> tuple[DecisionFact, ...]:
+        return self._facts.decisions
+
+    def actor_role(self, actor_id: str) -> str:
+        """The declared role of a roster member or of the orchestrator."""
+
+        return self._actors_by_id[actor_id].role
 
     def next_turn(self) -> NativeTeamScheduledTurn | None:
-        if self._is_coordinator_topology:
-            turn = self._next_adaptive_turn()
-        else:
-            turn = self._strategy.next_turn(self._interaction)
-        if turn is None:
+        enabled = enabled_slots(self._team.protocol, self._members, self._facts)
+        actor_id = next((actor for actor in self._order if actor in enabled), None)
+        if actor_id is None:
             return None
-        member = self._members_by_id[turn.agent_id]
-        is_coordinator = (
-            self._is_coordinator_topology
-            and member.id == self._team.protocol.coordinator_id
-        )
-        if is_coordinator:
-            # The hub reads every committed return (WP2a).
-            visible = self._interaction.messages
-        elif self._is_coordinator_topology:
-            # A worker reads only what the coordinator relayed to it (WP2b).
-            visible = self._worker_visible_messages(turn)
-        else:
-            visible = self._strategy.visible_messages(self._interaction, turn)
+        # Store position of the next committed turn, not a protocol parameter.
+        turn_index = len(self._facts.turns)
+        actor = self._actors_by_id[actor_id]
+        is_orchestrator_turn = actor_id == ORCHESTRATOR_ACTOR_ID
+        render = orchestrator_seed_message if is_orchestrator_turn else harness_message_from_interaction
         return NativeTeamScheduledTurn(
-            member=member,
+            actor=actor,
+            turn_index=turn_index,
             turn_detail=team_turn_detail(
                 team=self._team,
-                member=member,
-                turn=turn,
-                interaction_id=self._interaction.id,
-                workspace_id=self._interaction.workspace_id,
+                member=actor,
+                turn_index=turn_index,
+                interaction_id=self._interaction_id,
+                workspace_id=self._workspace_id,
             ),
             seed_messages=tuple(
-                harness_message_from_interaction(message) for message in visible
+                render(message) for message in self._visible_messages(actor_id, turn_index)
             ),
-            is_coordinator_handoff=is_coordinator,
-            workspace_id=self._interaction.workspace_id,
-            _turn=turn,
+            is_orchestrator_turn=is_orchestrator_turn,
+            workspace_id=self._workspace_id,
         )
 
-    def _next_adaptive_turn(self) -> InteractionTurn | None:
-        """Derive the next actor from the latest recorded decision only."""
+    def _visible_messages(self, actor: str, turn_index: int) -> tuple[MessageFact, ...]:
+        """What the enabled actor may read (private visibility rule, ruling D3)."""
 
-        coordinator = self._team.protocol.coordinator_id
-        assert coordinator is not None
-        index = len(self._interaction.turns)
-        latest = self._decisions[-1] if self._decisions else None
-        if latest is None:
-            actor = coordinator
-        elif latest.kind == "conclude":
-            return None
-        else:
-            target = latest.target_agent_id
-            if target is None or target not in self._members_by_id:
-                raise RuntimeError(
-                    f"recorded assignment names {target!r}, which is not a team member"
+        protocol = self._team.protocol
+        match (protocol.orchestration, protocol.topology):
+            case ("autonomous", _):
+                if actor == ORCHESTRATOR_ACTOR_ID:
+                    return self._facts.messages
+                assign_id = reply_target(protocol, self._facts, turn_index, actor)
+                if assign_id is None:
+                    raise RuntimeError(
+                        f"no recorded assignment admits {actor!r} at turn {turn_index}"
+                    )
+                by_id = {message.id: message for message in self._facts.messages}
+                assign = by_id[assign_id]
+                decision = next(
+                    d
+                    for d in self._facts.decisions
+                    if (d.producer_turn_index, d.producer_agent_id) == (assign.turn_index, assign.sender)
                 )
-            actor = coordinator if self._assign_consumed(latest) else target
-        return InteractionTurn(
-            index=index,
-            agent_id=actor,
-            status=InteractionTurnStatus.PENDING,
-        )
+                visible: list[MessageFact] = []
+                for message_id in (assign_id, *decision.context_refs):
+                    message = by_id.get(message_id)
+                    if message is None:
+                        # Control validated every ref at the orchestrator's commit; a
+                        # missing one here is a corrupt mirror, never a reason to relay
+                        # something else instead.
+                        raise RuntimeError(
+                            f"assignment at turn {assign.turn_index} relays "
+                            f"{message_id!r}, which is not a committed message of this interaction"
+                        )
+                    visible.append(message)
+                return tuple(visible)
+            case (_, CollaborationTopology.PIPELINE):
+                return self._facts.messages
+            case _:
+                return ()
 
-    def _assign_consumed(self, decision: RecordedDecision) -> bool:
-        follower = decision.producer_turn_index + 1
-        return any(
-            turn.index == follower
-            and turn.agent_id == decision.target_agent_id
-            and turn.status is InteractionTurnStatus.COMPLETED
-            for turn in self._interaction.turns
-        )
-
-    def _admitting_assign(self, turn: InteractionTurn) -> RecordedDecision:
-        """The unconsumed ``assign`` that admits this worker turn (WP2b)."""
-
-        latest = self._decisions[-1] if self._decisions else None
-        if (
-            latest is None
-            or latest.kind != "assign"
-            or latest.target_agent_id != turn.agent_id
-            or latest.producer_turn_index + 1 != turn.index
-        ):
-            raise RuntimeError(
-                f"no recorded assignment admits {turn.agent_id!r} at turn {turn.index}"
-            )
-        return latest
-
-    def _worker_visible_messages(self, turn: InteractionTurn) -> tuple[InteractionMessage, ...]:
-        """The assign's coordinator message, then its ``context_refs`` originals in order."""
-
-        assign = self._admitting_assign(turn)
-        coordinator = self._team.protocol.coordinator_id
-        assert coordinator is not None
-        by_id = {message.id: message for message in self._interaction.messages}
-        wanted = (
-            durable_message_id(self._interaction.id, assign.producer_turn_index, coordinator),
-            *assign.context_refs,
-        )
-        visible: list[InteractionMessage] = []
-        for message_id in wanted:
-            message = by_id.get(message_id)
-            if message is None:
-                # Control validated every ref at the coordinator's commit; a
-                # missing one here is a corrupt mirror, never a reason to relay
-                # something else instead.
-                raise RuntimeError(
-                    f"assignment at turn {assign.producer_turn_index} relays "
-                    f"{message_id!r}, which is not a committed message of this interaction"
-                )
-            visible.append(message)
-        return tuple(visible)
-
-    def record_member_message(
+    def record_message(
         self,
         *,
         scheduled_turn: NativeTeamScheduledTurn,
         content: str,
     ) -> None:
-        turn = scheduled_turn._turn
-        member = scheduled_turn.member
-        in_reply_to: str | None = None
-        if scheduled_turn.is_coordinator_turn:
-            # Control has already refused to commit a coordinator turn without an
+        turn_index = scheduled_turn.turn_index
+        actor = scheduled_turn.actor
+        decisions = self._facts.decisions
+        if scheduled_turn.is_orchestrator_turn:
+            # Control has already refused to commit an orchestrator turn without an
             # admissible decision; this mirror keeps the in-memory loop honest.
-            decision = project_coordination_decision(content)
+            decision = parse_coordination_decision(content)
             if decision is None:
                 raise RuntimeError(
-                    f"coordinator {member.id!r} produced no admissible decision at "
-                    f"turn {turn.index}"
+                    f"orchestrator produced no admissible decision at turn {turn_index}"
                 )
-            if isinstance(decision, CoordinationAssignment):
-                recorded = RecordedDecision(
-                    producer_turn_index=turn.index,
+            assignment = decision if isinstance(decision, CoordinationAssignment) else None
+            decisions = (
+                *decisions,
+                DecisionFact(
+                    producer_turn_index=turn_index,
+                    producer_agent_id=actor.id,
                     kind=decision.kind,
-                    target_agent_id=decision.target,
-                    context_refs=decision.context_refs,
-                )
-            else:
-                recorded = RecordedDecision(
-                    producer_turn_index=turn.index, kind=decision.kind, target_agent_id=None
-                )
-            self._decisions.append(recorded)
-        elif self._is_coordinator_topology:
-            # Mirror of Control's return edge: the worker answers the assign.
-            assign = self._admitting_assign(turn)
-            coordinator = self._team.protocol.coordinator_id
-            assert coordinator is not None
-            in_reply_to = durable_message_id(
-                self._interaction.id, assign.producer_turn_index, coordinator
+                    target=None if assignment is None else assignment.target,
+                    context_refs=() if assignment is None else assignment.context_refs,
+                    digest=coordination_decision_digest(decision),
+                ),
             )
-        produced = InteractionMessage(
-            id=durable_message_id(self._interaction.id, turn.index, member.id),
-            interaction_id=self._interaction.id,
-            turn_index=turn.index,
-            sender=member.id,
-            role=InteractionMessageRole.AGENT,
-            content=content,
-            in_reply_to=in_reply_to,
-        )
-        completed = InteractionTurn(
-            index=turn.index,
-            agent_id=member.id,
-            status=InteractionTurnStatus.COMPLETED,
-            message_ids=(produced.id,),
-        )
-        self._interaction = self._interaction.model_copy(
-            update={
-                "messages": (*self._interaction.messages, produced),
-                "turns": (*self._interaction.turns, completed),
-            }
+        self._facts = ProtocolFacts(
+            turns=(*self._facts.turns, TurnFact(turn_index, actor.id, COMPLETED, None)),
+            messages=(
+                *self._facts.messages,
+                MessageFact(
+                    durable_message_id(self._interaction_id, turn_index, actor.id),
+                    actor.id,
+                    turn_index,
+                    content,
+                ),
+            ),
+            decisions=decisions,
         )
 
 
-__all__ = ["NativeTeamInteractionRuntime", "NativeTeamScheduledTurn", "RecordedDecision"]
+__all__ = ["NativeTeamInteractionRuntime", "NativeTeamScheduledTurn"]

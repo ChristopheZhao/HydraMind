@@ -117,30 +117,6 @@ class NativeTeamInteractionLogger:
             detail=detail,
         )
 
-    async def vote_cast(
-        self,
-        *,
-        request: CollaborationExecutionRequest,
-        team: TeamSpec,
-        interaction_id: str,
-        workspace_id: str | None,
-        actor: str,
-        turn_index: int,
-        content: str,
-        detail: dict[str, Any],
-    ) -> None:
-        await self._record(
-            request=request,
-            team=team,
-            interaction_id=interaction_id,
-            workspace_id=workspace_id,
-            event_kind=InteractionLogEventKind.VOTE_CAST,
-            actor=actor,
-            turn_index=turn_index,
-            content=content,
-            detail=detail,
-        )
-
     async def interaction_completed(
         self,
         *,

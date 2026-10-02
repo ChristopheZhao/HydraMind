@@ -32,9 +32,12 @@ Provider        ─ ModelProvider: provider/model routing and model calls
 The **four semantic layers** — Governance, Orchestration, Control, Gating — are
 what "four-layer" names: they hold the reasoning, state ownership, and policy.
 They run on the replaceable **Harness** substrate and lean on the **Runtime**
-mechanics row, neither of which owns semantic state. The agent-native kernel
-(`Agent` / `Message` / `Team`, ADR-0007/0009) is the execution unit *within* the
-Orchestration and Control layers, not a separate layer.
+mechanics row, neither of which owns semantic state. Native MAS protocol
+semantics (who is enabled next, what a turn answers, when an interaction is
+complete, which committed messages the typed outcome reads) are the pure
+functions of `hydramind.mas.protocol_semantics`: Orchestration proposes with
+them and Control re-checks the same functions over the same admitted facts
+(ADR-0013, Centralized MAS). There is no separate "kernel" layer.
 
 **Single-ownership rules** (avoid the dual-mainline bug we saw in the reference project):
 
@@ -45,9 +48,20 @@ Orchestration and Control layers, not a separate layer.
 | Agent execution episode | Harness layer (`ExecutionHarness`) | Multi-turn loop, tools, trace/evidence, recovery strategy |
 | Workflow eligibility | Queue layer (read-only on SoT) | Queue may check, never mutate |
 | Policy enforcement | Gating layer | Other layers consume `GateResult` |
+| Protocol semantics | `hydramind.mas` (pure) | Enablement, reply edge, completion, outcome source; imports no layer, holds no state; Orchestration and Control only call it |
 | Detailed trajectory | Observability/Governance | Runtime and orchestration emit events; trace is evidence, not SoT |
 | Episodic summaries | Memory projector | Derived from trace; stores summaries plus `trace_id` / `execution_id` references |
 | Lifecycle of plans | Governance (SDD plan index via `sdd-plan-maintainer`, kept in maintainers' internal dev-notes) | Out of runtime; managed by skill |
+
+**Vocabulary (ADR-0013).** The **orchestrator** is the session's single hub: it
+owns the plan, every `assign`/`conclude` and every `revise_plan`, in two
+orchestration modes — *declared* (the recipe is fixed by code or YAML) and
+*autonomous* (the orchestrator's own turns decide). **Sub-agents** are leaf
+executors: fresh episode, local tool use, result back to the orchestrator only.
+**Mechanism vs. policy** (the Hydra/L4 reading): a mechanism computes
+admissibility and never chooses — `mas.protocol_semantics`, Control admission,
+Gates; the policy is the choosing party and is always an Agent. This is the
+opposite of XACML's usage, where "policy" names the rule text.
 
 ## 3. Cross-Cutting Subsystems
 

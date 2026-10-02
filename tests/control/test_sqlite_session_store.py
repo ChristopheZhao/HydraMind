@@ -24,14 +24,35 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.interaction_state import TurnStatus
 from hydramind.gating import GateRegistry
-from hydramind.kernel.contracts import TurnStatus
 
 
 def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="sqlite-demo",
         nodes=(WorkflowNodeSpec(key="plan", role="planner"),),
+    )
+
+
+def _team_blueprint() -> WorkflowBlueprint:
+    # WP4d (G-02): a "team" interaction needs a team node its labels restate.
+    return WorkflowBlueprint(
+        name="sqlite-demo",
+        nodes=(
+            WorkflowNodeSpec(
+                key="plan",
+                role="planner",
+                config={
+                    "execution_mode": "team",
+                    "mas_team": {
+                        "id": "team-before-cancel",
+                        "members": [{"id": "writer", "role": "writer"}],
+                        "protocol": {"topology": "pipeline"},
+                    },
+                },
+            ),
+        ),
     )
 
 
@@ -52,7 +73,7 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
     store = SqliteSessionStore(db_path)
     service = SessionService(store)
 
-    created = await service.create_session(_blueprint(), input_payload={"topic": "x"})
+    created = await service.create_session(_team_blueprint(), input_payload={"topic": "x"})
     await service.mark_session_running(created.id)
     plane = ControlPlane(service)
     interaction_id = durable_interaction_id(created.id, "plan")

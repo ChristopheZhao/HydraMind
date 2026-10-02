@@ -23,9 +23,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from hydramind.control.interaction_state import DurableInteraction, DurableTurn
+from hydramind.control.interaction_state import DurableInteraction, DurableTurn, TurnStatus
 from hydramind.control.models import RuntimeSession
-from hydramind.kernel.contracts import TurnStatus
 
 
 class TurnLeaseError(RuntimeError):

@@ -6,7 +6,6 @@ from typing import Any
 
 from hydramind.harness.base import InvocationResult, ModelHint
 from hydramind.mas import TeamSpec
-from hydramind.mas.protocol_outcomes import canonicalize_vote
 from hydramind.observability import ObservationEventKind, compact_text
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
@@ -49,18 +48,20 @@ class NativeTeamEventEmitter:
             },
         )
 
-    async def coordinator_handoff(
+    async def orchestrator_handoff(
         self,
         *,
         request: CollaborationExecutionRequest,
         actor: str,
         turn_detail: dict[str, Any],
     ) -> None:
+        """Control returns to the orchestrator for an assign/conclude turn (ADR-0013)."""
+
         await self._emit_team_event(
             ObservationEventKind.AGENT_HANDOFF,
             request=request,
             actor=actor,
-            detail={**turn_detail, "handoff": "coordinator"},
+            detail={**turn_detail, "handoff": "orchestrator"},
         )
 
     async def turn_started(
@@ -110,26 +111,6 @@ class NativeTeamEventEmitter:
             actor=actor,
             detail={
                 **turn_detail,
-                "content_preview": compact_text(content),
-            },
-        )
-
-    async def vote(
-        self,
-        *,
-        request: CollaborationExecutionRequest,
-        actor: str,
-        turn_detail: dict[str, Any],
-        content: str,
-    ) -> None:
-        await self._emit_team_event(
-            ObservationEventKind.AGENT_VOTE,
-            request=request,
-            actor=actor,
-            detail={
-                **turn_detail,
-                "vote": content.strip(),
-                "vote_canonical": canonicalize_vote(content),
                 "content_preview": compact_text(content),
             },
         )

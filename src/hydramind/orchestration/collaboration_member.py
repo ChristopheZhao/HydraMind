@@ -10,7 +10,7 @@ from hydramind.harness.base import (
     Message,
     ToolSpec,
 )
-from hydramind.mas import AgentSpec, TeamSpec
+from hydramind.mas import ORCHESTRATOR_ACTOR_ID, AgentSpec, TeamSpec
 from hydramind.orchestration.agent_execution import (
     AgentExecutionRuntime,
     invocation_from_child_outcome,
@@ -26,7 +26,7 @@ from hydramind.orchestration.execution_harness import (
 
 
 class NativeTeamMemberRunner:
-    """Run one native team member through the orchestration spawn seam.
+    """Run one team actor's turn (a roster sub-agent, or the orchestrator, ADR-0013).
 
     Orchestration owns spawn timing; the selected child Harness owns episode
     execution and Control owns durable occurrence and commit facts.
@@ -60,7 +60,9 @@ class NativeTeamMemberRunner:
             instructions=instructions,
             tools=tuple(tools or ()),
             parent_context=SubagentContext(
-                seed_messages=(*seed_messages, *request.messages),
+                seed_messages=member_seed_messages(
+                    team=team, member=member, request=request, seed_messages=seed_messages
+                ),
                 metadata=member_parent_metadata(
                     team=team,
                     member=member,
@@ -108,6 +110,26 @@ class NativeTeamMemberRunner:
 @dataclass(frozen=True)
 class NativeTeamMemberResult:
     payload: dict[str, Any]
+
+
+def member_seed_messages(
+    *,
+    team: TeamSpec,
+    member: AgentSpec,
+    request: CollaborationExecutionRequest,
+    seed_messages: tuple[Message, ...],
+) -> tuple[Message, ...]:
+    """What one actor's episode starts from (PLAN-20260809-001 WP4d, R5).
+
+    An autonomous sub-agent reads exactly the runtime's relay — the assign that
+    admitted it plus its ``context_refs`` originals; the parent node prompt
+    (upstream outputs, memory) never leaks in. The orchestrator and every member
+    of a declared recipe also read the node task (``request.messages``).
+    """
+
+    if team.protocol.orchestration == "autonomous" and member.id != ORCHESTRATOR_ACTOR_ID:
+        return seed_messages
+    return (*seed_messages, *request.messages)
 
 
 def member_parent_metadata(

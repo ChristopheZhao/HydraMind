@@ -12,7 +12,6 @@ from __future__ import annotations
 import pytest
 
 from hydramind.harness.base import ModelHint
-from hydramind.kernel.contracts import Turn
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.observability import ObservationEventKind
 from hydramind.observability.event_details import (
@@ -44,7 +43,7 @@ def _turn_detail() -> dict[str, object]:
     return team_turn_detail(
         team=team,
         member=team.members[0],
-        turn=Turn(index=0, agent_id="writer"),
+        turn_index=0,
         interaction_id="interaction-contract",
         workspace_id="room-1",
     )

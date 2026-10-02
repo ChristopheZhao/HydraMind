@@ -71,6 +71,7 @@ def test_execution_plan_payload_preserves_native_team_and_goal_artifacts() -> No
                         }
                     ],
                     "protocol": {
+                        "orchestration": "declared",
                         "mode": "team",
                         "topology": "broadcast",
                         "aggregation": "collect",

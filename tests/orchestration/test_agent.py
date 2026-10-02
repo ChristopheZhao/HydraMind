@@ -1172,7 +1172,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
             AgentSpec(id="writer", role="writer"),
             AgentSpec(id="reviewer", role="reviewer"),
         ),
-        protocol=CollaborationProtocol(coordinator_id="reviewer"),
+        protocol=CollaborationProtocol(),
         workspace=SharedWorkspace(id="shared-draft"),
     )
     node = PlanTaskSpec(
@@ -1223,7 +1223,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
         "HydraMindExecutionHarness"
     }
     assert started.detail["team_id"] == "review-team"
-    assert started.detail["protocol"]["coordinator_id"] == "reviewer"
+    assert started.detail["protocol"]["orchestration"] == "declared"
     assert completed.detail["workspace_id"] == "shared-draft"
 
     interaction_log = stored.metadata["interaction_log"]["entries"]
@@ -1343,7 +1343,7 @@ async def test_expired_turn_lease_becomes_resumable_through_run_session() -> Non
     from datetime import UTC, datetime, timedelta
 
     from hydramind.control import durable_interaction_id
-    from hydramind.kernel.contracts import TurnStatus
+    from hydramind.control.interaction_state import TurnStatus
 
     backend = MockProvider(
         scripted=[
@@ -1358,15 +1358,19 @@ async def test_expired_turn_lease_becomes_resumable_through_run_session() -> Non
 
     session = await agent.start_session(input_payload={"topic": "X"})
     interaction_id = durable_interaction_id(session.id, "plan")
+    # WP4d (G-02): the interaction kind is the admitted node's — ``plan`` is a
+    # plain node, so the prior attempt's interaction is a sub-agent one; lease
+    # recovery is the same for either kind.
     await plane.start_interaction(
         session.id,
         interaction_id=interaction_id,
         node_key="plan",
         execution_id="exec-pre",
-        team_id="team",
-        protocol_mode="team",
-        topology="pipeline",
-        member_ids=("writer", "reviewer"),
+        interaction_kind="subagent",
+        team_id=None,
+        protocol_mode=None,
+        topology=None,
+        member_ids=(),
     )
     # A turn leased in a prior (crashed) attempt.
     granted = await plane.grant_turn_lease(

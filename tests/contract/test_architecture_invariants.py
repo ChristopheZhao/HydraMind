@@ -486,14 +486,21 @@ COLLABORATION_TEAM_EVENT_FORBIDDEN_NAMES = {
     "compact_text",
 }
 COLLABORATION_TEAM_RUNTIME_FORBIDDEN_NAMES = {
-    "Interaction",
-    "InteractionMessage",
-    "InteractionMessageRole",
+    # PLAN-20260809-001 WP4a: the executor drives turns through
+    # ``NativeTeamInteractionRuntime``; it never resolves enablement, reply
+    # edges, completion or the outcome source itself (those are
+    # ``hydramind.mas.protocol_semantics`` calls made by the runtime and the
+    # interaction helpers), and never shapes seeds or turn details.
+    "DecisionFact",
     "InteractionStatus",
-    "InteractionTurn",
-    "InteractionTurnStatus",
+    "MessageFact",
+    "ProtocolFacts",
+    "TurnFact",
+    "enabled_slots",
     "harness_message_from_interaction",
-    "select_strategy",
+    "is_complete",
+    "outcome_source",
+    "reply_target",
     "team_turn_detail",
 }
 CLI_DOCTOR_TOOLS_FORBIDDEN_DEFS = {
@@ -1358,9 +1365,9 @@ def test_durable_interaction_recording_is_team_scoped_not_single_agent() -> None
     """Durable interaction recording (S5a) is TEAM-scoped, not single-agent parity.
 
     ADR-0007 "a plain task node degrades to a single-member interaction" is a
-    kernel/scheduling-MODEL unification statement — it is NOT a claim that plain
-    task nodes share the durable interaction/turn RECORDING mechanism with MAS team
-    members. In code, durable interaction recording
+    scheduling-MODEL unification statement (ADR-0007 as amended by ADR-0013) — it
+    is NOT a claim that plain task nodes share the durable interaction/turn
+    RECORDING mechanism with MAS team members. In code, durable interaction recording
     (``DurableInteractionRecorder``/``durable_recorder``) is wired only on the TEAM
     seam (``CollaborationExecutor`` → ``collaboration_team.py``; ``agent.py`` passes
     ``durable_recorder=self._control``); the single-agent dispatch seam
@@ -1384,7 +1391,7 @@ def test_durable_interaction_recording_is_team_scoped_not_single_agent() -> None
     assert leaked == [], (
         "single-agent dispatch seam (agent_invocation.py) must NOT record durable "
         f"interactions (found {leaked}); 'plain node = single-member interaction' is "
-        "a kernel-model statement, not durable-recording parity — S5a is team-scoped, "
+        "a scheduling-model statement, not durable-recording parity — S5a is team-scoped, "
         "record-only. If this changes, update 96 §10 Phase-2 closure (B) too."
     )
 

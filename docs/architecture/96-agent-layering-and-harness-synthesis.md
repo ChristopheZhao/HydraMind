@@ -159,7 +159,7 @@ control+turn)= 一个 data-plane 单位**;`turn-lease` 是两尺度接缝。
 
 | 平面 / 脸 | 概念 | HydraMind |
 |---|---|---|
-| 控制面 · 协调 | Orchestration | `orchestration/` + `mas/` |
+| 控制面 · 协调 | Orchestration | `orchestration/` + `mas/`(mas/ = 协议契约 + 协议语义, 纯函数, 不导入任何层) |
 | 控制面 · 契约 | Governance/Gates/State | `control/` + `gating/` + `governance/` |
 | 数据面 · 执行器 | Harness | `providers/` + 单 agent loop + `tools/` runner |
 | 数据面 · 配置 | Scaffold | prompts(config) + `AgentSpec.instructions`/`prompt_ref` |

@@ -23,7 +23,7 @@ from hydramind.harness.base import (
     ToolResultBlock,
     ToolSpec,
 )
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
+from hydramind.mas.protocol_outcomes import CoordinatorOutcome
 from hydramind.observability import ObservationEventKind
 from hydramind.tools.base import ToolContext
 
@@ -113,7 +113,6 @@ class DurableInteractionRecorder(Protocol):
         *,
         interaction_id: str,
         execution_id: str,
-        vote: VoteOutcome | None = None,
         coordinator: CoordinatorOutcome | None = None,
     ) -> DurableInteraction: ...
 

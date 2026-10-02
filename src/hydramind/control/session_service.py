@@ -46,6 +46,8 @@ from hydramind.control.interaction_state import (
     DurableInteraction,
     DurableInteractionKind,
     DurableTurn,
+    InteractionStatus,
+    TurnStatus,
     canonical_child_request_digest,
     durable_interaction_id,
 )
@@ -91,11 +93,7 @@ from hydramind.control.workflow_contract import (
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
-from hydramind.kernel.contracts import (
-    InteractionStatus,
-    TurnStatus,
-)
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
+from hydramind.mas.protocol_outcomes import CoordinatorOutcome
 from hydramind.observability.emitter import Emitter
 
 
@@ -733,6 +731,19 @@ class SessionService:
             raise NodeNotFoundError(
                 f"node {node_key!r} not found in session {session_id!r}"
             )
+        # ADR-0013: sub-agents are leaf executors. Only the orchestrator's node
+        # execution may admit a child; a child episode's own attempt id can
+        # never be the requesting parent, so it cannot spawn or assign.
+        if any(
+            turn.attempt_id == execution_id
+            for interaction in session.durable_interactions.values()
+            for turn in interaction.turns
+        ):
+            raise InvalidTransitionError(
+                "child execution admission conflict: a sub-agent episode "
+                f"{execution_id!r} may not spawn or assign; only the orchestrator's "
+                "node execution admits children"
+            )
         try:
             parent_attempt, parent_node = execution_bookkeeping.find_attempt_by_id(
                 session,
@@ -795,7 +806,6 @@ class SessionService:
         *,
         interaction_id: str,
         execution_id: str,
-        vote: VoteOutcome | None = None,
         coordinator: CoordinatorOutcome | None = None,
     ) -> DurableInteraction:
         """Atomically complete a team from its fully gated child facts."""
@@ -810,7 +820,6 @@ class SessionService:
             return durable_interaction_bookkeeping.commit_durable_interaction_result(
                 session,
                 interaction_id=interaction_id,
-                vote=vote,
                 coordinator=coordinator,
                 now=_now(),
             )
@@ -846,7 +855,6 @@ class SessionService:
             durable_interaction_bookkeeping.commit_durable_interaction_result(
                 session,
                 interaction_id=interaction_id,
-                vote=vote,
                 coordinator=coordinator,
                 now=_now(),
             )

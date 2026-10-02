@@ -182,7 +182,18 @@ its derived plan.
 
 ## ADR-0007 — Agent-native actor/message kernel; the scheduled unit is the agent interaction
 
-**Status:** Accepted (PLAN-20260604-001 / S90)
+**Status:** Accepted (PLAN-20260604-001 / S90) · **Amended by [ADR-0013 (Centralized MAS)](#adr-0013--centralized-mas-one-orchestrator-hub-two-orchestration-modes) (2026-09-27)**
+
+> Amendment note (PLAN-20260809-001 WP4a/WP4b): durability lives ONLY in
+> Control's `Durable*` models (`control/interaction_state.py`); the in-memory
+> `Interaction`/`Turn`/`Message` entities and the `hydramind.kernel` package were
+> deleted, and "kernel" is retired as a term. The scheduled unit stays the team
+> interaction, driven by the session orchestrator (declared recipe or its own
+> `assign`/`conclude` turns); protocol semantics are the pure functions of
+> `hydramind.mas.protocol_semantics`, which Orchestration proposes with and
+> Control re-checks. "Coordinator/delegation/debate modes" below are historical
+> wording: who-acts-next is the orchestrator's decision in autonomous mode and the
+> declared order in declared mode.
 
 **Context.** HydraMind was distilled from a linear pipeline tool and its kernel models work
 as a DAG of single-agent task nodes: the node is simultaneously the unit of scheduling,
@@ -317,7 +328,21 @@ root cause under this ADR's split of decision vs. recording:
 
 ## ADR-0009 — The agent-native kernel rewrite is complete (S92–S102)
 
-**Status:** Accepted (PLAN-20260604-001, S92–S102 closed 2026-06-06) · **Corrected by [ADR-0010](#adr-0010--execution-harness-correction-provider--harness--replay-are-distinct) (2026-06-18)**
+**Status:** Accepted (PLAN-20260604-001, S92–S102 closed 2026-06-06) · **Corrected by [ADR-0010](#adr-0010--execution-harness-correction-provider--harness--replay-are-distinct) (2026-06-18)** · **Amended by [ADR-0013 (Centralized MAS)](#adr-0013--centralized-mas-one-orchestrator-hub-two-orchestration-modes) (2026-09-27)**
+
+> Amendment note (PLAN-20260809-001 WP4a/WP4b): the executed envelope
+> (`hydramind.mas.capability.EXECUTED_*`) is the SINGLE source of what runs;
+> a value the ontology declares but the envelope does not list (DEBATE,
+> DELEGATION) fails closed at projection, workflow admission and the executor.
+> The S94/S95/S100 "kernel scheduler / `SchedulingStrategy`" dispatch below no
+> longer exists: dispatch is `hydramind.mas.protocol_semantics` (one pure
+> function per concern over `(orchestration, topology)` / aggregation), and the
+> member-led COORDINATOR topology left the envelope in favour of the explicit
+> `CollaborationProtocol.orchestration` mode. The invariant-guard sentence
+> "the executed-capability envelope equals the full advertised surface and the
+> kernel dispatch table is lock-step" reads: the envelope equals the enums minus
+> DEBATE/DELEGATION, and `tests/contract/test_protocol_semantics_invariants.py`
+> guards that every executed recipe resolves through `protocol_semantics`.
 
 > Correction note: the kernel/contract work recorded below landed, but the
 > framing "rewrite complete / reliable delivery proven" overclaims. (1) The
@@ -593,9 +618,9 @@ familiarity; integrations with loop-spawn SDKs need an adapter layer.
 
 ---
 
-## ADR-0010 — Centralized MAS: one orchestrator hub, two orchestration modes
+## ADR-0013 — Centralized MAS: one orchestrator hub, two orchestration modes
 
-**Status:** Proposed (PLAN-20260809-001 premise revision, 2026-09-19; owner-directed)
+**Status:** Accepted (PLAN-20260809-001 WP4b, 2026-09-27; text and contract accepted by the owner 2026-09-20).
 
 **Context.** PLAN-20260809-001 made the interaction-level trajectory Agent-driven, but it
 did so by giving a *team member* (`TeamSpec.coordinator_id`) the assign/conclude authority.
@@ -617,7 +642,7 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
   sub-agents, and does not end an interaction. Control rejects at admission any child
   effect that would make a sub-agent a hub.
 - **Two orchestration modes, one mechanism.** *Declared*: the DAG and its recipes
-  (TEAM/BROADCAST, TEAM/PIPELINE, VOTE/BROADCAST) are fixed by code or YAML; the
+  (TEAM/BROADCAST, TEAM/PIPELINE) are fixed by code or YAML; the
   orchestrator executes them and agents fill node content. *Autonomous*: the orchestrator
   produces the plan, including sub-agent specifications, assigns step by step, and revises
   after gate feedback. Both modes are admitted by the same Control rules and evaluated by
@@ -646,3 +671,22 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 - Machine-guarded: `hydramind/mas` imports no layer; Control and Orchestration contain no
   protocol arithmetic, only calls into `mas.protocol_semantics`; a sub-agent spawning a
   sub-agent is rejected by an admission test.
+- **VOTE as a mode left the executed envelope (PLAN-20260809-001 WP4c, 2026-09-27).** No
+  centralized design ships voting as a coordination mode (research:
+  `dev-notes/research/PLAN-20260809-001-vote-in-centralized-designs.md`); `CollaborationMode.VOTE`,
+  `AggregationStrategy.VOTE` and `ArbitrationStrategy.MAJORITY` stay declared so they can be
+  named and rejected, and every vote-only contract, Control recompute, tie branch, event and
+  prompt advertisement was deleted. If ever needed, voting is an aggregation option of the
+  declared BROADCAST recipe, undecided allowed, next step decided by the orchestrator.
+- **Realized field names (WP4b).** `CollaborationProtocol.orchestration:
+  Literal["declared", "autonomous"]` (default `declared` for user-declared recipes; a planner
+  must state it, `planning_payloads._REQUIRED_PROTOCOL_FIELDS`); `autonomous` requires
+  `mode=team`, `topology=broadcast`, `aggregation=coordinator_summary`, and
+  `coordinator_summary` requires `autonomous`. `TeamSpec.coordinator_id` and
+  `CollaborationTopology.COORDINATOR` are removed; `EXECUTED_MODE_TOPOLOGY_PAIRS` holds the
+  declared pairs. The hub actor id is the reserved constant
+  `hydramind.mas.ORCHESTRATOR_ACTOR_ID == "orchestrator"` (no roster member may claim it); its
+  turns are child episodes under the node's role and instructions plus
+  `builtin_prompts/orchestrator.py`, and `CoordinatorOutcome` carries the summary only. The leaf
+  rule is `SessionService.admit_child_execution` (a child attempt id can never be the requesting
+  parent). Control reads the mode from the admitted `mas_team` only; no durable label restates it.

@@ -9,28 +9,22 @@ message / outcome does not double-append.
 The durable aggregate is the authoritative source of truth (full message
 content); the ``InteractionLogRecord`` projection is unaffected.
 
-PLAN-20260809-001 WP2a — centralized adaptive teams (topology COORDINATOR):
-
-* ``commit_durable_child_execution`` appends the coordinator's
-  ``DurableCoordinationDecision`` in the SAME atomic write as its turn, after
-  re-parsing the committed content itself; a missing, malformed, non-member or
-  self-targeting decision is rejected with zero writes. A worker turn can never
-  carry a decision.
-* ``admit_durable_child_execution`` admits a worker only when the latest
-  recorded decision is an unconsumed ``assign`` naming it at
-  ``producer_turn_index + 1``; with no decision only the coordinator is
-  admissible; after ``conclude`` nobody is. Every stored fact is re-bound to
-  its committed producer turn/message/outcome before any effect (R-08).
-* ``commit_durable_interaction_result`` completes an adaptive interaction only
-  when the latest decision is a ``conclude`` produced by the last committed
-  turn; the all-members clauses stay with the static recipes.
-
-PLAN-20260809-001 WP2b — the return edge: a worker turn admitted by an
-``assign`` commits its message with ``in_reply_to`` set to the id of the
-coordinator message that carried that ``assign`` (``_reply_target``, derived
-from the recorded decisions, never stored separately). Coordinator messages
-and static-recipe messages keep ``in_reply_to=None``; a replayed or re-bound
-committed turn must reproduce the same value.
+PLAN-20260809-001 WP2a/WP2b/WP4a/WP4b — autonomous orchestration (ADR-0013):
+the session orchestrator's own turn (actor ``ORCHESTRATOR_ACTOR_ID``, never a
+roster member) produces the ``DurableCoordinationDecision`` in the SAME atomic
+write as that turn; a sub-agent turn's ``in_reply_to`` is the orchestrator
+message whose ``assign`` admitted it; completion is the recorded ``conclude``.
+Control derives none of this itself: every enablement / reply / completion /
+admissibility question is ONE call into ``hydramind.mas.protocol_semantics``
+over :func:`protocol_facts`, compared with the caller's proposal. The recipe
+and its orchestration mode come from the admitted ``mas_team``
+(``admitted_team_spec``), never from a caller's label or a field's presence
+(G-01); the interaction kind is likewise the admitted node's and a caller's
+label is only cross-checked (WP4d, G-02). Every recipe — declared BROADCAST /
+PIPELINE included — is gated at admission by ``enabled_slots`` (WP4d, G-03).
+Control keeps identity, the lease, idempotent replay, the atomic write,
+digest binding and the fact integrity re-check (``_assert_coordination_facts``,
+R-08). A turn index is a store sequence number and appears in error text only.
 """
 
 from __future__ import annotations
@@ -51,7 +45,10 @@ from hydramind.control.gate_contracts import (
     GateVerdict,
 )
 from hydramind.control.interaction_result_binding import (
-    adaptive_coordinator_id,
+    admitted_interaction_kind,
+    admitted_team_spec,
+    assert_interaction_matches_team,
+    team_member_ids,
     validate_interaction_result_binding,
 )
 from hydramind.control.interaction_state import (
@@ -63,20 +60,26 @@ from hydramind.control.interaction_state import (
     DurableMessage,
     DurableProtocolOutcome,
     DurableTurn,
+    InteractionStatus,
+    MessageRole,
+    TurnStatus,
     coordination_decision_digest,
     coordination_decision_id,
     durable_interaction_id,
     durable_message_id,
     parse_coordination_decision,
+    protocol_facts,
 )
 from hydramind.control.models import RuntimeSession
 from hydramind.control.states import AttemptStatus
-from hydramind.kernel.contracts import (
-    InteractionStatus,
-    MessageRole,
-    TurnStatus,
+from hydramind.mas.contracts import ORCHESTRATOR_ACTOR_ID, TeamSpec
+from hydramind.mas.protocol_outcomes import CoordinatorOutcome
+from hydramind.mas.protocol_semantics import (
+    admissible_decision,
+    enabled_slots,
+    is_complete,
+    reply_target,
 )
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
 
 
 class DurableInteractionConflictError(RuntimeError):
@@ -135,6 +138,33 @@ def start_durable_interaction(
             conflict_prefix="durable interaction conflict",
         )
         return existing
+    # G-01 (WP4a): the caller's labels must restate the admitted team at the
+    # FIRST admission; a label never selects the rule set (that is read from
+    # ``admitted_team_spec`` on every admission and commit). G-02 (WP4d): the
+    # interaction kind is derived from the admitted node the same way; a
+    # disagreeing label is rejected here, before the aggregate exists.
+    team = _admitted_team_for(session, node_key=node_key)
+    derived_kind = admitted_interaction_kind(team)
+    if interaction_kind != derived_kind:
+        raise DurableInteractionConflictError(
+            f"child execution admission conflict: interaction kind label "
+            f"{interaction_kind!r} conflicts with the admitted node, which fixes "
+            f"{derived_kind!r}"
+        )
+    if team is not None:
+        try:
+            assert_interaction_matches_team(
+                team,
+                team_id=team_id,
+                protocol_mode=protocol_mode,
+                topology=topology,
+                member_ids=member_ids,
+                workspace_id=workspace_id,
+            )
+        except ValueError as exc:
+            raise DurableInteractionConflictError(
+                f"child execution admission conflict: {exc}"
+            ) from exc
     interaction = DurableInteraction(
         id=interaction_id,
         session_id=session.id,
@@ -330,8 +360,7 @@ def _assert_committed_turn_reusable(
         or message.sender != turn.agent_id
         or message.role is not MessageRole.AGENT
         or message.content != child_result_content(outcome)
-        or message.in_reply_to
-        != _reply_target(interaction, turn, _adaptive_coordinator(session, interaction))
+        or message.in_reply_to != _derived_reply_target(session, interaction, turn)
     ):
         raise DurableInteractionConflictError(
             "child execution admission conflict: committed child message is incomplete"
@@ -363,29 +392,53 @@ def _assert_committed_turn_reusable(
         )
 
 
-def _adaptive_coordinator(
+def _admitted_team_for(
     session: RuntimeSession,
-    interaction: DurableInteraction,
-) -> str | None:
+    *,
+    node_key: str,
+) -> TeamSpec | None:
     try:
-        return adaptive_coordinator_id(session, interaction)
+        return admitted_team_spec(session, node_key=node_key)
     except (ValueError, KeyError) as exc:
         raise DurableInteractionConflictError(
             f"child execution admission conflict: {exc}"
         ) from exc
 
 
+def _admitted_team(session: RuntimeSession, interaction: DurableInteraction) -> TeamSpec | None:
+    return _admitted_team_for(session, node_key=interaction.node_key)
+
+
+def _autonomous(team: TeamSpec | None) -> bool:
+    return team is not None and team.protocol.orchestration == "autonomous"
+
+
+def _derived_reply_target(
+    session: RuntimeSession,
+    interaction: DurableInteraction,
+    turn: DurableTurn,
+) -> str | None:
+    """The return edge mas derives from the recorded decisions; the stored copy must agree."""
+
+    team = _admitted_team(session, interaction)
+    if team is None:
+        return None
+    return reply_target(team.protocol, protocol_facts(interaction), turn.turn_index, turn.agent_id)
+
+
 def _assert_coordination_facts(
     session: RuntimeSession,
     interaction: DurableInteraction,
-    coordinator_id: str,
+    team: TeamSpec,
 ) -> None:
     """Re-bind every stored decision to its committed producer before any effect.
 
-    A fact that names a foreign interaction, an unknown producer, a producer
-    outcome digest that no longer matches, or content whose re-parse does not
-    reproduce the recorded kind/target/digest is a corrupt coordination fact
-    (PLAN-20260809-001 WP0R R-08) and fails closed here.
+    A fact that names a foreign interaction, a producer other than the
+    orchestrator, a producer outcome digest that no longer matches, or content
+    whose re-parse does not reproduce the recorded kind/target/refs/digest is a
+    corrupt coordination fact (PLAN-20260809-001 WP0R R-08) and fails closed
+    here. Every committed answer to an ``assign`` (the return the next admission
+    depends on, WP2b) must still bind as well.
     """
 
     previous_index = -1
@@ -396,9 +449,9 @@ def _assert_coordination_facts(
             or decision.id
             != coordination_decision_id(interaction.id, decision.producer_turn_index)
             or decision.producer_turn_index <= previous_index
-            or decision.producer_agent_id != coordinator_id
+            or decision.producer_agent_id != ORCHESTRATOR_ACTOR_ID
             or producer is None
-            or producer.agent_id != coordinator_id
+            or producer.agent_id != ORCHESTRATOR_ACTOR_ID
             or producer.status is not TurnStatus.COMPLETED
             or producer.admitted_outcome_digest != decision.producer_outcome_digest
             or producer.parent_execution_id is None
@@ -408,7 +461,7 @@ def _assert_coordination_facts(
         ):
             raise DurableInteractionConflictError(
                 "coordination fact conflict: decision is not bound to a committed "
-                "coordinator turn of this interaction"
+                "orchestrator turn of this interaction"
             )
         previous_index = decision.producer_turn_index
         _assert_committed_turn_reusable(
@@ -425,28 +478,30 @@ def _assert_coordination_facts(
             durable_message_id(interaction.id, producer.turn_index, producer.agent_id)
         )
         parsed = None if message is None else parse_coordination_decision(message.content)
+        assignment = parsed if isinstance(parsed, CoordinationAssignment) else None
         if (
             parsed is None
             or parsed.kind != decision.kind
             or coordination_decision_digest(parsed) != decision.decision_digest
-            or decision.target_agent_id
-            != (parsed.target if isinstance(parsed, CoordinationAssignment) else None)
+            or decision.target_agent_id != (None if assignment is None else assignment.target)
+            or decision.context_refs != (() if assignment is None else assignment.context_refs)
         ):
             raise DurableInteractionConflictError(
                 "coordination fact conflict: decision diverges from its producer's "
                 "committed content"
             )
-    latest = interaction.latest_decision()
-    if latest is not None and latest.kind == "assign" and _assign_consumed(interaction, latest):
-        # The consumed return the next admission depends on (WP2b): the target's
-        # committed turn, its message and its return edge must still bind.
-        follower = interaction.turn_by_index(latest.producer_turn_index + 1)
+    facts = protocol_facts(interaction)
+    for answer in interaction.turns:
         if (
-            follower is None
-            or follower.parent_execution_id is None
-            or follower.harness_id is None
-            or follower.trace_id is None
-            or follower.request_digest is None
+            answer.status is not TurnStatus.COMPLETED
+            or reply_target(team.protocol, facts, answer.turn_index, answer.agent_id) is None
+        ):
+            continue
+        if (
+            answer.parent_execution_id is None
+            or answer.harness_id is None
+            or answer.trace_id is None
+            or answer.request_digest is None
         ):
             raise DurableInteractionConflictError(
                 "coordination fact conflict: the consumed assignment has no bound return"
@@ -454,165 +509,116 @@ def _assert_coordination_facts(
         _assert_committed_turn_reusable(
             session,
             interaction,
-            follower,
-            actor_id=follower.agent_id,
-            execution_id=follower.parent_execution_id,
-            harness_id=follower.harness_id,
-            trace_id=follower.trace_id,
-            request_digest=follower.request_digest,
+            answer,
+            actor_id=answer.agent_id,
+            execution_id=answer.parent_execution_id,
+            harness_id=answer.harness_id,
+            trace_id=answer.trace_id,
+            request_digest=answer.request_digest,
         )
 
 
-def _assign_consumed(
+def _assert_enabled(
     interaction: DurableInteraction,
-    decision: DurableCoordinationDecision,
-) -> bool:
-    """Derived, never stored: the target's COMPLETED turn right after the producer."""
-
-    follower = interaction.turn_by_index(decision.producer_turn_index + 1)
-    return (
-        follower is not None
-        and follower.agent_id == decision.target_agent_id
-        and follower.status is TurnStatus.COMPLETED
-    )
-
-
-def _reply_target(
-    interaction: DurableInteraction,
-    turn: DurableTurn,
-    coordinator_id: str | None,
-) -> str | None:
-    """The return edge of one turn: the coordinator message its ``assign`` rode on.
-
-    Derived from the recorded decisions the same way admission derives
-    consumption (PLAN-20260809-001 WP2b): a worker turn at ``producer + 1``
-    replies to the coordinator message of the ``assign`` naming it. Coordinator
-    turns and static-recipe turns reply to nothing.
-    """
-
-    if coordinator_id is None or turn.agent_id == coordinator_id:
-        return None
-    for decision in interaction.decisions:
-        if (
-            decision.kind == "assign"
-            and decision.producer_turn_index + 1 == turn.turn_index
-            and decision.target_agent_id == turn.agent_id
-        ):
-            return durable_message_id(
-                interaction.id, decision.producer_turn_index, decision.producer_agent_id
-            )
-    return None
-
-
-def _assert_adaptive_actor_admissible(
-    interaction: DurableInteraction,
+    team: TeamSpec,
     *,
-    coordinator_id: str,
     turn_index: int,
     actor_id: str,
+    reclaim: bool,
 ) -> None:
-    """The recorded decisions are the ONLY thing that admits an actor."""
+    """The protocol's enabled set is the ONLY thing that admits an actor.
 
-    latest = interaction.latest_decision()
-    if latest is None:
-        if actor_id != coordinator_id:
-            raise DurableInteractionConflictError(
-                "child execution admission conflict: no coordination decision admits "
-                f"{actor_id!r}; only the coordinator {coordinator_id!r} may act"
-            )
+    Control adds one storage rule: a new turn is appended right after the last
+    committed one (``reclaim`` re-claims an existing PENDING store position).
+    The wording below reads the recorded facts for the error text only.
+    """
+
+    try:
+        enabled = enabled_slots(team.protocol, team_member_ids(team), protocol_facts(interaction))
+    except ValueError as exc:
+        raise DurableInteractionConflictError(f"coordination fact conflict: {exc}") from exc
+    committed = [turn.turn_index for turn in interaction.turns if turn.status is TurnStatus.COMPLETED]
+    expected_index = turn_index if reclaim else 1 + max(committed, default=-1)
+    if actor_id in enabled and turn_index == expected_index:
         return
-    if latest.kind == "conclude":
+    prefix = "child execution admission conflict: "
+    if not _autonomous(team):
+        enabled_text = ", ".join(sorted(enabled)) or "nobody"
         raise DurableInteractionConflictError(
-            "child execution admission conflict: the coordinator concluded at turn "
-            f"{latest.producer_turn_index}; no further actor is admissible"
+            f"{prefix}the declared {team.protocol.topology.value} recipe enables "
+            f"{enabled_text} at turn {expected_index}, not {actor_id!r} at turn {turn_index}"
         )
-    if not _assign_consumed(interaction, latest):
-        if actor_id != latest.target_agent_id or turn_index != latest.producer_turn_index + 1:
-            raise DurableInteractionConflictError(
-                "child execution admission conflict: the latest assignment admits only "
-                f"{latest.target_agent_id!r} at turn {latest.producer_turn_index + 1}, "
-                f"not {actor_id!r} at turn {turn_index}"
-            )
-        return
-    if actor_id != coordinator_id or turn_index != latest.producer_turn_index + 2:
+    if not interaction.decisions:
         raise DurableInteractionConflictError(
-            "child execution admission conflict: the assignment to "
-            f"{latest.target_agent_id!r} is consumed; only the coordinator "
-            f"{coordinator_id!r} may act at turn {latest.producer_turn_index + 2}, "
-            f"not {actor_id!r} at turn {turn_index}"
+            f"{prefix}no coordination decision admits {actor_id!r}; only the orchestrator "
+            f"{ORCHESTRATOR_ACTOR_ID!r} may act"
         )
+    latest = max(interaction.decisions, key=lambda item: item.producer_turn_index)
+    if not enabled:
+        raise DurableInteractionConflictError(
+            f"{prefix}the orchestrator concluded at turn {latest.producer_turn_index}; "
+            "no further actor is admissible"
+        )
+    if ORCHESTRATOR_ACTOR_ID in enabled:
+        raise DurableInteractionConflictError(
+            f"{prefix}the assignment to {latest.target_agent_id!r} is consumed; only the "
+            f"orchestrator {ORCHESTRATOR_ACTOR_ID!r} may act at turn {expected_index}, not "
+            f"{actor_id!r} at turn {turn_index}"
+        )
+    raise DurableInteractionConflictError(
+        f"{prefix}the latest assignment admits only {latest.target_agent_id!r} at turn "
+        f"{expected_index}, not {actor_id!r} at turn {turn_index}"
+    )
 
 
 def _coordination_fact(
     interaction: DurableInteraction,
+    team: TeamSpec,
     turn: DurableTurn,
     *,
     decision: CoordinationDecision | None,
     content: str,
     outcome_digest: str,
-    coordinator_id: str,
     now: datetime,
 ) -> DurableCoordinationDecision:
-    """Build the coordinator turn's fact from the SAME content Control commits.
+    """Build the orchestrator turn's fact from the SAME content Control commits.
 
     Control re-parses the committed content itself and refuses anything that
-    does not reproduce the decision Orchestration handed over. There is no
-    default: a coordinator turn without an admissible decision is not committed.
+    does not reproduce the decision Orchestration handed over (binding); the
+    protocol admissibility of the decision is mas's verdict. There is no
+    default: an orchestrator turn without an admissible decision is not committed.
     """
 
     recomputed = parse_coordination_decision(content)
     if decision is None or recomputed is None:
         raise DurableInteractionConflictError(
-            "coordination decision conflict: the coordinator turn produced no "
+            "coordination decision conflict: the orchestrator turn produced no "
             "admissible assign/conclude decision"
         )
     if recomputed != decision:
         raise DurableInteractionConflictError(
             "coordination decision conflict: the supplied decision does not match "
-            "the committed coordinator content"
-        )
-    latest = interaction.latest_decision()
-    if latest is not None and latest.kind == "conclude":
-        raise DurableInteractionConflictError(
-            "coordination decision conflict: the interaction is already concluded"
+            "the committed orchestrator content"
         )
     if any(item.producer_turn_index == turn.turn_index for item in interaction.decisions):
         raise DurableInteractionConflictError(
             "coordination decision conflict: the producer turn already recorded a decision"
         )
-    target: str | None = None
-    if isinstance(decision, CoordinationAssignment):
-        target = decision.target
-        if target == coordinator_id:
-            raise DurableInteractionConflictError(
-                "coordination decision conflict: the coordinator cannot assign itself"
-            )
-        if target not in interaction.member_ids:
-            raise DurableInteractionConflictError(
-                f"coordination decision conflict: assignment target {target!r} is not "
-                "a declared member"
-            )
-        for ref in decision.context_refs:
-            message = interaction.message_by_id(ref)
-            source = None if message is None else interaction.turn_by_index(message.turn_index)
-            if (
-                message is None
-                or message.interaction_id != interaction.id
-                or source is None
-                or source.status is not TurnStatus.COMPLETED
-            ):
-                raise DurableInteractionConflictError(
-                    f"coordination decision conflict: context_ref {ref!r} is not a "
-                    "committed message of this interaction"
-                )
+    violations = admissible_decision(
+        team.protocol, team_member_ids(team), protocol_facts(interaction), turn.agent_id, decision
+    )
+    if violations:
+        raise DurableInteractionConflictError(f"coordination decision conflict: {violations[0]}")
+    assignment = decision if isinstance(decision, CoordinationAssignment) else None
     return DurableCoordinationDecision(
         id=coordination_decision_id(interaction.id, turn.turn_index),
         interaction_id=interaction.id,
         producer_turn_index=turn.turn_index,
-        producer_agent_id=coordinator_id,
+        producer_agent_id=turn.agent_id,
         producer_outcome_digest=outcome_digest,
         kind=decision.kind,
-        target_agent_id=target,
+        target_agent_id=None if assignment is None else assignment.target,
+        context_refs=() if assignment is None else assignment.context_refs,
         decision_digest=coordination_decision_digest(decision),
         recorded_at=now,
     )
@@ -675,18 +681,22 @@ def admit_durable_child_execution(
 
     attempt_id = f"attempt-{interaction_id}-{turn_index}-{execution_id}"
     existing_turn = interaction.turn_by_index(turn_index)
-    coordinator_id = _adaptive_coordinator(session, interaction)
-    if coordinator_id is not None and (
+    team = _admitted_team(session, interaction)
+    if team is not None and (
         existing_turn is None or existing_turn.status is not TurnStatus.COMPLETED
     ):
-        # Adaptive recipe: before ANY effect the stored coordination facts must
-        # still bind to their producers, and only the actor they admit may claim.
-        _assert_coordination_facts(session, interaction, coordinator_id)
-        _assert_adaptive_actor_admissible(
+        # Before ANY effect: under autonomous orchestration the stored
+        # coordination facts must still bind to their producers (R-08); under
+        # EVERY recipe — declared BROADCAST / PIPELINE included (WP4d, G-03) —
+        # only an actor the protocol enables may claim the next store position.
+        if _autonomous(team):
+            _assert_coordination_facts(session, interaction, team)
+        _assert_enabled(
             interaction,
-            coordinator_id=coordinator_id,
+            team,
             turn_index=turn_index,
             actor_id=actor_id,
+            reclaim=existing_turn is not None,
         )
     if existing_turn is not None:
         if existing_turn.status is TurnStatus.COMPLETED:
@@ -796,8 +806,8 @@ def commit_durable_child_execution(
     """Atomically retain child outcome/GateResult and its authoritative result.
 
     ``decision`` is the typed projection Orchestration parsed from the SAME
-    content being committed. It is accepted only on the coordinator turn of an
-    adaptive interaction, re-parsed and validated here, and appended to
+    content being committed. It is accepted only on the orchestrator turn of an
+    autonomous interaction, re-parsed and validated here, and appended to
     ``decisions`` in this single write; any rejection leaves zero writes.
     """
 
@@ -807,11 +817,11 @@ def commit_durable_child_execution(
         raise DurableInteractionConflictError(
             f"child turn {interaction_id!r}:{turn_index} is missing"
         )
-    coordinator_id = _adaptive_coordinator(session, interaction)
-    coordinator_turn = coordinator_id is not None and turn.agent_id == coordinator_id
-    if decision is not None and not coordinator_turn:
+    team = _admitted_team(session, interaction)
+    orchestrator_turn = _autonomous(team) and turn.agent_id == ORCHESTRATOR_ACTOR_ID
+    if decision is not None and not orchestrator_turn:
         raise DurableInteractionConflictError(
-            "coordination decision conflict: only the coordinator turn of an adaptive "
+            "coordination decision conflict: only the orchestrator turn of an autonomous "
             "interaction may carry a decision"
         )
     if turn.admitted_outcome_digest is not None:
@@ -894,24 +904,24 @@ def commit_durable_child_execution(
             sender=turn.agent_id,
             role=MessageRole.AGENT,
             content=content,
-            # Return edge (WP2b): a worker answers the coordinator message whose
-            # assign admitted it; the coordinator's own messages answer nothing.
-            in_reply_to=_reply_target(interaction, turn, coordinator_id),
+            # Return edge (WP2b): mas derives which orchestrator message this
+            # turn answers; declared recipes and the orchestrator answer nothing.
+            in_reply_to=_derived_reply_target(session, interaction, turn),
             created_at=now,
         )
         messages = (*messages, message)
     decisions = interaction.decisions
-    if completed and coordinator_turn and coordinator_id is not None:
+    if completed and orchestrator_turn and team is not None:
         # Single writer, single write: the fact lands with the turn or not at all.
         decisions = (
             *decisions,
             _coordination_fact(
                 interaction,
+                team,
                 turn,
                 decision=decision,
                 content=content,
                 outcome_digest=outcome_digest,
-                coordinator_id=coordinator_id,
                 now=now,
             ),
         )
@@ -958,20 +968,16 @@ def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction
 
 def _validated_protocol_outcome(
     *,
-    vote: VoteOutcome | None,
     coordinator: CoordinatorOutcome | None,
     now: datetime,
 ) -> DurableProtocolOutcome | None:
-    if vote is None and coordinator is None:
+    if coordinator is None:
         return None
     try:
         return DurableProtocolOutcome.model_validate_json(
             json.dumps(
                 {
-                    "vote": None if vote is None else vote.model_dump(mode="python"),
-                    "coordinator": None
-                    if coordinator is None
-                    else coordinator.model_dump(mode="python"),
+                    "coordinator": coordinator.model_dump(mode="python"),
                     "recorded_at": now.isoformat(),
                 }
             ),
@@ -987,7 +993,6 @@ def commit_durable_interaction_result(
     session: RuntimeSession,
     *,
     interaction_id: str,
-    vote: VoteOutcome | None = None,
     coordinator: CoordinatorOutcome | None = None,
     now: datetime,
 ) -> DurableInteraction:
@@ -1000,11 +1005,7 @@ def commit_durable_interaction_result(
         or interaction.id != durable_interaction_id(session.id, interaction.node_key)
     ):
         raise DurableInteractionConflictError("durable interaction result identity conflicts")
-    if vote is not None and coordinator is not None:
-        raise DurableInteractionConflictError(
-            "durable interaction result cannot contain vote and coordinator outcomes"
-        )
-    requested_outcome = _validated_protocol_outcome(vote=vote, coordinator=coordinator, now=now)
+    requested_outcome = _validated_protocol_outcome(coordinator=coordinator, now=now)
     if interaction.status not in {InteractionStatus.RUNNING, InteractionStatus.COMPLETED}:
         raise DurableInteractionConflictError(
             f"durable interaction cannot complete while {interaction.status.value}"
@@ -1026,34 +1027,27 @@ def commit_durable_interaction_result(
         and tuple(turn.turn_index for turn in ordered_turns) == tuple(range(len(ordered_turns)))
         and len(interaction.messages) == len(ordered_turns)
     )
-    coordinator_id = _adaptive_coordinator(session, interaction)
-    if coordinator_id is None:
-        # Static recipes (BROADCAST / PIPELINE / VOTE): every declared member
-        # acted, and nobody else did.
-        if not contiguous or {turn.agent_id for turn in ordered_turns} != set(
-            interaction.member_ids
-        ):
+    team = _admitted_team(session, interaction)
+    autonomous = _autonomous(team)
+    # The roster may record its members; autonomous orchestration also records the hub.
+    actors = (*interaction.member_ids, *((ORCHESTRATOR_ACTOR_ID,) if autonomous else ()))
+    if not contiguous or any(turn.agent_id not in actors for turn in ordered_turns):
+        raise DurableInteractionConflictError(
+            "durable interaction cannot complete from inconsistent child turns"
+            if autonomous
+            else "durable interaction cannot complete before every declared member turn"
+        )
+    if team is not None:
+        if autonomous:
+            _assert_coordination_facts(session, interaction, team)
+        # Completion is the protocol's verdict over the recorded facts (WP4a):
+        # the recorded conclude under autonomous orchestration, every roster
+        # member acted under a declared recipe — never a count Control derives.
+        if not is_complete(team.protocol, team_member_ids(team), protocol_facts(interaction)):
             raise DurableInteractionConflictError(
-                "durable interaction cannot complete before every declared member turn"
-            )
-    else:
-        # Adaptive recipe: completion is the coordinator's recorded conclude,
-        # produced by the LAST committed turn — never a membership count.
-        if not contiguous or any(
-            turn.agent_id not in interaction.member_ids for turn in ordered_turns
-        ):
-            raise DurableInteractionConflictError(
-                "durable interaction cannot complete from inconsistent child turns"
-            )
-        _assert_coordination_facts(session, interaction, coordinator_id)
-        latest = interaction.latest_decision()
-        if (
-            latest is None
-            or latest.kind != "conclude"
-            or latest.producer_turn_index != ordered_turns[-1].turn_index
-        ):
-            raise DurableInteractionConflictError(
-                "durable interaction cannot complete before the coordinator concludes"
+                "durable interaction cannot complete before the orchestrator concludes"
+                if autonomous
+                else "durable interaction cannot complete before every declared member turn"
             )
     for turn in ordered_turns:
         if (
@@ -1084,7 +1078,6 @@ def commit_durable_interaction_result(
     if interaction.status is InteractionStatus.COMPLETED:
         if interaction.outcome is not None:
             _validated_protocol_outcome(
-                vote=interaction.outcome.vote,
                 coordinator=interaction.outcome.coordinator,
                 now=interaction.outcome.recorded_at,
             )
@@ -1092,7 +1085,6 @@ def commit_durable_interaction_result(
             interaction.outcome is None
             if requested_outcome is None
             else interaction.outcome is not None
-            and interaction.outcome.vote == requested_outcome.vote
             and interaction.outcome.coordinator == requested_outcome.coordinator
         )
         if not same_outcome:

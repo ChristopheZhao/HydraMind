@@ -227,7 +227,6 @@ class InteractionLogEventKind(StrEnum):
     TURN_STARTED = "turn_started"
     TURN_COMPLETED = "turn_completed"
     MESSAGE_SENT = "message_sent"
-    VOTE_CAST = "vote_cast"
     INTERACTION_COMPLETED = "interaction_completed"
     INTERACTION_FAILED = "interaction_failed"
 

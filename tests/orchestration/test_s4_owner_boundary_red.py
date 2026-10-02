@@ -19,7 +19,11 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.interaction_state import durable_interaction_id
+from hydramind.control.interaction_state import (
+    InteractionStatus,
+    TurnStatus,
+    durable_interaction_id,
+)
 from hydramind.control.models import RuntimeSession
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
@@ -30,7 +34,6 @@ from hydramind.harness import (
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
-from hydramind.kernel.contracts import InteractionStatus, TurnStatus
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration.agent_context import AgentPromptContextBuilder
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
@@ -371,7 +374,8 @@ async def test_s4_red_subagent_child_has_control_claim_before_provider_effect() 
 async def test_s4_red_conflicting_interaction_identity_is_zero_pollution() -> None:
     """Same coordination identity with different bindings must fail closed."""
 
-    control, service, session_id = await _make_control()
+    # WP4d (G-02): the "team" interaction needs a team node its labels restate.
+    control, service, session_id = await _make_control(team=_team(team_id="team-a"))
     interaction_id = durable_interaction_id(session_id, NODE_KEY)
     await control.start_interaction(
         session_id,
@@ -402,13 +406,35 @@ async def test_s4_red_conflicting_interaction_identity_is_zero_pollution() -> No
 
 
 @pytest.mark.asyncio
+async def test_admission_conflict_at_the_first_claim_propagates_unmasked() -> None:
+    """WP4d item 5: a rejection before the aggregate exists is the error the caller sees.
+
+    The executor labels every team turn ``interaction_kind="team"``; here the
+    admitted node is a plain node, so Control fixes ``subagent`` and rejects the
+    first claim before any write (G-02). The executor's failure path must not
+    mask that conflict with a ``KeyError`` from failing a never-started
+    interaction, and no durable interaction may appear.
+    """
+
+    control, service, session_id = await _make_control()  # plain node, no mas_team
+
+    with pytest.raises(RuntimeError, match="interaction kind label 'team' conflicts") as raised:
+        await _run_team(control=control, session_id=session_id, provider=_CallbackProvider())
+
+    assert not isinstance(raised.value, KeyError)
+    assert raised.value.__context__ is None or not isinstance(raised.value.__context__, KeyError)
+    stored = await service.get_session(session_id)
+    assert stored.durable_interactions == {}
+
+
+@pytest.mark.asyncio
 async def test_s4_red_completed_turn_cannot_split_from_authoritative_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed child commit cannot persist COMPLETED without its message/outcome."""
 
     store = InMemorySessionStore()
-    control, service, session_id = await _make_control(store)
+    control, service, session_id = await _make_control(store, team=_team())
     original_put = store.put
     failed = False
 
@@ -446,7 +472,7 @@ async def test_s4_red_completed_turn_cannot_split_from_authoritative_message(
 async def test_s4_red_cancel_rejects_late_child_success() -> None:
     """Cancellation must close child admission and late completion."""
 
-    control, service, session_id = await _make_control()
+    control, service, session_id = await _make_control(team=_team())
     await service.mark_session_running(session_id)
 
     async def cancel_during_effect(_role: str) -> None:

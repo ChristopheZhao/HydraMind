@@ -1,11 +1,10 @@
 """Executed-capability source of truth for native MAS collaboration.
 
 This module is the single authoritative declaration of which
-``CollaborationProtocol`` values and ``SharedWorkspace`` usages the runtime
-*actually executes today*. The rich ``mas.contracts`` ontology declares far more
-than the runtime currently honors (see ADR-0007); until each value is genuinely
-wired by the agent-native kernel rewrite (PLAN-20260604-001 S91+), declaring an
-unexecuted value must fail closed rather than silently degrade to flat fan-out.
+``CollaborationProtocol`` values the runtime *actually executes today* (the
+executed envelope, ADR-0009 as amended by ADR-0013). A value the ontology
+declares but ``hydramind.mas.protocol_semantics`` does not execute must fail
+closed rather than silently degrade to flat fan-out.
 
 Every later capability sprint widens these frozen sets in the same commit that
 wires the behavior, so declared capability and executed behavior can never
@@ -30,33 +29,37 @@ from hydramind.mas.contracts import (
 # debate, so declaring it fails closed (PLAN-20260809-001 WP1 group D;
 # the deferred design lives in ``docs/deferred-plans/active/DP-20260815-001.md``).
 # ``CollaborationMode.DELEGATION`` is deliberately absent too: it named the
-# same centralized hub-and-spoke recipe as ``TEAM/COORDINATOR`` under a second
-# label, so PLAN-20260809-001 WP2b (D1-a) retired it from the executed
-# envelope; the enum value stays so a declaration can be named and rejected.
+# member-led hub recipe under a second label, so PLAN-20260809-001 WP2b (D1-a)
+# retired it from the executed envelope; the enum value stays so a declaration
+# can be named and rejected. The member-led recipe itself (``TEAM/COORDINATOR``)
+# left the envelope in WP4b (ADR-0013): autonomous orchestration is the
+# explicit ``CollaborationProtocol.orchestration`` mode, not a topology label.
+# ``CollaborationMode.VOTE`` (with ``AggregationStrategy.VOTE`` and
+# ``ArbitrationStrategy.MAJORITY``) left the envelope in WP4c (2026-09-27): no
+# centralized design ships voting as a coordination mode, and HydraMind has no
+# use case for one. The enum values stay so a declaration is named and rejected;
+# if voting is ever needed it is an aggregation option of the declared
+# BROADCAST recipe, never a mode with its own scheduling or arbitration.
 EXECUTED_MODES: frozenset[CollaborationMode] = frozenset(
     {
         CollaborationMode.TEAM,
-        CollaborationMode.VOTE,
     }
 )
 EXECUTED_TOPOLOGIES: frozenset[CollaborationTopology] = frozenset(
     {
         CollaborationTopology.BROADCAST,
         CollaborationTopology.PIPELINE,
-        CollaborationTopology.COORDINATOR,
     }
 )
 EXECUTED_AGGREGATIONS: frozenset[AggregationStrategy] = frozenset(
     {
         AggregationStrategy.COLLECT,
         AggregationStrategy.COORDINATOR_SUMMARY,
-        AggregationStrategy.VOTE,
     }
 )
 EXECUTED_ARBITRATIONS: frozenset[ArbitrationStrategy] = frozenset(
     {
         ArbitrationStrategy.COORDINATOR,
-        ArbitrationStrategy.MAJORITY,
         ArbitrationStrategy.NONE,
     }
 )
@@ -66,13 +69,11 @@ EXECUTED_MODE_TOPOLOGY_PAIRS: frozenset[
     {
         (CollaborationMode.TEAM, CollaborationTopology.BROADCAST),
         (CollaborationMode.TEAM, CollaborationTopology.PIPELINE),
-        (CollaborationMode.TEAM, CollaborationTopology.COORDINATOR),
-        (CollaborationMode.VOTE, CollaborationTopology.BROADCAST),
     }
 )
 # Workspace artifact/memory refs were removed (S102 execute-or-remove): collaboration
-# data flows through the message-passing kernel seam, not workspace references, so there
-# is no longer any unexecuted workspace capability to gate.
+# data flows through the interaction's committed messages, not workspace references,
+# so there is no longer any unexecuted workspace capability to gate.
 
 
 class UnexecutedProtocolError(ValueError):

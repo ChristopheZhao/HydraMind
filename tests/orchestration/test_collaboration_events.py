@@ -46,9 +46,9 @@ def team() -> TeamSpec:
             AgentSpec(id="lead", role="lead"),
         ),
         protocol={
-            "topology": "coordinator",
+            "orchestration": "autonomous",
+            "topology": "broadcast",
             "aggregation": "coordinator_summary",
-            "coordinator_id": "lead",
         },
     )
 
@@ -144,10 +144,10 @@ async def test_turn_events_preserve_actor_and_detail_shape(
         "turn_index": 1,
         "team_id": "team",
         "role": "lead",
-        "topology": "coordinator",
+        "topology": "broadcast",
     }
 
-    await emitter.coordinator_handoff(
+    await emitter.orchestrator_handoff(
         request=team_request,
         actor="lead",
         turn_detail=turn_detail,
@@ -169,22 +169,13 @@ async def test_turn_events_preserve_actor_and_detail_shape(
         turn_detail=turn_detail,
         content="approved",
     )
-    await emitter.vote(
-        request=team_request,
-        actor="lead",
-        turn_detail=turn_detail,
-        content=" approved ",
-    )
-
     assert [event[0] for event in emitted] == [
         ObservationEventKind.AGENT_HANDOFF,
         ObservationEventKind.AGENT_TURN_STARTED,
         ObservationEventKind.AGENT_TURN_COMPLETED,
         ObservationEventKind.AGENT_MESSAGE_SENT,
-        ObservationEventKind.AGENT_VOTE,
     ]
-    assert [event[1] for event in emitted] == ["lead"] * 5
-    assert emitted[0][2]["handoff"] == "coordinator"
+    assert [event[1] for event in emitted] == ["lead"] * 4
+    assert emitted[0][2]["handoff"] == "orchestrator"
     assert emitted[2][2]["tool_call_count"] == 2
     assert emitted[3][2]["content_preview"] == "approved"
-    assert emitted[4][2]["vote"] == "approved"

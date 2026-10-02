@@ -6,17 +6,18 @@ from typing import Any
 
 from hydramind.control.interaction_state import (
     DurableInteraction,
+    TurnStatus,
     durable_interaction_id,
 )
 from hydramind.harness.base import ModelHint
-from hydramind.kernel.contracts import TurnStatus
 from hydramind.mas import (
-    CollaborationMode,
+    ORCHESTRATOR_ACTOR_ID,
+    AgentSpec,
     TeamSpec,
     require_executed_team,
 )
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome, VoteOutcome
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
+from hydramind.orchestration.builtin_prompts import render_orchestrator_instructions
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
     CollaborationInvocationResult,
@@ -73,31 +74,20 @@ class NativeTeamExecutor:
     ) -> CollaborationInvocationResult:
         team = _team_spec_from_config(request.node_config)
         require_executed_team(team)
+        orchestrator = _orchestrator_for(team, request)
         await self._events.invocation_started(request=request, team=team)
-        # Drive the team as scheduled kernel turns (ADR-0007). For the static
-        # recipes the strategy — type-directed by ``protocol.topology`` — decides
-        # who acts next and what prior messages that turn may read: BROADCAST
-        # keeps members independent, PIPELINE feeds member N the accumulated
-        # output of members 1..N-1. For the centralized adaptive recipe
-        # (TEAM/COORDINATOR) the next actor is the Coordinator Agent's own
-        # recorded decision (PLAN-20260809-001 WP2a): the coordinator acts first,
-        # its committed ``assign`` admits exactly one worker, the worker's return
-        # goes back to the coordinator (hub-only channel; the worker's message
-        # is ``in_reply_to`` the assign, WP2b), and its ``conclude`` ends the
-        # loop. A worker reads only its assign and the ``context_refs`` the
-        # coordinator relayed (WP2b). A coordinator turn without an admissible
-        # decision is rejected by Control with zero writes and fails the
-        # interaction — nothing is defaulted, and no safety cap may ever
-        # substitute a fabricated conclude: exhaustion is FAILED.
-        #
-        # Resume-from-durable-state (S5b): the durable interaction belongs to the
-        # NODE (id keyed by session+node), so a fresh attempt after a crash/
-        # requeue can CONTINUE the prior in-progress interaction rather than
-        # replaying the whole node. We reconstruct the kernel Interaction from the
-        # completed durable turns/messages (and, for the adaptive recipe, the
-        # recorded decisions) and derive the exact pending operation: the
-        # assigned worker, the coordinator's next turn, or — after a committed
-        # conclude — the completion commit alone. No scheduler is consulted.
+        # WHO acts next is the protocol's verdict (``mas.protocol_semantics``,
+        # asked by the runtime once per step, re-checked by Control at admission).
+        # Declared orchestration runs BROADCAST/PIPELINE over the roster.
+        # Autonomous orchestration (ADR-0013): the session orchestrator's OWN
+        # episode (``ORCHESTRATOR_ACTOR_ID``, the node's role + instructions +
+        # the built-in coordination prompt) assigns one sub-agent at a time and
+        # concludes; a sub-agent reads only its assign and the relayed refs and
+        # returns to the orchestrator. No decision -> Control rejects with zero
+        # writes and the interaction FAILS; nothing is defaulted or fabricated.
+        # Resume (S5b): the durable interaction belongs to the NODE, so a fresh
+        # attempt reloads the committed facts and the same functions resolve the
+        # exact pending operation instead of replaying the node.
         interaction_id = durable_interaction_id(request.session_id, request.node_key)
         resume_from = await self._resumable_interaction(request)
         results: list[dict[str, Any]] = []
@@ -105,12 +95,14 @@ class NativeTeamExecutor:
             runtime = NativeTeamInteractionRuntime.seed_from_durable(
                 team=team,
                 interaction=resume_from,
+                orchestrator=orchestrator,
             )
-            results = self._prior_results_from_durable(team, resume_from)
+            results = self._prior_results_from_durable(runtime, resume_from)
         else:
             runtime = NativeTeamInteractionRuntime(
                 team=team,
                 interaction_id=interaction_id,
+                orchestrator=orchestrator,
             )
         await self._interaction_log.interaction_started(
             request=request,
@@ -127,15 +119,15 @@ class NativeTeamExecutor:
         try:
             scheduled_turn = runtime.next_turn()
             while scheduled_turn is not None:
-                member = scheduled_turn.member
+                member = scheduled_turn.actor
                 turn_detail = scheduled_turn.turn_detail
                 turn_index = int(turn_detail["turn_index"])
                 # First-class per-turn observability (ADR-0007): the team interaction is
                 # visible at agent granularity instead of a single MODEL_INVOKE. These are
                 # additive ``emit_trace`` calls through the existing seam — no RuntimeSession
                 # mutation (observe-only).
-                if scheduled_turn.is_coordinator_handoff:
-                    await self._events.coordinator_handoff(
+                if scheduled_turn.is_orchestrator_turn:
+                    await self._events.orchestrator_handoff(
                         request=request,
                         actor=member.id,
                         turn_detail=turn_detail,
@@ -162,11 +154,11 @@ class NativeTeamExecutor:
                     turn_index=turn_index,
                     available_tools=request.tools,
                     seed_messages=scheduled_turn.seed_messages,
-                    # Coordinator turns carry their typed decision into the
+                    # Orchestrator turns carry their typed decision into the
                     # same Control commit as the turn (WP2a, contract §2 B).
                     decision_projection=(
                         project_coordination_decision_from_outcome
-                        if scheduled_turn.is_coordinator_turn
+                        if scheduled_turn.is_orchestrator_turn
                         else None
                     ),
                 )
@@ -205,39 +197,24 @@ class NativeTeamExecutor:
                     content=member_content,
                     detail=turn_detail,
                 )
-                if team.protocol.mode is CollaborationMode.VOTE:
-                    # First-class per-voter observability (ADR-0007): each member's turn
-                    # in VOTE mode is a vote; the S99 AGENT_VOTE vocabulary is wired here.
-                    await self._events.vote(
-                        request=request,
-                        actor=member.id,
-                        turn_detail=turn_detail,
-                        content=member_content,
-                    )
-                    await self._interaction_log.vote_cast(
-                        request=request,
-                        team=team,
-                        interaction_id=runtime.interaction_id,
-                        workspace_id=runtime.workspace_id,
-                        actor=member.id,
-                        turn_index=turn_index,
-                        content=member_content,
-                        detail=turn_detail,
-                    )
-                runtime.record_member_message(
+                runtime.record_message(
                     scheduled_turn=scheduled_turn,
                     content=member_content,
                 )
                 scheduled_turn = runtime.next_turn()
+            # The typed outcome is computed ONCE from the committed facts (the
+            # conclude message the protocol names, WP4a) and is both the wire
+            # aggregation and the durable record.
+            protocol_outcome = team_typed_outcome(team, runtime.facts)
             invocation = team_invocation_result(
                 team=team,
-                coordinator_role=request.agent_role,
+                orchestrator_role=request.agent_role,
                 results=results,
+                protocol_outcome=protocol_outcome,
             )
-            protocol_outcome = team_typed_outcome(team, results)
             # The durable commit is the authoritative completion fact and it is
-            # Control's last chance to reject the aggregate (forged outcome,
-            # undeclared vote options, a tie with no admitted arbitration).
+            # Control's last chance to reject the aggregate (a forged or
+            # unsupported outcome).
             # It therefore sits INSIDE the failure path: any rejection lands the
             # durable interaction in FAILED through the same seam as a member
             # failure, and the original exception keeps propagating unchanged
@@ -248,16 +225,7 @@ class NativeTeamExecutor:
                     request.session_id,
                     interaction_id=runtime.interaction_id,
                     execution_id=request.execution_id,
-                    vote=(
-                        protocol_outcome
-                        if isinstance(protocol_outcome, VoteOutcome)
-                        else None
-                    ),
-                    coordinator=(
-                        protocol_outcome
-                        if isinstance(protocol_outcome, CoordinatorOutcome)
-                        else None
-                    ),
+                    coordinator=protocol_outcome,
                 )
         except Exception as exc:
             await self._interaction_log.interaction_failed(
@@ -268,11 +236,17 @@ class NativeTeamExecutor:
                 error=exc,
             )
             if self._durable is not None:
-                await self._durable.fail_interaction(
-                    request.session_id,
-                    interaction_id=runtime.interaction_id,
-                    error=str(exc),
-                )
+                try:
+                    await self._durable.fail_interaction(
+                        request.session_id,
+                        interaction_id=runtime.interaction_id,
+                        error=str(exc),
+                    )
+                except KeyError:
+                    # Rejected before the durable aggregate existed (an admission
+                    # conflict at the first claim, G-01/G-02): there is nothing to
+                    # mark FAILED, and the conflict error below is the truth (WP4d).
+                    pass
             raise
         await self._events.invocation_completed(
             request=request,
@@ -306,17 +280,16 @@ class NativeTeamExecutor:
 
     @staticmethod
     def _prior_results_from_durable(
-        team: TeamSpec,
+        runtime: NativeTeamInteractionRuntime,
         interaction: DurableInteraction,
     ) -> list[dict[str, Any]]:
-        """Rebuild member results for COMPLETED durable turns (no re-run).
+        """Rebuild actor results for COMPLETED durable turns (no re-run).
 
         These feed aggregation / typed-outcome so the resumed interaction still
-        produces an outcome over ALL members. The completed members are NOT
-        re-run — their authoritative content is read from durable state.
+        produces an outcome over ALL turns. The completed turns are NOT re-run —
+        their authoritative content is read from durable state.
         """
 
-        roles_by_id = {member.id: member.role for member in team.members}
         content_by_turn = {
             message.turn_index: message.content for message in interaction.messages
         }
@@ -327,11 +300,25 @@ class NativeTeamExecutor:
             results.append(
                 member_result_from_durable(
                     agent_id=turn.agent_id,
-                    role=roles_by_id.get(turn.agent_id, turn.agent_id),
+                    role=runtime.actor_role(turn.agent_id),
                     content=content_by_turn.get(turn.turn_index, ""),
                 )
             )
         return results
+
+
+def _orchestrator_for(
+    team: TeamSpec, request: CollaborationExecutionRequest
+) -> AgentSpec | None:
+    """The hub's actor spec (ADR-0013): the node's role + instructions + coordination prompt."""
+
+    if team.protocol.orchestration != "autonomous":
+        return None
+    return AgentSpec(
+        id=ORCHESTRATOR_ACTOR_ID,
+        role=request.agent_role,
+        instructions=render_orchestrator_instructions(request.system, team),
+    )
 
 
 def _team_spec_from_config(node_config: dict[str, Any]) -> TeamSpec:

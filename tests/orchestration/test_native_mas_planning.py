@@ -34,7 +34,7 @@ def _team() -> TeamSpec:
             ),
             AgentSpec(id="reviewer", role="reviewer"),
         ),
-        protocol=CollaborationProtocol(coordinator_id="reviewer"),
+        protocol=CollaborationProtocol(),
         workspace=SharedWorkspace(id="draft-workspace"),
     )
 
@@ -52,7 +52,7 @@ def test_plan_task_projects_team_without_raw_subagent_config() -> None:
 
     assert node.config["execution_mode"] == "team"
     assert node.config["mas_team"]["id"] == "writing-team"
-    assert node.config["mas_team"]["protocol"]["coordinator_id"] == "reviewer"
+    assert node.config["mas_team"]["protocol"]["orchestration"] == "declared"
     assert "subagents" not in node.config
 
 

@@ -94,11 +94,11 @@ nodes:
       mas_team:
         id: brief-team
         protocol:
-          mode: team                    # team | debate | vote | delegation
-          topology: pipeline            # broadcast | pipeline | coordinator
-          aggregation: collect          # collect | coordinator_summary | vote
-          # arbitration: coordinator    # coordinator | none | majority
-          # coordinator_id: writer      # required for coordinator/delegation
+          orchestration: declared       # declared | autonomous (stated, never inferred)
+          mode: team                    # team (vote/debate/delegation fail closed)
+          topology: pipeline            # broadcast | pipeline
+          aggregation: collect          # collect | coordinator_summary (autonomous only)
+          # arbitration: coordinator    # coordinator | none
         tools: [artifact.write_text]    # team-level tool allowlist
         members:
           - id: researcher
@@ -121,9 +121,11 @@ Notes:
 - **Prompts are config**: member `instructions` live in YAML, not in Python.
 - **Tool scoping**: a member may only use tools in both the node/team allowlist
   and its own `tools`. Only the writer can write the artifact.
-- **Executed envelope**: `topology`/`aggregation`/`mode` values must be ones the
-  kernel actually executes (PIPELINE/BROADCAST/COORDINATOR/DEBATE/VOTE/
-  DELEGATION); unexecuted combinations fail closed.
+- **Executed envelope**: `orchestration`/`mode`/`topology`/`aggregation` values
+  must be ones `hydramind.mas.capability` executes (declared TEAM/BROADCAST,
+  TEAM/PIPELINE; autonomous TEAM with `coordinator_summary`, where the session
+  orchestrator assigns and concludes); unexecuted values (including `vote`)
+  fail closed.
 
 ## Files
 

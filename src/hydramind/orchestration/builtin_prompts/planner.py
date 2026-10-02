@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from enum import StrEnum
-from typing import Any
+from typing import Any, get_args
 
 from hydramind.mas.capability import (
     EXECUTED_AGGREGATIONS,
@@ -14,6 +14,7 @@ from hydramind.mas.capability import (
     EXECUTED_MODES,
     EXECUTED_TOPOLOGIES,
 )
+from hydramind.mas.contracts import OrchestrationMode
 from hydramind.orchestration.memory_context import MemoryContext
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
@@ -48,6 +49,7 @@ def _advertised_protocol_pairs() -> str:
 
 
 _SUPPORTED_PROTOCOL_PAIRS = _advertised_protocol_pairs()
+_ORCHESTRATION_MODES = "|".join(sorted(get_args(OrchestrationMode)))
 
 PLANNER_SYSTEM = (
     "Plan HydraMind goal execution. Return only a JSON object. "
@@ -59,13 +61,14 @@ PLANNER_SYSTEM = (
     "each required tool to executable task work, and when feedback names a missing "
     "required tool, add or update task work for that tool without repeating completed "
     "required tools unless feedback asks for a retry. When emitting a team protocol, "
-    "vote mode requires broadcast topology, vote aggregation, and majority "
-    "arbitration; vote aggregation is only valid for vote mode; coordinator_summary "
-    "requires coordinator topology and coordinator_id; coordinator topology requires "
-    "coordinator_id. Every task must state role and execution_mode, "
-    "and every team must state protocol.mode, topology, aggregation and "
-    "arbitration explicitly; omitted fields are not defaulted and make the plan "
+    "autonomous orchestration requires mode=team, topology=broadcast and aggregation="
+    "coordinator_summary (the session orchestrator assigns one member at a time and "
+    "concludes; members are leaf executors); coordinator_summary requires "
+    "orchestration=autonomous. Every task must state role and execution_mode, "
+    "and every team must state protocol.orchestration, mode, topology, aggregation "
+    "and arbitration explicitly; omitted fields are not defaulted and make the plan "
     "unexecutable. "
+    f"Supported orchestration modes: {_ORCHESTRATION_MODES}. "
     f"Supported mode/topology pairs: {_SUPPORTED_PROTOCOL_PAIRS}."
 )
 
@@ -94,11 +97,11 @@ _INITIAL_PLAN_RESPONSE_SHAPE: dict[str, Any] = {
                     }
                 ],
                 "protocol": {
+                    "orchestration": _ORCHESTRATION_MODES,
                     "mode": _advertised(EXECUTED_MODES),
                     "topology": _advertised(EXECUTED_TOPOLOGIES),
                     "aggregation": _advertised(EXECUTED_AGGREGATIONS),
                     "arbitration": _advertised(EXECUTED_ARBITRATIONS),
-                    "coordinator_id": "stable_member_id",
                 },
             },
             "requires": ["prior_task_key"],

@@ -4,8 +4,8 @@ Proves the additive durable interaction schema is recorded through the control
 boundary as a team runs (record-only), is re-readable with FULL authoritative
 message content (not the bounded preview), carries the typed protocol outcome,
 bumps a version/append sequence, survives a fresh SessionService over the same
-store, and stays idempotent under duplicate delivery — while the kernel
-Interaction stays ephemeral and InteractionLogRecord remains a projection.
+store, and stays idempotent under duplicate delivery — while the runtime's
+in-memory facts view stays ephemeral and InteractionLogRecord remains a projection.
 """
 
 from __future__ import annotations
@@ -27,7 +27,11 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.interaction_state import durable_interaction_id
+from hydramind.control.interaction_state import (
+    InteractionStatus,
+    TurnStatus,
+    durable_interaction_id,
+)
 from hydramind.control.store import InMemorySessionStore
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
@@ -39,8 +43,7 @@ from hydramind.harness import (
     ToolSpec,
 )
 from hydramind.harness.provider import ModelProvider
-from hydramind.kernel.contracts import InteractionStatus, TurnStatus
-from hydramind.mas import AgentSpec, SharedWorkspace, TeamSpec
+from hydramind.mas import ORCHESTRATOR_ACTOR_ID, AgentSpec, SharedWorkspace, TeamSpec
 from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
@@ -60,7 +63,8 @@ class _ContentHarness(ModelProvider):
     """Returns per-role scripted content through the provider seam.
 
     A role may script a single string or a sequence of strings consumed one
-    episode at a time (a coordinator that assigns and then concludes).
+    episode at a time (the orchestrator, under the node role, assigning and
+    then concluding).
     """
 
     name = "content"
@@ -274,85 +278,29 @@ async def test_version_increments_per_durable_append() -> None:
 
 
 @pytest.mark.asyncio
-async def test_vote_outcome_recorded_typed_and_durable() -> None:
-    team = TeamSpec(
-        id="vote-team",
-        members=(
-            AgentSpec(id="a", role="voter"),
-            AgentSpec(id="b", role="voter"),
-            AgentSpec(id="c", role="voter"),
-        ),
-        protocol={
-            "mode": "vote",
-            "topology": "broadcast",
-            "aggregation": "vote",
-            "arbitration": "majority",
-            "vote_options": ("yes", "no"),
-        },
-    )
-    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
-    # Equivalent wording ("yes" / "Yes." / "no") collapses canonically (S3b).
-    contents = iter(["yes", "Yes.", "no"])
-
-    class _SeqProvider(_ContentHarness):
-        async def complete(
-            self,
-            messages: list[Message],
-            *,
-            tools: list[ToolSpec] | None = None,
-            system: str | None = None,
-            role: str,
-            model_hint: ModelHint = ModelHint.BALANCED,
-            max_tokens: int | None = None,
-        ) -> InvocationResult:
-            del messages, tools, system, model_hint, max_tokens
-            return InvocationResult(
-                provider_id="test-provider",
-                content=next(contents),
-                stop_reason=StopReason.END_TURN,
-                model_id=f"model-{role}",
-            )
-
-    await _run_team(
-        control=control,
-        session_id=session_id,
-        team=team,
-        provider=_SeqProvider({}),
-    )
-
-    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
-    assert interaction is not None
-    assert interaction.outcome is not None
-    vote = interaction.outcome.vote
-    assert vote is not None
-    assert interaction.outcome.coordinator is None
-    # "yes" and "Yes." canonicalize to one key -> winner "yes" with count 2.
-    assert vote.tally == {"yes": 2, "no": 1}
-    assert vote.winner == "yes"
-    assert vote.winner_count == 2
-    assert vote.tie is False
-
-
-@pytest.mark.asyncio
 async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
     team = TeamSpec(
         id="coord-team",
         members=(
-            AgentSpec(id="lead", role="lead"),
             AgentSpec(id="helper", role="helper"),
+            AgentSpec(id="checker", role="checker"),
         ),
         protocol={
+            "orchestration": "autonomous",
             "mode": "team",
-            "topology": "coordinator",
+            "topology": "broadcast",
             "aggregation": "coordinator_summary",
-            "coordinator_id": "lead",
         },
     )
     control, _service, session_id = await _make_control(InMemorySessionStore(), team)
-    # PLAN-20260809-001 WP2a: the coordinator drives the interaction; the
-    # durable summary is its conclude, recorded next to its assign decision.
+    # PLAN-20260809-001 WP2a/WP4b: the orchestrator's own turn (node role
+    # "coordinator", actor ``ORCHESTRATOR_ACTOR_ID``) drives the interaction;
+    # the durable summary is its conclude, recorded next to its assign decision.
     harness = _ContentHarness(
-        {"lead": [assignment("helper"), conclude("final summary by lead")], "helper": "draft"}
+        {
+            "coordinator": [assignment("helper"), conclude("final summary by lead")],
+            "helper": "draft",
+        }
     )
 
     await _run_team(
@@ -364,10 +312,10 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
     assert interaction.outcome is not None
     coordinator = interaction.outcome.coordinator
     assert coordinator is not None
-    assert interaction.outcome.vote is None
-    assert coordinator.coordinator_id == "lead"
     assert coordinator.summary == "final summary by lead"
-    assert [turn.agent_id for turn in interaction.turns] == ["lead", "helper", "lead"]
+    assert [turn.agent_id for turn in interaction.turns] == [
+        ORCHESTRATOR_ACTOR_ID, "helper", ORCHESTRATOR_ACTOR_ID,
+    ]
     assert [(fact.kind, fact.target_agent_id) for fact in interaction.decisions] == [
         ("assign", "helper"),
         ("conclude", None),
@@ -439,7 +387,13 @@ async def test_duplicate_team_result_commit_is_idempotent() -> None:
 async def test_team_result_cannot_complete_without_gated_child_facts() -> None:
     service = SessionService(InMemorySessionStore())
     control = ControlPlane(service)
-    session = await service.create_session(_blueprint())
+    # WP4d (G-02): the "team" interaction needs a team node its labels restate.
+    team = TeamSpec(
+        id="raw-complete-blocked",
+        members=(AgentSpec(id="writer", role="writer"),),
+        protocol={"topology": "pipeline"},
+    )
+    session = await service.create_session(_blueprint(team))
     interaction_id = durable_interaction_id(session.id, NODE_KEY)
     parent = await control.open_node_execution(
         session.id,
@@ -515,8 +469,8 @@ async def test_interaction_failure_records_durable_failed_status() -> None:
 
 @pytest.mark.asyncio
 async def test_kernel_interaction_stays_ephemeral_and_log_is_projection() -> None:
-    """Durable state is additive: the kernel Interaction is not the durable store,
-    and InteractionLogRecord remains a bounded preview projection."""
+    """Durable state is additive: the runtime's in-memory facts view is not the
+    durable store, and InteractionLogRecord remains a bounded preview projection."""
 
     records: list[InteractionLogRecord] = []
     team = TeamSpec(
@@ -545,7 +499,7 @@ async def test_kernel_interaction_stays_ephemeral_and_log_is_projection() -> Non
         if record.content_preview is not None:
             assert len(record.content_preview) <= 512
 
-    # The kernel Interaction value type is NOT what is persisted: the durable
+    # The runtime's in-memory facts view is NOT what is persisted: the durable
     # aggregate is a DurableInteraction (control type), and RuntimeSession holds
     # it under durable_interactions, separate from the preview log.
     session = await service.get_session(session_id)
