@@ -12,10 +12,13 @@ from hydramind.control import (
     GateDecisionInput,
     RuntimeDecision,
     RuntimeDecisionKind,
+    RuntimeSession,
 )
 from hydramind.orchestration.goal_repair import (
+    ReplanNodeFacts,
     feedback_for_replan,
     gate_has_failed_verifiers,
+    node_facts_for_replan,
 )
 from hydramind.orchestration.planning import PlanDelta
 
@@ -30,7 +33,19 @@ class SessionResumer(Protocol):
     ) -> RuntimeDecision: ...
 
 
-PlanRevisionFn = Callable[[str, tuple[str, ...]], Awaitable[PlanDelta]]
+class PlanRevisionFn(Protocol):
+    """Session-scope orchestrator revision entry point."""
+
+    def __call__(
+        self,
+        session_id: str,
+        feedback: tuple[str, ...],
+        /,
+        *,
+        node_facts: ReplanNodeFacts | None = None,
+    ) -> Awaitable[PlanDelta]: ...
+
+
 AgentForSessionFn = Callable[[str], Awaitable[SessionResumer]]
 
 
@@ -57,9 +72,14 @@ class GoalRepairRuntime:
     ) -> GateDecisionInput:
         if decision.action is not DecisionAction.REPLAN:
             return decision
-        gate = await self._gate_for_decision(session_id, decision)
+        session = await self._control.service.get_session(session_id)
+        gate = _gate_for_decision(session, decision)
         feedback = feedback_for_replan(gate, decision.payload)
-        await self._revise_goal_session(session_id, feedback)
+        await self._revise_goal_session(
+            session_id,
+            feedback,
+            node_facts=node_facts_for_replan(session, gate),
+        )
         return decision
 
     async def maybe_auto_repair(
@@ -84,7 +104,12 @@ class GoalRepairRuntime:
             if not reserved:
                 return decision
             feedback = feedback_for_replan(gate, {})
-            delta = await self._revise_goal_session(session_id, feedback)
+            session = await self._control.service.get_session(session_id)
+            delta = await self._revise_goal_session(
+                session_id,
+                feedback,
+                node_facts=node_facts_for_replan(session, gate),
+            )
             if not _delta_has_changes(delta):
                 return decision
             repair = repair_decision_for_delta(gate, delta)
@@ -92,17 +117,13 @@ class GoalRepairRuntime:
             decision = await agent.resume_session(session_id, repair)
         return decision
 
-    async def _gate_for_decision(
-        self,
-        session_id: str,
-        decision: GateDecisionInput,
-    ) -> Gate:
-        session = await self._control.service.get_session(session_id)
-        for node in session.nodes.values():
-            for gate in node.gates:
-                if gate.id == decision.gate_id:
-                    return gate
-        raise RuntimeError(f"gate {decision.gate_id!r} not found in session {session_id}")
+
+def _gate_for_decision(session: RuntimeSession, decision: GateDecisionInput) -> Gate:
+    for node in session.nodes.values():
+        for gate in node.gates:
+            if gate.id == decision.gate_id:
+                return gate
+    raise RuntimeError(f"gate {decision.gate_id!r} not found in session {session.id}")
 
 
 def repair_decision_for_delta(

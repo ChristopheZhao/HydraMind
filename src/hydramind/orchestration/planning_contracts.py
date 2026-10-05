@@ -24,6 +24,7 @@ from hydramind.control.workflow_contract import (
     NodeExecutionMode as NodeExecutionMode,
 )
 from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
+from hydramind.orchestration.goal_repair import ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContextPolicy
 
 
@@ -362,6 +363,8 @@ class PlannerProvider(Protocol):
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta: ...
 
 

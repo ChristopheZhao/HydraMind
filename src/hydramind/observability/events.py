@@ -45,6 +45,7 @@ class ObservationEventKind(StrEnum):
     EXECUTION_LEASE_HEARTBEAT = "execution_lease_heartbeat"
     EXECUTION_LEASE_RELEASED = "execution_lease_released"
     EXECUTION_HARNESS_SELECTED = "execution_harness_selected"
+    ORCHESTRATOR_PLANNING_COMPLETED = "orchestrator_planning_completed"
 
 
 def _new_event_id() -> str:

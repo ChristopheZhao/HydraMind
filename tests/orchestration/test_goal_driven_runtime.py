@@ -42,6 +42,7 @@ from hydramind.orchestration import (
     StoreMemoryContextRetriever,
     TaskContractVerifierRunner,
 )
+from hydramind.orchestration.goal_repair import ReplanNodeFacts
 from hydramind.orchestration.planning_contracts import (
     recover_goal_execution_plan,
     with_goal_expected_artifacts,
@@ -89,6 +90,8 @@ class StubGoalPlanner:
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         del goal, current_plan
         return PlanDelta(
@@ -132,6 +135,8 @@ class FeedbackReplanPlanner(StubGoalPlanner):
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         del goal, current_plan
         self.feedback_seen = feedback
@@ -154,6 +159,8 @@ class UpdateResearchPlanner(StubGoalPlanner):
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         del goal, current_plan
         return PlanDelta(
@@ -178,6 +185,8 @@ class ArtifactRepairPlanner(StubGoalPlanner):
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         del goal, current_plan
         self.feedback_seen = feedback
@@ -221,6 +230,8 @@ class RequiredToolRoutingPlanner(StubGoalPlanner):
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         self.feedback_seen = feedback
         # Deterministic routing: when feedback names a missing required tool that

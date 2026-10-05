@@ -10,7 +10,7 @@ from hydramind.control import (
     RuntimeSession,
 )
 from hydramind.harness import ModelProvider
-from hydramind.observability import Emitter
+from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind
 from hydramind.orchestration.agent import (
     ReportBuilder,
     StaticExecutionBindingError,
@@ -21,10 +21,13 @@ from hydramind.orchestration.goal_agent_factory import (
     GoalAgentFactory,
     GoalSessionAgent,
 )
+from hydramind.orchestration.goal_repair import ReplanNodeFacts
 from hydramind.orchestration.goal_repair_runtime import GoalRepairRuntime
 from hydramind.orchestration.goal_session_state import GoalSessionState
 from hydramind.orchestration.memory_context import MemoryContextRetriever
 from hydramind.orchestration.planning import (
+    ORCHESTRATOR_INVOCATION_KEY,
+    ORCHESTRATOR_ROLE,
     ExecutionPlan,
     GoalSpec,
     ModelGoalPlanner,
@@ -84,6 +87,7 @@ class GoalDrivenOrchestratorAgent:
             raise ValueError("goal effective profile requires resolved memory flags")
         self._provider = provider
         self._control = control
+        self._emitter = emitter
         self._effective_execution_profile = effective_profile
         self._session_state = GoalSessionState(control)
         self._agent_factory = GoalAgentFactory(
@@ -116,10 +120,13 @@ class GoalDrivenOrchestratorAgent:
         input_payload: dict[str, object] | None = None,
         metadata: dict[str, object] | None = None,
     ) -> RuntimeSession:
-        plan = admit_goal_plan(
-            await self._planner.initial_plan(goal),
-            expected_goal=goal,
-        )
+        planned = await self._planner.initial_plan(goal)
+        invocation = planned.metadata.get(ORCHESTRATOR_INVOCATION_KEY)
+        if invocation is not None:
+            metadata = dict(planned.metadata)
+            del metadata[ORCHESTRATOR_INVOCATION_KEY]
+            planned = planned.model_copy(update={"metadata": metadata})
+        plan = admit_goal_plan(planned, expected_goal=goal)
         agent = self._agent_factory.build(plan)
         payload: dict[str, object] = {"goal": goal.objective}
         if input_payload:
@@ -131,6 +138,7 @@ class GoalDrivenOrchestratorAgent:
             effective_execution_profile=self._effective_execution_profile,
         )
         self._agents[self._cache_key(session)] = agent
+        await self._emit_planning_completed(session.id, "initial_plan", invocation)
         return session
 
     async def run_goal_session(self, session_id: str) -> RuntimeDecision:
@@ -185,10 +193,23 @@ class GoalDrivenOrchestratorAgent:
         self,
         session_id: str,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         await self._agent_for_session(session_id)
         current = await self._session_state.plan_for_session(session_id)
-        delta = await self._planner.revise_plan(current.goal, current, feedback)
+        delta = await self._planner.revise_plan(
+            current.goal,
+            current,
+            feedback,
+            node_facts=node_facts,
+        )
+        await self._emit_planning_completed(
+            session_id,
+            "revise_plan",
+            delta.metadata.get(ORCHESTRATOR_INVOCATION_KEY),
+            node_key=node_facts.node_key if node_facts is not None else None,
+        )
         if delta.add_tasks or delta.update_tasks or delta.remove_task_keys:
             await self.apply_plan_delta(session_id, delta)
         return delta
@@ -232,6 +253,33 @@ class GoalDrivenOrchestratorAgent:
         self._drop_cached_agents(session_id)
         self._agents[cache_key] = agent
         return agent
+
+    async def _emit_planning_completed(
+        self,
+        session_id: str,
+        operation: str,
+        invocation: object,
+        *,
+        node_key: str | None = None,
+    ) -> None:
+        """One countable event per session-scope orchestrator plan/revise call."""
+
+        if self._emitter is None:
+            return
+        detail: dict[str, object] = {"role": ORCHESTRATOR_ROLE, "operation": operation}
+        if isinstance(invocation, dict):
+            detail.update(invocation)
+            detail["operation"] = operation
+        await self._emitter.emit(
+            ObservationEvent(
+                kind=ObservationEventKind.ORCHESTRATOR_PLANNING_COMPLETED,
+                session_id=session_id,
+                node_key=node_key,
+                actor=ORCHESTRATOR_ROLE,
+                source="orchestration",
+                detail=detail,
+            )
+        )
 
     @staticmethod
     def _cache_key(session: RuntimeSession) -> tuple[str, str, str]:

@@ -10,6 +10,9 @@ from hydramind.control import (
     AgentReport,
     ControlPlane,
     DecisionAction,
+    DurableInteraction,
+    DurableProtocolOutcome,
+    DurableTurn,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
     FeedbackRecord,
@@ -32,13 +35,28 @@ from hydramind.control import (
     VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
+    durable_interaction_id,
 )
 from hydramind.gating import GateContract, GateRegistry
+from hydramind.mas import CoordinatorOutcome
+from hydramind.orchestration.builtin_prompts.planner import render_revise_plan_prompt
+from hydramind.orchestration.goal_repair import (
+    COORDINATOR_SUMMARY_MAX_CHARS,
+    MAX_TURN_VERDICTS,
+    NODE_OUTPUT_SUMMARY_MAX_CHARS,
+    TRUNCATION_MARKER,
+    ReplanNodeFacts,
+)
 from hydramind.orchestration.goal_repair_runtime import (
     GoalRepairRuntime,
     repair_decision_for_delta,
 )
-from hydramind.orchestration.planning import PlanDelta, PlanTaskSpec
+from hydramind.orchestration.planning import (
+    ExecutionPlan,
+    GoalSpec,
+    PlanDelta,
+    PlanTaskSpec,
+)
 
 
 class FakeResumer:
@@ -91,6 +109,8 @@ async def test_prepare_replan_decision_uses_gate_feedback_without_choosing_plan(
     async def revise_goal_session(
         requested_session_id: str,
         feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         assert requested_session_id == session_id
         feedback_seen.append(feedback)
@@ -141,6 +161,8 @@ async def test_auto_repair_replans_without_approving_failed_gate() -> None:
     async def revise_goal_session(
         requested_session_id: str,
         feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         assert requested_session_id == session_id
         feedback_seen.append(feedback)
@@ -204,6 +226,8 @@ async def test_auto_repair_empty_delta_surfaces_gate_without_resuming() -> None:
     async def revise_goal_session(
         requested_session_id: str,
         feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         assert requested_session_id == session_id
         feedback_seen.append(feedback)
@@ -305,6 +329,8 @@ async def test_auto_repair_budget_survives_runtime_restart() -> None:
     async def revise_goal_session(
         requested_session_id: str,
         feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         del requested_session_id
         revise_calls.append(feedback)
@@ -338,6 +364,8 @@ async def test_auto_repair_budget_survives_runtime_restart() -> None:
     async def must_not_revise(
         requested_session_id: str,
         feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
     ) -> PlanDelta:
         del requested_session_id, feedback
         raise AssertionError("revise should not run once durable budget is exhausted")
@@ -356,12 +384,161 @@ async def test_auto_repair_budget_survives_runtime_restart() -> None:
     assert await fresh_service.auto_repair_attempts_used(session_id) == 1
 
 
+@pytest.mark.asyncio
+async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() -> None:
+    store = InMemorySessionStore()
+    wire = {"aggregation": {"summary": "WIRE CONCLUSION"}, "results": ["raw transcript"]}
+    control, session_id, gate = await _session_with_gate(
+        "team conclusion rejected",
+        output={"collaboration": wire, "text": "node text"},
+        store=store,
+    )
+    _seed_team_interaction(
+        store,
+        session_id,
+        gate,
+        summary="DURABLE CONCLUSION",
+        gated_turns=2,
+    )
+    seen: list[ReplanNodeFacts | None] = []
+
+    async def revise_goal_session(
+        requested_session_id: str,
+        feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
+    ) -> PlanDelta:
+        del requested_session_id, feedback
+        seen.append(node_facts)
+        return PlanDelta()
+
+    runtime = GoalRepairRuntime(
+        control=control,
+        revise_goal_session=revise_goal_session,
+        agent_for_session=_unused_agent_for_session,
+    )
+    replan = GateDecisionInput(gate_id=gate.id, action=DecisionAction.REPLAN)
+    await runtime.prepare_gate_decision(session_id, replan)
+    _tamper_wire_payload(store, session_id, gate)
+    await runtime.prepare_gate_decision(session_id, replan)
+
+    before, after = seen
+    assert before is not None and before == after
+    assert before.node_key == "work"
+    assert before.gate_verdict == GateVerdict.REQUIRES_DECISION.value
+    assert before.failed_verifiers == ("artifact.exists",)
+    assert before.coordinator_summary == "DURABLE CONCLUSION"
+    assert [item.gate_verdict for item in before.turn_verdicts] == [
+        GateVerdict.REQUIRES_DECISION.value,
+        GateVerdict.REQUIRES_DECISION.value,
+        None,
+    ]
+    assert before.output_summary == '{"text": "node text"}'
+    assert "WIRE" not in before.model_dump_json()
+    assert "raw transcript" not in before.model_dump_json()
+    goal = GoalSpec(objective="team work")
+    plan = ExecutionPlan(name="p", goal=goal, tasks=(PlanTaskSpec(key="work", role="writer"),))
+    assert render_revise_plan_prompt(
+        goal, plan, (), node_facts=before
+    ) == render_revise_plan_prompt(goal, plan, (), node_facts=after)
+
+
+@pytest.mark.asyncio
+async def test_replan_facts_are_bounded_and_mark_truncation() -> None:
+    store = InMemorySessionStore()
+    control, session_id, gate = await _session_with_gate(
+        "too long",
+        output={"text": "x" * (NODE_OUTPUT_SUMMARY_MAX_CHARS * 3)},
+        store=store,
+    )
+    _seed_team_interaction(
+        store,
+        session_id,
+        gate,
+        summary="s" * (COORDINATOR_SUMMARY_MAX_CHARS * 3),
+        gated_turns=MAX_TURN_VERDICTS + 4,
+    )
+    seen: list[ReplanNodeFacts | None] = []
+
+    async def revise_goal_session(
+        requested_session_id: str,
+        feedback: tuple[str, ...],
+        *,
+        node_facts: ReplanNodeFacts | None = None,
+    ) -> PlanDelta:
+        del requested_session_id, feedback
+        seen.append(node_facts)
+        return PlanDelta()
+
+    runtime = GoalRepairRuntime(
+        control=control,
+        revise_goal_session=revise_goal_session,
+        agent_for_session=_agent_factory(FakeResumer(_awaiting_gate(session_id, gate))),
+        max_repair_attempts=1,
+    )
+    await runtime.maybe_auto_repair(session_id, _awaiting_gate(session_id, gate))
+
+    facts = seen[0]
+    assert facts is not None
+    assert len(facts.output_summary) == NODE_OUTPUT_SUMMARY_MAX_CHARS
+    assert facts.output_summary.endswith(TRUNCATION_MARKER) and facts.output_truncated
+    assert facts.coordinator_summary is not None
+    assert len(facts.coordinator_summary) == COORDINATOR_SUMMARY_MAX_CHARS
+    assert facts.coordinator_summary.endswith(TRUNCATION_MARKER)
+    assert facts.coordinator_summary_truncated
+    assert len(facts.turn_verdicts) == MAX_TURN_VERDICTS
+    assert facts.turn_verdicts_omitted == 5
+    assert facts.turn_verdicts[-1].turn_index == MAX_TURN_VERDICTS + 4
+
+
+def _seed_team_interaction(
+    store: InMemorySessionStore,
+    session_id: str,
+    gate: Gate,
+    *,
+    summary: str,
+    gated_turns: int,
+) -> None:
+    """Seed committed team facts as Control would hold them durably."""
+
+    session = store._sessions[session_id]
+    interaction_id = durable_interaction_id(session_id, "work")
+    turns = tuple(
+        DurableTurn(
+            id=f"turn-{index}",
+            interaction_id=interaction_id,
+            turn_index=index,
+            agent_id="orchestrator" if index % 2 == 0 else "member",
+            committed_gate_result=gate.result if index < gated_turns else None,
+        )
+        for index in range(gated_turns + 1)
+    )
+    session.durable_interactions[interaction_id] = DurableInteraction(
+        id=interaction_id,
+        session_id=session_id,
+        node_key="work",
+        execution_id=session.nodes["work"].attempts[-1].id,
+        turns=turns,
+        outcome=DurableProtocolOutcome(coordinator=CoordinatorOutcome(summary=summary)),
+    )
+
+
+def _tamper_wire_payload(store: InMemorySessionStore, session_id: str, gate: Gate) -> None:
+    attempt = store._sessions[session_id].nodes[gate.node_key].attempts[-1]
+    tampered = {"aggregation": {"summary": "TAMPERED"}, "results": ["forged"]}
+    attempt.output["collaboration"] = tampered
+    assert attempt.admitted_outcome is not None
+    attempt.admitted_outcome.report.output["collaboration"] = tampered
+
+
 async def _session_with_gate(
     message: str,
     *,
     evaluator_ref: str = "artifact.exists",
+    output: dict[str, object] | None = None,
+    store: InMemorySessionStore | None = None,
 ) -> tuple[ControlPlane, str, Gate]:
-    service = SessionService(InMemorySessionStore())
+    service = SessionService(store or InMemorySessionStore())
     registry = _failed_verifier_registry()
     control = ControlPlane(service, gate_fn=registry.to_gate_fn())
     session = await service.create_session(
@@ -381,6 +558,7 @@ async def _session_with_gate(
         session.id,
         evaluator_ref=evaluator_ref,
         message=message,
+        output=output,
     )
     return control, session.id, gate
 
@@ -407,6 +585,7 @@ async def _open_failed_gate(
     *,
     evaluator_ref: str,
     message: str,
+    output: dict[str, object] | None = None,
 ) -> Gate:
     execution = await control.open_node_execution(
         session_id,
@@ -430,6 +609,7 @@ async def _open_failed_gate(
         harness_id="goal-repair-test-harness",
         execution_id=execution.id,
         trace_id="trace-goal-repair",
+        output=output or {},
         verifier_results=(verifier,),
         feedback=(
             FeedbackRecord(

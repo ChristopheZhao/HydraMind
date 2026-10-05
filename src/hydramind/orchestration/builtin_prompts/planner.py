@@ -15,6 +15,7 @@ from hydramind.mas.capability import (
     EXECUTED_TOPOLOGIES,
 )
 from hydramind.mas.contracts import OrchestrationMode
+from hydramind.orchestration.goal_repair import ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContext
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
@@ -52,7 +53,8 @@ _SUPPORTED_PROTOCOL_PAIRS = _advertised_protocol_pairs()
 _ORCHESTRATION_MODES = "|".join(sorted(get_args(OrchestrationMode)))
 
 PLANNER_SYSTEM = (
-    "Plan HydraMind goal execution. Return only a JSON object. "
+    "You are the HydraMind session orchestrator. Plan or revise goal execution. "
+    "Return only a JSON object. "
     "Use only tools listed by the user. Use task keys that are stable, lowercase, "
     "and dependency-safe. Leave expected_artifacts empty unless the goal explicitly "
     "requires a file or artifact output. When the goal includes a quality_contract, "
@@ -147,6 +149,7 @@ def render_revise_plan_prompt(
     feedback: tuple[str, ...],
     *,
     memory_context: MemoryContext | None = None,
+    node_facts: ReplanNodeFacts | None = None,
 ) -> str:
     payload: dict[str, Any] = {
         "request": "revise_plan",
@@ -155,6 +158,8 @@ def render_revise_plan_prompt(
         "feedback": list(feedback),
         "required_response_shape": _PLAN_DELTA_RESPONSE_SHAPE,
     }
+    if node_facts is not None:
+        payload["node_facts"] = node_facts.model_dump(mode="json")
     if memory_context is not None:
         payload["memory_context"] = memory_context.as_prompt_payload()
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -169,7 +174,7 @@ def render_planner_json_repair_prompt(
         {
             "request": "planner_json_repair",
             "instruction": (
-                "Convert the invalid planner response into one valid JSON "
+                "Convert the invalid orchestrator response into one valid JSON "
                 "object that satisfies original_request.required_response_shape. "
                 "Return only the JSON object."
             ),

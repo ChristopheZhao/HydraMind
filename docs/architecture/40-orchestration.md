@@ -279,6 +279,19 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 - **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
   it may never fabricate a conclude (see ADR-0008 addendum).
 
+### 7.2 One orchestrator, two scope entry points
+
+There is one orchestrator identity (actor `orchestrator`; plan/revise calls still
+use the `planner` model route) with two entry points today: **session scope** — `ModelGoalPlanner.initial_plan` / `revise_plan`,
+each emitting one `orchestrator_planning_completed` event with usage; and **node
+scope** — the team turn of §7.1. A `revise_plan` triggered by a gate (auto-repair
+or external REPLAN) receives typed, bounded `ReplanNodeFacts`
+(`orchestration/goal_repair.py`) read only from Control durable state: gate
+verdict and failed verifiers, a capped node-output summary that excludes the team
+wire payload, the durable `CoordinatorOutcome.summary`, and child-turn gate
+verdicts. Unifying both scopes into one decision loop is the direction of
+ADR-0014 (draft, PLAN-20261002-001); it is not implemented yet.
+
 ## 8. Ownership Invariants
 
 1. The orchestrator does not write to `SessionStore`. Only `SessionService` does.
