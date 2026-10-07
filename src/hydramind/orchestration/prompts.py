@@ -16,6 +16,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from hydramind.control.gate_contracts import canonical_contract_digest
 
 
+class PromptTemplateVariableError(Exception):
+    """A configured prompt template names a variable the render did not supply."""
+
+    def __init__(self, role: str, variable: str) -> None:
+        super().__init__(f"prompt template {role!r} references missing variable {variable!r}")
+        self.role = role
+        self.variable = variable
+
+
 class PromptTemplate(BaseModel):
     """One named template with simple ``{name}`` interpolation."""
 
@@ -39,10 +48,7 @@ class PromptTemplate(BaseModel):
             system = self.system.format(**variables)
             user = self.user_template.format(**variables)
         except KeyError as exc:
-            missing = exc.args[0]
-            raise KeyError(
-                f"prompt {self.role!r} missing variable {missing!r}"
-            ) from None
+            raise PromptTemplateVariableError(self.role, exc.args[0]) from None
         return system, user
 
 

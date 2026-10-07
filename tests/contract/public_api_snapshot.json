@@ -232,6 +232,7 @@
     "PlannerProvider",
     "PromptLibrary",
     "PromptTemplate",
+    "PromptTemplateVariableError",
     "ReportBuilder",
     "SharedWorkspace",
     "StaticExecutionBindingError",

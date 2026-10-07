@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from hydramind.control import ControlPlane, InMemorySessionStore, SessionService
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.harness import ToolSpec
 from hydramind.orchestration.goal_agent_factory import (
     GoalAgentFactory,
@@ -109,7 +110,7 @@ def test_goal_agent_factory_rejects_plan_outside_goal_tool_scope() -> None:
         effective_execution_profile=goal_execution_profile(),
     )
 
-    with pytest.raises(ValueError, match="undeclared tool"):
+    with pytest.raises(WorkflowAdmissionError, match="undeclared tool"):
         factory.build(_plan())
 
 

@@ -1422,10 +1422,9 @@ class SessionService:
             if admission is None:
                 raise ValueError("goal workflow admission is not configured")
             try:
-                # Admission validators reject inadmissible content with ValueError.
                 admission(decision.revision)
                 validate_workflow_blueprint(decision.revision.blueprint)
-            except (ValueError, WorkflowAdmissionError) as exc:
+            except WorkflowAdmissionError as exc:
                 raise OrchestratorDecisionRefusedError(str(exc)) from exc
             if decision.revision.goal != session.goal:
                 raise OrchestratorDecisionRefusedError(

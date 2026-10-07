@@ -49,7 +49,11 @@ from hydramind.orchestration.planning import (
     PlannerProvider,
     PlanTaskSpec,
 )
-from hydramind.orchestration.prompts import PromptLibrary, PromptTemplate
+from hydramind.orchestration.prompts import (
+    PromptLibrary,
+    PromptTemplate,
+    PromptTemplateVariableError,
+)
 from hydramind.orchestration.quality_contract import load_goal_quality_contract
 from hydramind.orchestration.verification import (
     ArtifactContainmentVerifierRunner,
@@ -82,6 +86,7 @@ __all__ = [
     "PlannerProvider",
     "PromptLibrary",
     "PromptTemplate",
+    "PromptTemplateVariableError",
     "ReportBuilder",
     "SharedWorkspace",
     "StaticExecutionBindingError",

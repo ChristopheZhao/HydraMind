@@ -48,6 +48,7 @@ from hydramind.orchestration import (
     PlanTaskSpec,
     PromptLibrary,
     PromptTemplate,
+    PromptTemplateVariableError,
     StoreMemoryContextRetriever,
     WorkflowGraph,
 )
@@ -179,6 +180,28 @@ def test_agent_prompt_context_boundary_is_internal() -> None:
 
     assert hasattr(AgentPromptContextBuilder, "compose_messages")
     assert "AgentPromptContextBuilder" not in orchestration_api.__all__
+
+
+@pytest.mark.asyncio
+async def test_configured_prompt_missing_variable_raises_without_default_fallback() -> None:
+    service = SessionService(InMemorySessionStore())
+    blueprint = WorkflowBlueprint(
+        name="prompted",
+        nodes=(WorkflowNodeSpec(key="work", role="writer"),),
+    )
+    session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
+    prompts = PromptLibrary(
+        {"writer": PromptTemplate(role="writer", system="s", user_template="{topic}")}
+    )
+    builder = AgentPromptContextBuilder(workflow=blueprint, prompts=prompts)
+
+    with pytest.raises(
+        PromptTemplateVariableError, match="'writer' references missing variable 'topic'"
+    ):
+        await builder.compose_messages(session, "work", "writer")
+
+    system, _ = await builder.compose_messages(session, "work", "reviewer")
+    assert "reviewer" in system
 
 
 def test_agent_execution_support_boundary_is_internal() -> None:

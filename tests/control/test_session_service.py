@@ -858,7 +858,7 @@ async def test_goal_create_rejects_invalid_proposal_without_pollution(
     observer = ListObserver()
     service = goal_session_service(store, emitter=Emitter([observer]))
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(WorkflowAdmissionError, match=error):
         await service.create_goal_session(
             _goal_proposal_variant(kind),
             effective_execution_profile=goal_execution_profile(),
@@ -899,6 +899,29 @@ async def test_goal_revision_rejects_invalid_proposal_without_pollution(
 
     assert (await service.get_session(session.id)).model_dump(mode="json") == before
     assert observer.events == events_before
+
+
+@pytest.mark.asyncio
+async def test_goal_revision_admission_defect_propagates_unrewritten() -> None:
+    store = InMemorySessionStore()
+    admitted = goal_session_service(store)
+    session = await _goal_session_with_reserved_round(
+        admitted, _goal_proposal_variant("valid")
+    )
+    before = (await admitted.get_session(session.id)).model_dump(mode="json")
+
+    def defective_admission(_proposal: GoalWorkflowProposal) -> None:
+        raise ValueError("defect inside admission code")
+
+    service = SessionService(store, goal_workflow_admission=defective_admission)
+    with pytest.raises(ValueError, match="defect inside admission code") as raised:
+        await service.commit_orchestrator_decision(
+            session.id,
+            _revision_decision(session, _goal_proposal_variant("valid")),
+        )
+
+    assert raised.type is ValueError
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
 
 
 @pytest.mark.asyncio

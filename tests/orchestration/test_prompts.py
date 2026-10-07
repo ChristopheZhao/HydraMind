@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hydramind.orchestration import PromptLibrary, PromptTemplate
+from hydramind.orchestration import PromptLibrary, PromptTemplate, PromptTemplateVariableError
 
 
 def test_template_render_substitutes_variables() -> None:
@@ -23,7 +23,7 @@ def test_template_render_substitutes_variables() -> None:
 
 def test_template_render_missing_variable_raises_friendly_error() -> None:
     t = PromptTemplate(role="r", system="s", user_template="hi {missing}")
-    with pytest.raises(KeyError, match="missing"):
+    with pytest.raises(PromptTemplateVariableError, match="'r' references missing variable 'missing'"):
         t.render()
 
 

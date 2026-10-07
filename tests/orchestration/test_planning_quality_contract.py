@@ -17,6 +17,7 @@ from hydramind.control import (
     GoalArtifactQualityContract,
     TaskContract,
 )
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.orchestration import (
     ExecutionPlan,
     GoalSpec,
@@ -186,7 +187,7 @@ def test_goal_quality_contract_requires_explicit_task_binding() -> None:
         tasks=(PlanTaskSpec(key="write", role="writer"),),
     )
 
-    with pytest.raises(ValueError, match="explicit"):
+    with pytest.raises(WorkflowAdmissionError, match="explicit"):
         with_goal_quality_contract(plan)
 
 

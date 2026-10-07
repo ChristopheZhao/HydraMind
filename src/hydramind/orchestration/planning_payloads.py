@@ -97,7 +97,7 @@ def execution_plan_from_payload(
             ),
             expected_goal=goal,
         )
-    except (ValueError, WorkflowAdmissionError) as exc:
+    except (ValidationError, WorkflowAdmissionError) as exc:
         raise PlannerOutputError(str(exc)) from exc
 
 

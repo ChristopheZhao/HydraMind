@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from hydramind.control import (
     ControlPlane,
@@ -359,10 +358,7 @@ async def test_semantic_rubric_declaration_is_refused_without_session_write(entr
             blueprint(TaskContract()), orchestration=SessionOrchestration.DECLARED
         )
         before = (await service.get_session(session.id)).model_dump(mode="json")
-    # Goal admission parses the contract (pydantic refusal); workflow admission
-    # refuses it with its dedicated type.
-    expected: type[Exception] = ValidationError if entry == "goal-create" else WorkflowAdmissionError
-    with pytest.raises(expected, match="semantic_rubric"):
+    with pytest.raises(WorkflowAdmissionError, match="semantic_rubric"):
         if entry == "static-create":
             await service.create_session(declared, orchestration=SessionOrchestration.DECLARED)
         elif entry == "static-revision":

@@ -27,6 +27,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
 from hydramind.harness import ToolCall
 from hydramind.harness.base import StopReason
@@ -898,7 +899,7 @@ async def test_goal_admission_rejects_required_tools_until_typed_contract() -> N
     ).to_goal_workflow_proposal()
 
     with pytest.raises(
-        ValueError,
+        WorkflowAdmissionError,
         match="required_tools is unsupported until a typed required-effect",
     ):
         await service.create_goal_session(
@@ -1092,7 +1093,7 @@ async def test_custom_planner_tool_scope_is_rejected_before_session_persistence(
         planner=HostileToolPlanner(),
     )
 
-    with pytest.raises(ValueError, match="undeclared tool"):
+    with pytest.raises(WorkflowAdmissionError, match="undeclared tool"):
         await agent.start_goal(
             GoalSpec(
                 objective="Write safely",

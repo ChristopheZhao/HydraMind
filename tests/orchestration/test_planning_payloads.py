@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+import hydramind.orchestration.planning_contracts as planning_contracts_module
+import hydramind.orchestration.planning_payloads as planning_payloads_module
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.orchestration import GoalSpec
 from hydramind.orchestration.planning import PlanTaskSpec
 from hydramind.orchestration.planning_contracts import PlannerOutputError
@@ -129,5 +132,38 @@ def test_plan_task_rejects_reserved_config_shadow() -> None:
         config={"tools": ["attacker.tool"]},
     )
 
-    with pytest.raises(ValueError, match="reserved"):
+    with pytest.raises(WorkflowAdmissionError, match="reserved"):
         task.to_workflow_node()
+
+
+def _defect(*_args: object, **_kwargs: object) -> None:
+    raise ValueError("defect inside admission code")
+
+
+def test_plan_payload_admission_defect_propagates_unrewritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    goal = GoalSpec(objective="write report")
+    payload = {"tasks": [{"key": "work", "role": "writer", "execution_mode": "direct"}]}
+    monkeypatch.setattr(planning_payloads_module, "admit_goal_plan", _defect)
+
+    with pytest.raises(ValueError, match="defect inside admission code") as raised:
+        execution_plan_from_payload(payload, goal)
+    assert raised.type is ValueError
+
+
+def test_plan_delta_admission_defect_propagates_unrewritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    goal = GoalSpec(objective="write report")
+    plan = execution_plan_from_payload(
+        {"tasks": [{"key": "work", "role": "writer", "execution_mode": "direct"}]}, goal
+    )
+    delta = plan_delta_from_payload(
+        {"add_tasks": [{"key": "more", "role": "writer", "execution_mode": "direct"}]}, goal, ()
+    )
+    monkeypatch.setattr(planning_contracts_module, "validate_requires", _defect)
+
+    with pytest.raises(ValueError, match="defect inside admission code") as raised:
+        plan.apply_delta(delta)
+    assert raised.type is ValueError

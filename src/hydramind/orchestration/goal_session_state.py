@@ -10,6 +10,7 @@ from hydramind.control import (
 )
 from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
+    WorkflowAdmissionError,
 )
 from hydramind.orchestration.planning import ExecutionPlan
 from hydramind.orchestration.planning_contracts import (
@@ -82,7 +83,7 @@ class GoalSessionState:
     def _admitted_plan_projection(session: RuntimeSession) -> ExecutionPlan:
         try:
             return recover_goal_execution_plan(session)
-        except ValueError as exc:
+        except (ValueError, WorkflowAdmissionError) as exc:
             raise RuntimeError(
                 f"session {session.id} authoritative goal workflow is invalid: {exc}"
             ) from exc
