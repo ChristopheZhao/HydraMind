@@ -2337,7 +2337,7 @@ def test_no_removed_dead_contracts_in_source() -> None:
 
 
 # ADR-0015: the gate reports deterministic check facts only. These names were
-# removed with the in-gate LLM review (WP-R) and must not re-accumulate in src/.
+# removed by WP-R and G1 and must not re-accumulate in src/.
 ADR0015_REMOVED_NAMES = {
     "SemanticArtifactVerifierRunner",
     "SemanticCheckEvidence",
@@ -2348,8 +2348,22 @@ ADR0015_REMOVED_NAMES = {
     "semantic_rubric",
     "semantic_check",
     "semantic_invocations",
+    # G1: the gate reports facts; routing, severity, HITL and timeouts left it.
+    "GateVerdict",
+    "GateOutcome",
+    "GateSeverity",
+    "SafetyHaltKind",
+    "HumanInLoopEvaluator",
+    "TimeoutEvaluator",
+    "REQUIRES_DECISION",
+    "AWAIT_DECISION",
 }
-ADR0015_REMOVED_STRING_PREFIXES = ("artifact.semantic",)
+ADR0015_REMOVED_STRING_PREFIXES = (
+    "artifact.semantic",
+    "requires_decision",
+    "evaluator_error",
+    "advisory_evaluator_returned_block",
+)
 
 
 def _defined_or_referenced_names(node: ast.AST) -> list[str]:

@@ -6,11 +6,11 @@ import json
 
 from hydramind.control import (
     BUILTIN_REQUIRED_GATE_POLICY,
+    CheckStatus,
     EffectiveExecutionProfile,
     ExecutionEpisodeOutcome,
     FeedbackRecord,
     GateEvaluatorResult,
-    GateVerdict,
     InMemorySessionStore,
     NodeState,
     RuntimeSession,
@@ -67,10 +67,10 @@ def goal_session_service(
 
 
 class FirstAttemptHumanReviewEvaluator(VerifierFeedbackEvaluator):
-    """Builtin verifier-feedback slot that also asks a human on a first attempt.
+    """Builtin verifier-feedback slot that is unverifiable on a first attempt.
 
-    The REQUIRES_DECISION it adds carries no failed delivery check, so ADR-0014
-    D5 routes it to AWAIT_GATE for a human rather than to the orchestrator.
+    An unverifiable fact routes to a human (ADR-0015 R2), never to the
+    orchestrator, so the node waits at AWAIT_GATE for an operator.
     """
 
     def __init__(self, node_key: str) -> None:
@@ -86,14 +86,14 @@ class FirstAttemptHumanReviewEvaluator(VerifierFeedbackEvaluator):
         result = await super().evaluate(session, node, outcome)
         if (
             result is None
-            or result.verdict is not GateVerdict.PASS
+            or result.status is not CheckStatus.PASSED
             or node.key != self._node_key
             or len(node.attempts) > 1
         ):
             return result
         return result.model_copy(
             update={
-                "verdict": GateVerdict.REQUIRES_DECISION,
+                "status": CheckStatus.UNVERIFIABLE,
                 "reason_code": "human_review_required",
                 "feedback": (
                     FeedbackRecord(

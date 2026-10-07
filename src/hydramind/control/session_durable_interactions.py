@@ -42,8 +42,8 @@ from hydramind.control.episode_contracts import (
 from hydramind.control.gate_contracts import (
     GateDisposition,
     GateResult,
-    GateVerdict,
 )
+from hydramind.control.gate_routes import GateRoute, gate_route
 from hydramind.control.interaction_result_binding import (
     admitted_interaction_kind,
     admitted_team_spec,
@@ -334,7 +334,6 @@ def _assert_committed_turn_reusable(
     subject = gate_result.subject
     if (
         gate_result.disposition is not GateDisposition.AUTHORIZE_PROPOSAL
-        or gate_result.verdict not in {GateVerdict.PASS, GateVerdict.NO_GATE_REQUIRED}
         or outcome.failure is not FailureCategory.NONE
         or proposal.kind is not ProposedTransitionKind.COMPLETE
         or subject.kind != "episode"
@@ -859,15 +858,12 @@ def commit_durable_child_execution(
     authorizing = gate_result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
     completed = (
         authorizing
-        and gate_result.verdict
-        in {
-            GateVerdict.PASS,
-            GateVerdict.NO_GATE_REQUIRED,
-        }
         and outcome.failure is FailureCategory.NONE
         and proposal.kind is ProposedTransitionKind.COMPLETE
     )
-    failed = gate_result.verdict is GateVerdict.BLOCK or (
+    failed = gate_route(
+        gate_result, session.orchestration
+    ) is GateRoute.LEGALITY_FAILED or (
         authorizing
         and (
             outcome.failure is not FailureCategory.NONE

@@ -196,7 +196,7 @@ async def test_sqlite_round_trip_preserves_gate_result_identity(tmp_path) -> Non
     assert decision.gate is not None
     gate = decision.gate
     result = gate.result
-    assert result.verdict.value == "not_proven"
+    assert gate.halting_fact.status.value == "unverifiable"
     reloaded = await SessionService(SqliteSessionStore(db_path)).get_session(session.id)
     persisted_gate = reloaded.nodes["plan"].latest_gate()
 

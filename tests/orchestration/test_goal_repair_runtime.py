@@ -12,6 +12,7 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
+    CheckStatus,
     ControlPlane,
     DecisionAction,
     DurableInteraction,
@@ -24,7 +25,6 @@ from hydramind.control import (
     Gate,
     GateEvaluatorResult,
     GatePolicyMode,
-    GateVerdict,
     GoalWorkflowProposal,
     InMemorySessionStore,
     NodeGatePolicy,
@@ -65,7 +65,7 @@ from hydramind.orchestration import (
 from hydramind.orchestration.builtin_prompts.planner import render_revise_plan_prompt
 from hydramind.orchestration.goal_repair import (
     COORDINATOR_SUMMARY_MAX_CHARS,
-    MAX_TURN_VERDICTS,
+    MAX_TURN_FACTS,
     NODE_OUTPUT_SUMMARY_MAX_CHARS,
     TRUNCATION_MARKER,
     DecisionRequest,
@@ -99,7 +99,8 @@ class _FailedVerifierEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=GateVerdict.REQUIRES_DECISION,
+            category=self.contract.category,
+            status=CheckStatus.FAILED,
             consumed_verifier_result_ids=tuple(
                 item.result_id for item in outcome.verifier_evidence
             ),
@@ -843,13 +844,20 @@ async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() ->
     assert before == after
     assert before_returned == returned_node_facts(tampered) == (before,)
     assert before.node_key == "work"
-    assert before.gate_verdict == GateVerdict.REQUIRES_DECISION.value
+    assert [
+        (item.check_id, item.category, item.status) for item in before.gate_checks
+    ] == [
+        ("execution_integrity", "legality", "passed"),
+        ("failed_verifier", "delivery", "failed"),
+    ]
     assert before.failed_verifiers == ("artifact.exists",)
     assert before.coordinator_summary == "DURABLE CONCLUSION"
-    assert [item.gate_verdict for item in before.turn_verdicts] == [
-        GateVerdict.REQUIRES_DECISION.value,
-        GateVerdict.REQUIRES_DECISION.value,
-        None,
+    assert [
+        [check.status for check in item.gate_checks] for item in before.turn_facts
+    ] == [
+        ["passed", "failed"],
+        ["passed", "failed"],
+        [],
     ]
     assert before.output_summary == '{"text": "node text"}'
     assert "WIRE" not in before.model_dump_json()
@@ -897,7 +905,7 @@ async def test_replan_facts_are_bounded_and_mark_truncation() -> None:
         session_id,
         gate,
         summary="s" * (COORDINATOR_SUMMARY_MAX_CHARS * 3),
-        gated_turns=MAX_TURN_VERDICTS + 4,
+        gated_turns=MAX_TURN_FACTS + 4,
     )
 
     facts = node_facts_for_replan(store._sessions[session_id], gate)
@@ -908,9 +916,9 @@ async def test_replan_facts_are_bounded_and_mark_truncation() -> None:
     assert len(facts.coordinator_summary) == COORDINATOR_SUMMARY_MAX_CHARS
     assert facts.coordinator_summary.endswith(TRUNCATION_MARKER)
     assert facts.coordinator_summary_truncated
-    assert len(facts.turn_verdicts) == MAX_TURN_VERDICTS
-    assert facts.turn_verdicts_omitted == 5
-    assert facts.turn_verdicts[-1].turn_index == MAX_TURN_VERDICTS + 4
+    assert len(facts.turn_facts) == MAX_TURN_FACTS
+    assert facts.turn_facts_omitted == 5
+    assert facts.turn_facts[-1].turn_index == MAX_TURN_FACTS + 4
 
 
 # ---- helpers ------------------------------------------------------------------

@@ -31,7 +31,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
@@ -59,6 +59,7 @@ from hydramind.runtime_worker import (
     worker_loop_exit_contract,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.gate_facts import FixedFactEvaluator
 from tests.goal_control import GOAL_BUDGET, ORCHESTRATOR_COMPLETE_CONTENT
 from tests.queue.fake_redis_streams import FakeRedisStreams
 
@@ -726,7 +727,7 @@ async def test_worker_host_releases_lease_when_gate_waits() -> None:
     observer = ListObserver()
     service = SessionService(InMemorySessionStore(), emitter=Emitter([observer]))
     gate_registry = GateRegistry(
-        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        [FixedFactEvaluator(GateContract(ref="test.gate.manual-review"))],
         profile_ref="test.gate-profile.manual-review",
     )
 
@@ -764,6 +765,39 @@ async def test_worker_host_releases_lease_when_gate_waits() -> None:
         ObservationEventKind.EXECUTION_LEASE_GRANTED,
         ObservationEventKind.EXECUTION_LEASE_RELEASED,
     ]
+
+
+async def test_worker_host_nacks_when_a_gate_evaluator_raises() -> None:
+    # ADR-0015 D6: an evaluator exception is a runtime error, never a
+    # NOT_PROVEN halt; the queue retries and no gate is recorded.
+    class _BrokenEvaluator:
+        name = "broken"
+        contract = GateContract(ref="test.gate.broken")
+
+        async def evaluate(self, session, node, outcome):  # type: ignore[no-untyped-def]
+            raise RuntimeError("evaluator defect")
+
+    service = SessionService(InMemorySessionStore())
+    gate_registry = GateRegistry([_BrokenEvaluator()], profile_ref="test.gate-profile.broken")
+    agent = OrchestratorAgent(
+        provider=MockProvider(scripted=[ScriptedTurn(content='{"done": true}')]),
+        control=ControlPlane(service, gate_fn=gate_registry.to_gate_fn()),
+        workflow=_workflow(_policy_for(gate_registry)),
+    )
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    queue = InMemoryQueueAdapter()
+    await queue.enqueue(session.id)
+
+    result = await QueueExecutionHost(queue=queue, orchestrator=agent).run_once()
+
+    assert result.status == "error"
+    assert result.error_type == "RuntimeError"
+    assert result.delivery_action is WorkerDeliveryAction.NACK_RETRY
+    refreshed = await service.get_session(session.id)
+    assert refreshed.nodes["plan"].gates == []
+    assert refreshed.status is not SessionStatus.WAITING_GATE
+    attempt = refreshed.nodes["plan"].latest_attempt()
+    assert attempt is not None and attempt.committed_gate_result is None
 
 
 async def test_worker_host_nacks_delivery_errors_for_retry() -> None:

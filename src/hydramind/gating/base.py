@@ -1,9 +1,8 @@
-"""Gate contracts, evaluators, and fail-closed result aggregation."""
+"""Gate contracts, evaluators, and check-fact aggregation (ADR-0015 D1)."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,15 +17,15 @@ from hydramind.control.gate_contracts import (
     EXECUTION_INTEGRITY_CONTRACT,
     NO_GATE_REQUIRED_CONTRACT,
     VERIFIER_FEEDBACK_CONTRACT,
+    CheckCategory,
+    CheckStatus,
     EpisodeGateSubject,
     GateDisposition,
     GateEvaluatorResult,
     GatePolicyMode,
     GateResult,
-    GateVerdict,
     NodeGatePolicy,
     SafetyHalt,
-    SafetyHaltKind,
     canonical_contract_digest,
     gate_profile_digest,
 )
@@ -35,11 +34,6 @@ from hydramind.control.verifier_contracts import (
     persisted_contract_provenance,
     task_contract_has_verification_obligation,
 )
-
-
-class GateSeverity(StrEnum):
-    ADVISORY = "advisory"
-    BLOCKING = "blocking"
 
 
 class GateContract(BaseModel):
@@ -58,8 +52,10 @@ class GateContract(BaseModel):
         default=(),
         description="node keys this gate applies to; empty = all nodes.",
     )
-    severity: GateSeverity = GateSeverity.ADVISORY
-    timeout_seconds: float | None = None
+    category: CheckCategory = Field(
+        default=CheckCategory.DELIVERY,
+        description="legality failures end the session; delivery failures are routed.",
+    )
 
     @property
     def digest(self) -> str:
@@ -98,7 +94,10 @@ class GateProfile(BaseModel):
 
 @runtime_checkable
 class GateEvaluator(Protocol):
-    """Runnable evaluator that emits one typed result when applicable."""
+    """Deterministic check that emits one fact, or None when it cannot.
+
+    An exception is a runtime error and propagates (ADR-0015 D6).
+    """
 
     name: str
     contract: GateContract
@@ -115,12 +114,13 @@ _INTEGRITY_CONTRACT = GateContract(
     ref=EXECUTION_INTEGRITY_CONTRACT[0],
     version=EXECUTION_INTEGRITY_CONTRACT[1],
     description="Execution failures cannot authorize the reported proposal.",
-    severity=GateSeverity.BLOCKING,
+    category=CheckCategory.LEGALITY,
 )
 _NO_GATE_CONTRACT = GateContract(
     ref=NO_GATE_REQUIRED_CONTRACT[0],
     version=NO_GATE_REQUIRED_CONTRACT[1],
     description="Explicit persisted policy declares no domain gate is required.",
+    category=CheckCategory.LEGALITY,
 )
 
 
@@ -145,7 +145,7 @@ class _ExecutionIntegrityEvaluator:
         return _evaluator_result(
             evaluator_ref=self.name,
             contract=self.contract,
-            verdict=GateVerdict.BLOCK if failed else GateVerdict.PASS,
+            status=CheckStatus.FAILED if failed else CheckStatus.PASSED,
             reason_code="execution_failed" if failed else "execution_integrity_proven",
             evidence_refs=outcome.trace_event_refs,
         )
@@ -200,7 +200,7 @@ class GateRegistry:
             ]
             if policy is None:
                 results.append(
-                    _not_proven_result(
+                    _unverifiable_result(
                         contract=_INTEGRITY_CONTRACT,
                         evaluator_ref="gate_policy",
                         reason_code="gate_policy_missing",
@@ -209,7 +209,7 @@ class GateRegistry:
             elif policy.mode is GatePolicyMode.NO_GATE_REQUIRED:
                 if policy != BUILTIN_NO_GATE_POLICY:
                     results.append(
-                        _not_proven_result(
+                        _unverifiable_result(
                             contract=_NO_GATE_CONTRACT,
                             evaluator_ref="no_gate_required_policy",
                             reason_code="no_gate_policy_mismatch",
@@ -220,7 +220,7 @@ class GateRegistry:
                         _evaluator_result(
                             evaluator_ref="no_gate_required_policy",
                             contract=_NO_GATE_CONTRACT,
-                            verdict=GateVerdict.NO_GATE_REQUIRED,
+                            status=CheckStatus.PASSED,
                             reason_code="persisted_no_gate_policy",
                         )
                     )
@@ -242,7 +242,7 @@ class GateRegistry:
                     )
             elif not _policy_matches_profile(policy, self.profile):
                 results.append(
-                    _not_proven_result(
+                    _unverifiable_result(
                         contract=_INTEGRITY_CONTRACT,
                         evaluator_ref="gate_profile",
                         reason_code="gate_profile_mismatch",
@@ -266,7 +266,7 @@ class GateRegistry:
                 )
                 if contract_provenance_invalid:
                     results.append(
-                        _not_proven_result(
+                        _unverifiable_result(
                             contract=_INTEGRITY_CONTRACT,
                             evaluator_ref="task_contract_provenance",
                             reason_code="task_contract_provenance_not_proven",
@@ -288,7 +288,7 @@ class GateRegistry:
                     and VERIFIER_FEEDBACK_CONTRACT not in applicable_contract_refs
                 ):
                     results.append(
-                        _not_proven_result(
+                        _unverifiable_result(
                             contract=_INTEGRITY_CONTRACT,
                             evaluator_ref="gate_registry",
                             reason_code="required_verifier_gate_missing",
@@ -296,23 +296,16 @@ class GateRegistry:
                     )
                 elif not applicable:
                     results.append(
-                        _not_proven_result(
+                        _unverifiable_result(
                             contract=_INTEGRITY_CONTRACT,
                             evaluator_ref="gate_registry",
                             reason_code="no_applicable_evaluator",
                         )
                     )
                 for evaluator in applicable:
-                    try:
-                        result = await evaluator.evaluate(session, node, outcome)
-                    except Exception:
-                        result = _not_proven_result(
-                            contract=evaluator.contract,
-                            evaluator_ref=evaluator.name,
-                            reason_code="evaluator_error",
-                        )
+                    result = await evaluator.evaluate(session, node, outcome)
                     if result is None:
-                        result = _not_proven_result(
+                        result = _unverifiable_result(
                             contract=evaluator.contract,
                             evaluator_ref=evaluator.name,
                             reason_code="evaluator_returned_no_result",
@@ -354,7 +347,7 @@ def _evaluator_result(
     *,
     evaluator_ref: str,
     contract: GateContract,
-    verdict: GateVerdict,
+    status: CheckStatus,
     reason_code: str,
     consumed_verifier_result_ids: tuple[str, ...] = (),
     evidence_refs: tuple[str, ...] = (),
@@ -364,14 +357,15 @@ def _evaluator_result(
         contract_ref=contract.ref,
         contract_version=contract.version,
         contract_digest=contract.digest,
-        verdict=verdict,
+        category=contract.category,
+        status=status,
         consumed_verifier_result_ids=consumed_verifier_result_ids,
         evidence_refs=evidence_refs,
         reason_code=reason_code,
     )
 
 
-def _not_proven_result(
+def _unverifiable_result(
     *,
     contract: GateContract,
     evaluator_ref: str,
@@ -380,7 +374,7 @@ def _not_proven_result(
     return _evaluator_result(
         evaluator_ref=evaluator_ref,
         contract=contract,
-        verdict=GateVerdict.NOT_PROVEN,
+        status=CheckStatus.UNVERIFIABLE,
         reason_code=reason_code,
     )
 
@@ -396,6 +390,7 @@ def _validated_evaluator_result(
         and result.contract_ref == evaluator.contract.ref
         and result.contract_version == evaluator.contract.version
         and result.contract_digest == evaluator.contract.digest
+        and result.category is evaluator.contract.category
     )
     evidence_ids = {item.result_id for item in outcome.verifier_evidence}
     evidence_matches = set(result.consumed_verifier_result_ids).issubset(evidence_ids)
@@ -415,11 +410,7 @@ def _validated_evaluator_result(
         ),
     }
     reference_matches = set(result.evidence_refs).issubset(allowed_refs)
-    block_allowed = not (
-        result.verdict is GateVerdict.BLOCK
-        and evaluator.contract.severity is not GateSeverity.BLOCKING
-    )
-    if contract_matches and evidence_matches and reference_matches and block_allowed:
+    if contract_matches and evidence_matches and reference_matches:
         return result
     reason_code = (
         "evaluator_contract_mismatch"
@@ -427,10 +418,8 @@ def _validated_evaluator_result(
         else "unknown_consumed_evidence"
         if not evidence_matches
         else "unknown_evidence_reference"
-        if not reference_matches
-        else "advisory_evaluator_returned_block"
     )
-    return _not_proven_result(
+    return _unverifiable_result(
         contract=evaluator.contract,
         evaluator_ref=evaluator.name,
         reason_code=reason_code,
@@ -446,18 +435,6 @@ def _aggregate_gate_result(
     profile: GateProfile,
     results: list[GateEvaluatorResult],
 ) -> GateResult:
-    verdicts = {result.verdict for result in results}
-    if GateVerdict.BLOCK in verdicts:
-        verdict = GateVerdict.BLOCK
-    elif GateVerdict.REQUIRES_DECISION in verdicts:
-        verdict = GateVerdict.REQUIRES_DECISION
-    elif GateVerdict.NOT_PROVEN in verdicts:
-        verdict = GateVerdict.NOT_PROVEN
-    elif GateVerdict.NO_GATE_REQUIRED in verdicts:
-        verdict = GateVerdict.NO_GATE_REQUIRED
-    else:
-        verdict = GateVerdict.PASS
-
     proposal = outcome.proposed_transitions[0]
     proposal_digest = proposal.canonical_digest()
     consumed_ids = {
@@ -474,20 +451,11 @@ def _aggregate_gate_result(
         consumed_by_id[result_id]
         for result_id in sorted(consumed_by_id)
     )
-    authorizing = verdict in {
-        GateVerdict.PASS,
-        GateVerdict.NO_GATE_REQUIRED,
-    }
-    halt_kind = {
-        GateVerdict.BLOCK: SafetyHaltKind.BLOCK,
-        GateVerdict.REQUIRES_DECISION: SafetyHaltKind.AWAIT_DECISION,
-        GateVerdict.NOT_PROVEN: SafetyHaltKind.NOT_PROVEN,
-    }.get(verdict)
+    authorizing = all(result.status is CheckStatus.PASSED for result in results)
     safety_halt = (
         None
-        if halt_kind is None
+        if authorizing
         else SafetyHalt(
-            kind=halt_kind,
             session_id=session.id,
             node_key=node.key,
             execution_id=outcome.execution_id,
@@ -511,7 +479,6 @@ def _aggregate_gate_result(
         gate_profile_digest=profile.digest,
         evaluator_results=tuple(results),
         consumed_verifier_evidence=consumed_evidence,
-        verdict=verdict,
         disposition=(
             GateDisposition.AUTHORIZE_PROPOSAL
             if authorizing
@@ -527,5 +494,4 @@ __all__ = [
     "GateEvaluator",
     "GateProfile",
     "GateRegistry",
-    "GateSeverity",
 ]

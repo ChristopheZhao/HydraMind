@@ -54,8 +54,9 @@ from hydramind.control.session_service import (
     SessionNotFoundError,
 )
 from hydramind.control.states import SessionOrchestration
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.observability import Emitter, ListObserver
+from tests.gate_facts import FixedFactEvaluator
 from tests.goal_control import goal_execution_profile, goal_session_service
 
 
@@ -159,7 +160,7 @@ def _blueprint(
 
 def _manual_review_registry() -> GateRegistry:
     return GateRegistry(
-        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        [FixedFactEvaluator(GateContract(ref="test.gate.manual-review"))],
         profile_ref="test.gate-profile.manual-review",
     )
 

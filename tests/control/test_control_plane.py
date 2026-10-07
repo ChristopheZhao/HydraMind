@@ -18,6 +18,8 @@ from hydramind.control import (
     AgentReport,
     ArtifactVerificationEvidence,
     AttemptStatus,
+    CheckCategory,
+    CheckStatus,
     CommittedNodeTransitionRef,
     ControlPlane,
     DecisionAction,
@@ -33,7 +35,6 @@ from hydramind.control import (
     GateEvaluatorResult,
     GatePolicyMode,
     GateResult,
-    GateVerdict,
     InMemorySessionStore,
     NodeGatePolicy,
     NodeState,
@@ -60,7 +61,6 @@ from hydramind.control.verifier_contracts import expected_verifier_profile
 from hydramind.gating import (
     GateContract,
     GateRegistry,
-    GateSeverity,
     VerifierFeedbackEvaluator,
 )
 
@@ -306,17 +306,16 @@ def _no_gate_fn():
 
 
 class _StaticGateEvaluator:
-    def __init__(self, *, name: str, verdict: GateVerdict) -> None:
+    def __init__(
+        self,
+        *,
+        name: str,
+        status: CheckStatus,
+        category: CheckCategory = CheckCategory.DELIVERY,
+    ) -> None:
         self.name = name
-        self.verdict = verdict
-        self.contract = GateContract(
-            ref=f"test.gate.{name}",
-            severity=(
-                GateSeverity.BLOCKING
-                if verdict is GateVerdict.BLOCK
-                else GateSeverity.ADVISORY
-            ),
-        )
+        self.status = status
+        self.contract = GateContract(ref=f"test.gate.{name}", category=category)
 
     async def evaluate(
         self,
@@ -330,8 +329,9 @@ class _StaticGateEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=self.verdict,
-            reason_code=f"test_{self.verdict.value}",
+            category=self.contract.category,
+            status=self.status,
+            reason_code=f"test_{self.contract.category.value}_{self.status.value}",
         )
 
 
@@ -348,11 +348,12 @@ def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
 async def _gated_setup(
     *,
     name: str,
-    verdict: GateVerdict,
+    status: CheckStatus,
+    category: CheckCategory = CheckCategory.DELIVERY,
 ) -> tuple[SessionService, RuntimeSession, ControlPlane]:
     service = SessionService(InMemorySessionStore())
     registry = GateRegistry(
-        [_StaticGateEvaluator(name=name, verdict=verdict)],
+        [_StaticGateEvaluator(name=name, status=status, category=category)],
         profile_ref=f"test.gate-profile.{name}",
     )
     session = await service.create_session(
@@ -861,10 +862,10 @@ async def test_expired_execution_lease_rejects_late_report(
 
 
 @pytest.mark.asyncio
-async def test_gate_requires_decision_awaits() -> None:
+async def test_declared_delivery_failure_awaits_human() -> None:
     service, session, plane = await _gated_setup(
         name="manual_review",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     decision = await _consume_report(
         plane,
@@ -885,7 +886,7 @@ async def test_gate_requires_decision_awaits() -> None:
 async def test_gate_pass_advances_node() -> None:
     _, session, plane = await _gated_setup(
         name="ok",
-        verdict=GateVerdict.PASS,
+        status=CheckStatus.PASSED,
     )
     decision = await _consume_report(
         plane,
@@ -900,7 +901,8 @@ async def test_gate_pass_advances_node() -> None:
 async def test_gate_block_fails_session() -> None:
     service, session, plane = await _gated_setup(
         name="policy",
-        verdict=GateVerdict.BLOCK,
+        status=CheckStatus.FAILED,
+        category=CheckCategory.LEGALITY,
     )
     decision = await _consume_report(
         plane,
@@ -915,7 +917,7 @@ async def test_gate_block_fails_session() -> None:
 async def test_apply_decision_revise_returns_node_to_queued() -> None:
     service, session, plane = await _gated_setup(
         name="rev",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     first = await _consume_report(
         plane,
@@ -942,7 +944,7 @@ async def test_apply_decision_revise_returns_node_to_queued() -> None:
 async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
     service, session, plane = await _gated_setup(
         name="stable_decision",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     pending = await _consume_report(
         plane,
@@ -1020,7 +1022,7 @@ async def test_approve_executes_original_non_complete_proposal(
 ) -> None:
     service, session, plane = await _gated_setup(
         name=f"approve_{proposal_kind.value}",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     execution = await plane.open_node_execution(
         session.id,
@@ -1079,7 +1081,7 @@ async def test_apply_decision_approve_records_node_but_not_session_completion() 
     records session completion (ADR-0008)."""
     service, session, plane = await _gated_setup(
         name="approve_me",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     first = await _consume_report(
         plane,

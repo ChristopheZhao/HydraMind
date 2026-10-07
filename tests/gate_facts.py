@@ -1,29 +1,37 @@
-"""HumanInLoopEvaluator — explicit "halt for review" gate."""
+"""Deterministic test checks that report one fixed gate fact (ADR-0015 D1).
+
+They replace the removed HumanInLoopEvaluator in tests: a stop for a human is
+now a route-table row (R2 unverifiable, R4 declared delivery failure), not a
+gate that "requires a decision".
+"""
 
 from __future__ import annotations
 
 from hydramind.control import (
+    CheckStatus,
     ExecutionEpisodeOutcome,
     FeedbackRecord,
     GateEvaluatorResult,
-    GateVerdict,
     NodeState,
     RuntimeSession,
 )
-from hydramind.gating.base import GateContract
+from hydramind.gating import GateContract
 
 
-class HumanInLoopEvaluator:
-    """Always returns REQUIRES_DECISION when the contract applies.
+class FixedFactEvaluator:
+    """Always reports ``status`` for its contract when the contract applies."""
 
-    Use this when an explicit human (or external system) decision is required
-    before the node can advance. Pair with ``ControlPlane.apply_decision`` to
-    consume the resulting decision.
-    """
-
-    def __init__(self, contract: GateContract) -> None:
-        self.name = f"human_in_loop:{contract.ref}"
+    def __init__(
+        self,
+        contract: GateContract,
+        status: CheckStatus = CheckStatus.FAILED,
+        *,
+        reason_code: str = "review_check_failed",
+    ) -> None:
+        self.name = f"review_check:{contract.ref}"
         self.contract = contract
+        self._status = status
+        self._reason_code = reason_code
 
     async def evaluate(
         self,
@@ -37,7 +45,8 @@ class HumanInLoopEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=GateVerdict.REQUIRES_DECISION,
+            category=self.contract.category,
+            status=self._status,
             feedback=(
                 FeedbackRecord(
                     source=self.name,
@@ -48,5 +57,8 @@ class HumanInLoopEvaluator:
                 ),
             ),
             evidence_refs=outcome.trace_event_refs,
-            reason_code="human_decision_required",
+            reason_code=self._reason_code,
         )
+
+
+__all__ = ["FixedFactEvaluator"]

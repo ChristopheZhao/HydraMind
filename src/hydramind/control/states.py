@@ -61,12 +61,6 @@ class EffectRequestStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
-class GateOutcome(StrEnum):
-    PASS = "pass"
-    REQUIRES_DECISION = "requires_decision"
-    BLOCK = "block"
-
-
 class DecisionAction(StrEnum):
     APPROVE = "approve"
     REVISE = "revise"

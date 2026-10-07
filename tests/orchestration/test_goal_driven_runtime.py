@@ -9,11 +9,11 @@ import pytest
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
+    CheckStatus,
     ControlPlane,
     DecisionAction,
     FailureCategory,
     GateDecisionInput,
-    GateVerdict,
     InMemorySessionStore,
     NodeResolution,
     NodeStatus,
@@ -641,7 +641,10 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
     assert session.status is SessionStatus.FAILED
     assert gate is not None
     assert gate.name == "verifier_feedback"
-    assert gate.result.verdict is GateVerdict.REQUIRES_DECISION
+    assert (gate.halting_fact.category.value, gate.halting_fact.status) == (
+        "delivery",
+        CheckStatus.FAILED,
+    )
     assert gate.decision is not None
     assert gate.decision.action is DecisionAction.REJECT
     assert gate.decision.actor == "orchestrator"

@@ -96,7 +96,11 @@ async def test_goal_control_runtime_uses_injected_store_and_fails_closed() -> No
     assert runtime.control.service is runtime.service
     assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
     assert stored.status is SessionStatus.WAITING_GATE
-    assert stored.nodes["write"].latest_gate().result.verdict.value == "not_proven"
+    halting = stored.nodes["write"].latest_gate().halting_fact
+    assert (halting.status.value, halting.reason_code) == (
+        "unverifiable",
+        "evaluator_returned_no_result",
+    )
 
 
 @pytest.mark.asyncio
@@ -125,12 +129,13 @@ nodes:
     )
     (tmp_path / "gates.py").write_text(
         f"""
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
+from tests.gate_facts import FixedFactEvaluator
 
 
 def build_gate_registry():
     return GateRegistry(
-        [HumanInLoopEvaluator(
+        [FixedFactEvaluator(
             GateContract(
                 ref="{contract_ref}",
                 description="workflow review required",
@@ -156,7 +161,7 @@ def build_gate_registry():
 
     assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
     assert decision.gate is not None
-    assert decision.gate.name == f"human_in_loop:{contract_ref}"
+    assert decision.gate.name == f"review_check:{contract_ref}"
     feedback = decision.gate.result.evaluator_results[-1].feedback
     assert feedback[0].message == "workflow review required"
 

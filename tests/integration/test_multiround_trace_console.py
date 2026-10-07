@@ -7,13 +7,13 @@ from examples.agent_run_console.render import build_run_state, write_console
 
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
+    CheckStatus,
     ControlPlane,
     DecisionAction,
     ExecutionEpisodeOutcome,
     GateDecisionInput,
     GateEvaluatorResult,
     GatePolicyMode,
-    GateVerdict,
     InMemorySessionStore,
     NodeGatePolicy,
     NodeState,
@@ -72,9 +72,8 @@ class _RevisionOnceEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=(
-                GateVerdict.PASS if node.gates else GateVerdict.REQUIRES_DECISION
-            ),
+            category=self.contract.category,
+            status=CheckStatus.PASSED if node.gates else CheckStatus.FAILED,
             reason_code=("revision_applied" if node.gates else "revision_required"),
         )
 

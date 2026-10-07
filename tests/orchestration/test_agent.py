@@ -34,7 +34,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.mas import AgentSpec, CollaborationProtocol, SharedWorkspace, TeamSpec
 from hydramind.memory import InMemoryMemoryStore, MemoryScope
@@ -62,6 +62,7 @@ from hydramind.tools import (
     ToolRiskClass,
     build_default_tool_registry,
 )
+from tests.gate_facts import FixedFactEvaluator
 
 
 def _linear_blueprint() -> WorkflowBlueprint:
@@ -322,7 +323,7 @@ async def test_gate_halts_run_and_resume_continues() -> None:
     )
     registry = GateRegistry(
         (
-            HumanInLoopEvaluator(
+            FixedFactEvaluator(
                 GateContract(ref="review", applies_to_nodes=("write",))
             ),
         ),
@@ -366,7 +367,11 @@ async def test_gate_halts_run_and_resume_continues() -> None:
 
     resumed = await agent.resume_session(
         session.id,
-        decision=GateDecisionInput(gate_id=halted.gate.id, action=DecisionAction.APPROVE),
+        decision=GateDecisionInput(
+            gate_id=halted.gate.id,
+            action=DecisionAction.APPROVE,
+            payload={"accepted_checks": [halted.gate.name]},
+        ),
     )
     assert resumed.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)

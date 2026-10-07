@@ -27,8 +27,9 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.observability import Emitter, ListObserver
+from tests.gate_facts import FixedFactEvaluator
 
 
 def _bp(
@@ -159,7 +160,7 @@ def _wired() -> tuple[SessionService, ListObserver]:
 
 def _manual_review_registry() -> GateRegistry:
     return GateRegistry(
-        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        [FixedFactEvaluator(GateContract(ref="test.gate.manual-review"))],
         profile_ref="test.gate-profile.manual-review",
     )
 
@@ -345,6 +346,7 @@ async def test_gate_and_decision_emit_events() -> None:
             gate_id=pending.gate.id,
             action=DecisionAction.APPROVE,
             actor="user-1",
+            payload={"accepted_checks": [pending.gate.name]},
         ),
     )
     kinds = obs.kinds()

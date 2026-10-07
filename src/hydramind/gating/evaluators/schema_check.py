@@ -2,33 +2,26 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from pydantic import BaseModel, ValidationError
 
 from hydramind.control import (
+    CheckCategory,
+    CheckStatus,
     ExecutionEpisodeOutcome,
     FeedbackRecord,
     GateEvaluatorResult,
-    GateVerdict,
     NodeState,
     RuntimeSession,
 )
 from hydramind.gating.base import GateContract
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    pass
-
 
 class SchemaCheckEvaluator:
-    """Validate an agent's report.output against a Pydantic model.
-
-    PASS when validation succeeds.
-    REQUIRES_DECISION when validation fails (so the caller decides whether to
-    revise the node or accept anyway).
-    """
+    """Report one delivery fact: report.output does or does not match a schema."""
 
     def __init__(self, contract: GateContract, schema: type[BaseModel]) -> None:
+        if contract.category is not CheckCategory.DELIVERY:
+            raise ValueError("SchemaCheckEvaluator reports delivery facts only")
         self.name = f"schema_check:{contract.ref}"
         self.contract = contract
         self._schema = schema
@@ -48,7 +41,8 @@ class SchemaCheckEvaluator:
                 contract_ref=self.contract.ref,
                 contract_version=self.contract.version,
                 contract_digest=self.contract.digest,
-                verdict=GateVerdict.REQUIRES_DECISION,
+                category=CheckCategory.DELIVERY,
+                status=CheckStatus.FAILED,
                 feedback=(
                     FeedbackRecord(
                         source=self.name,
@@ -63,6 +57,7 @@ class SchemaCheckEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=GateVerdict.PASS,
+            category=CheckCategory.DELIVERY,
+            status=CheckStatus.PASSED,
             reason_code="schema_validation_proven",
         )

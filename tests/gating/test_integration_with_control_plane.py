@@ -9,6 +9,8 @@ from pydantic import BaseModel
 
 from hydramind.control import (
     AgentReport,
+    CheckCategory,
+    CheckStatus,
     ControlPlane,
     DecisionAction,
     ExecutionEpisodeOutcome,
@@ -16,7 +18,6 @@ from hydramind.control import (
     GateDecisionInput,
     GateEvaluatorResult,
     GatePolicyMode,
-    GateVerdict,
     InMemorySessionStore,
     NodeGatePolicy,
     NodeState,
@@ -34,10 +35,9 @@ from hydramind.control.states import SessionOrchestration
 from hydramind.gating import (
     GateContract,
     GateRegistry,
-    GateSeverity,
-    HumanInLoopEvaluator,
     SchemaCheckEvaluator,
 )
+from tests.gate_facts import FixedFactEvaluator
 
 
 class _Required(BaseModel):
@@ -112,7 +112,7 @@ async def test_schema_pass_then_human_review_uses_one_bound_profile() -> None:
     registry = GateRegistry(
         (
             SchemaCheckEvaluator(GateContract(ref="schema"), _Required),
-            HumanInLoopEvaluator(
+            FixedFactEvaluator(
                 GateContract(
                     ref="final_review",
                     description="needs human ok",
@@ -142,7 +142,7 @@ async def test_schema_pass_then_human_review_uses_one_bound_profile() -> None:
     assert draft.kind is RuntimeDecisionKind.CONTINUE
     assert publish.kind is RuntimeDecisionKind.AWAIT_GATE
     assert publish.gate is not None
-    assert publish.gate.name == "human_in_loop:final_review"
+    assert publish.gate.name == "review_check:final_review"
     assert (await service.get_session(session.id)).status is SessionStatus.WAITING_GATE
 
     approval = await plane.apply_decision(
@@ -151,6 +151,7 @@ async def test_schema_pass_then_human_review_uses_one_bound_profile() -> None:
             gate_id=publish.gate.id,
             action=DecisionAction.APPROVE,
             actor="reviewer-1",
+            payload={"accepted_checks": ["review_check:final_review"]},
         ),
     )
     final = await service.get_session(session.id)
@@ -192,7 +193,7 @@ class _CoordinatorSummaryEvaluator:
     contract: GateContract = field(
         default_factory=lambda: GateContract(
             ref="test.coordinator-summary",
-            severity=GateSeverity.BLOCKING,
+            category=CheckCategory.LEGALITY,
         )
     )
 
@@ -213,7 +214,8 @@ class _CoordinatorSummaryEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=GateVerdict.PASS if has_summary else GateVerdict.BLOCK,
+            category=CheckCategory.LEGALITY,
+            status=CheckStatus.PASSED if has_summary else CheckStatus.FAILED,
             reason_code="summary_present" if has_summary else "summary_missing",
         )
 

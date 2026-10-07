@@ -156,13 +156,14 @@ async def test_exact_artifact_coverage_with_typed_facts_authorizes() -> None:
         _outcome(session, evidence),
     )
 
-    assert result.verdict.value == "pass"
+    assert result.disposition.value == "authorize_proposal"
+    assert {item.status.value for item in result.evaluator_results} == {"passed"}
     assert result.consumed_verifier_evidence == evidence
     assert result.authorized_proposal_digest == result.proposal_digest
 
 
 @pytest.mark.asyncio
-async def test_missing_or_duplicate_verifier_coverage_is_not_proven() -> None:
+async def test_missing_or_duplicate_verifier_coverage_is_unverifiable() -> None:
     session = _session(TaskContract(expected_artifacts=("report.md",)))
     proven = _result(
         session,
@@ -186,9 +187,9 @@ async def test_missing_or_duplicate_verifier_coverage_is_not_proven() -> None:
         _outcome(session, (proven, proven)),
     )
 
-    assert missing.verdict.value == "not_proven"
+    assert missing.evaluator_results[-1].status.value == "unverifiable"
     assert missing.evaluator_results[-1].reason_code == "evaluator_returned_no_result"
-    assert duplicate.verdict.value == "not_proven"
+    assert duplicate.evaluator_results[-1].status.value == "unverifiable"
     assert duplicate.evaluator_results[-1].reason_code == "duplicate_verifier_result"
 
 
@@ -215,12 +216,12 @@ async def test_forged_artifact_summary_cannot_override_typed_facts() -> None:
     )
 
     assert result is not None
-    assert result.verdict.value == "not_proven"
+    assert result.status.value == "unverifiable"
     assert result.reason_code == "artifact_evidence_conflict"
 
 
 @pytest.mark.asyncio
-async def test_failed_proof_requests_decision_but_degraded_proof_does_not() -> None:
+async def test_failed_proof_is_failed_delivery_but_degraded_proof_is_unverifiable() -> None:
     session = _session(TaskContract(expected_artifacts=("report.md",)))
     missing_facts = ArtifactVerificationEvidence(missing_refs=("report.md",))
     failed = _result(
@@ -244,9 +245,9 @@ async def test_failed_proof_requests_decision_but_degraded_proof_does_not() -> N
     )
 
     assert failed_gate is not None
-    assert failed_gate.verdict.value == "requires_decision"
+    assert (failed_gate.category.value, failed_gate.status.value) == ("delivery", "failed")
     assert degraded_gate is not None
-    assert degraded_gate.verdict.value == "not_proven"
+    assert degraded_gate.status.value == "unverifiable"
 
 
 @pytest.mark.asyncio
@@ -276,7 +277,7 @@ async def test_model_review_evidence_has_no_proof_profile() -> None:
     )
 
     assert result is not None
-    assert result.verdict.value == "not_proven"
+    assert result.status.value == "unverifiable"
     assert result.reason_code == "verifier_profile_mismatch"
 
 
@@ -313,7 +314,7 @@ async def test_task_with_verification_obligation_rejects_noncanonical_gate_profi
         _outcome(session, ()),
     )
 
-    assert result.verdict.value == "not_proven"
+    assert result.disposition.value == "safety_halt"
     assert "required_verifier_gate_missing" in {
         item.reason_code for item in result.evaluator_results
     }

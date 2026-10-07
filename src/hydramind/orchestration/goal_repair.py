@@ -15,8 +15,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from hydramind.control import (
+    CheckStatus,
     EpisodeGateSubject,
     Gate,
+    GateEvaluatorResult,
     GateResult,
     NodeAttempt,
     OrchestratorDecisionTrigger,
@@ -27,22 +29,33 @@ from hydramind.control import (
 
 NODE_OUTPUT_SUMMARY_MAX_CHARS = 1200
 COORDINATOR_SUMMARY_MAX_CHARS = 2000
-MAX_TURN_VERDICTS = 16
+MAX_TURN_FACTS = 16
 TRUNCATION_MARKER = "...[truncated]"
 # The team wire payload is never a source of replan facts; the durable
 # interaction outcome is (PLAN-20261002-001 M0).
 _WIRE_COLLABORATION_KEY = "collaboration"
 
 
-class ReplanTurnVerdict(BaseModel):
-    """One child turn's committed gate verdict, without its transcript."""
+class ReplanCheckFact(BaseModel):
+    """One committed gate check fact (ADR-0015 D1), identified by ``check_id``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    check_id: str
+    category: str
+    status: str
+    reason_code: str
+
+
+class ReplanTurnFact(BaseModel):
+    """One child turn's committed gate check facts, without its transcript."""
 
     model_config = ConfigDict(frozen=True)
 
     turn_index: int
     agent_id: str
     status: str
-    gate_verdict: str | None = None
+    gate_checks: tuple[ReplanCheckFact, ...] = ()
 
 
 class ReplanNodeFacts(BaseModel):
@@ -53,14 +66,14 @@ class ReplanNodeFacts(BaseModel):
     node_key: str
     gate_id: str
     gate_name: str
-    gate_verdict: str
+    gate_checks: tuple[ReplanCheckFact, ...]
     failed_verifiers: tuple[str, ...] = ()
     output_summary: str = ""
     output_truncated: bool = False
     coordinator_summary: str | None = None
     coordinator_summary_truncated: bool = False
-    turn_verdicts: tuple[ReplanTurnVerdict, ...] = ()
-    turn_verdicts_omitted: int = 0
+    turn_facts: tuple[ReplanTurnFact, ...] = ()
+    turn_facts_omitted: int = 0
 
 
 def feedback_for_replan(
@@ -137,7 +150,7 @@ def _node_facts(
     )
     coordinator_summary: str | None = None
     coordinator_truncated = False
-    turn_verdicts: tuple[ReplanTurnVerdict, ...] = ()
+    turn_facts: tuple[ReplanTurnFact, ...] = ()
     omitted = 0
     interaction = session.durable_interactions.get(
         durable_interaction_id(session.id, node_key)
@@ -150,16 +163,16 @@ def _node_facts(
                 COORDINATOR_SUMMARY_MAX_CHARS,
             )
         turns = interaction.turns
-        omitted = max(0, len(turns) - MAX_TURN_VERDICTS)
-        turn_verdicts = tuple(
-            ReplanTurnVerdict(
+        omitted = max(0, len(turns) - MAX_TURN_FACTS)
+        turn_facts = tuple(
+            ReplanTurnFact(
                 turn_index=turn.turn_index,
                 agent_id=turn.agent_id,
                 status=turn.status.value,
-                gate_verdict=(
-                    turn.committed_gate_result.verdict.value
+                gate_checks=(
+                    _check_facts(turn.committed_gate_result)
                     if turn.committed_gate_result is not None
-                    else None
+                    else ()
                 ),
             )
             for turn in turns[omitted:]
@@ -168,7 +181,7 @@ def _node_facts(
         node_key=node_key,
         gate_id=result.id,
         gate_name=_result_name(result),
-        gate_verdict=result.verdict.value,
+        gate_checks=_check_facts(result),
         failed_verifiers=tuple(
             evidence.evaluator_ref
             for evidence in result.consumed_verifier_evidence
@@ -178,14 +191,27 @@ def _node_facts(
         output_truncated=output_truncated,
         coordinator_summary=coordinator_summary,
         coordinator_summary_truncated=coordinator_truncated,
-        turn_verdicts=turn_verdicts,
-        turn_verdicts_omitted=omitted,
+        turn_facts=turn_facts,
+        turn_facts_omitted=omitted,
+    )
+
+
+def _check_facts(result: GateResult) -> tuple[ReplanCheckFact, ...]:
+    return tuple(_check_fact(item) for item in result.evaluator_results)
+
+
+def _check_fact(item: GateEvaluatorResult) -> ReplanCheckFact:
+    return ReplanCheckFact(
+        check_id=item.evaluator_ref,
+        category=item.category.value,
+        status=item.status.value,
+        reason_code=item.reason_code,
     )
 
 
 def _result_name(result: GateResult) -> str:
     halted = next(
-        (item for item in result.evaluator_results if item.verdict is result.verdict),
+        (item for item in result.evaluator_results if item.status is not CheckStatus.PASSED),
         result.evaluator_results[-1],
     )
     return halted.evaluator_ref

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from hydramind.control import (
+    CheckCategory,
+    CheckStatus,
     ExecutionEpisodeOutcome,
     GateEvaluatorResult,
-    GateVerdict,
     NodeState,
     RuntimeSession,
     TaskContract,
@@ -18,11 +19,11 @@ from hydramind.control.verifier_contracts import (
     persisted_contract_provenance,
     required_verifier_refs,
 )
-from hydramind.gating.base import GateContract, GateSeverity
+from hydramind.gating.base import GateContract
 
 
 class VerifierFeedbackEvaluator:
-    """Authorize only complete, provenance-bearing verifier proof."""
+    """Report one delivery fact over complete, provenance-bearing verifier proof."""
 
     name = "verifier_feedback"
 
@@ -35,8 +36,9 @@ class VerifierFeedbackEvaluator:
             ref=VERIFIER_FEEDBACK_CONTRACT[0],
             version=VERIFIER_FEEDBACK_CONTRACT[1],
             description="Halt when required verifier proof is not established.",
-            severity=GateSeverity.ADVISORY,
         )
+        if self.contract.category is not CheckCategory.DELIVERY:
+            raise ValueError("VerifierFeedbackEvaluator reports delivery facts only")
 
     async def evaluate(
         self,
@@ -57,20 +59,22 @@ class VerifierFeedbackEvaluator:
             provenance=provenance,
         )
 
+        # A failed deterministic check subsumes proof it made unavailable
+        # (e.g. containment of a missing artifact), so FAILED precedes NOT_PROVEN.
         statuses = {item.proof_status for item in evidence}
         if coverage_issue is not None:
-            verdict = GateVerdict.NOT_PROVEN
+            status = CheckStatus.UNVERIFIABLE
             reason_code = coverage_issue
         elif VerifierProofStatus.FAILED in statuses:
-            verdict = GateVerdict.REQUIRES_DECISION
+            status = CheckStatus.FAILED
             reason_code = "verifier_failed"
         elif statuses.intersection(
             {VerifierProofStatus.NOT_PROVEN, VerifierProofStatus.DEGRADED}
         ):
-            verdict = GateVerdict.NOT_PROVEN
+            status = CheckStatus.UNVERIFIABLE
             reason_code = "verifier_not_proven"
         else:
-            verdict = GateVerdict.PASS
+            status = CheckStatus.PASSED
             reason_code = "verifier_proof_complete"
 
         return GateEvaluatorResult(
@@ -78,7 +82,8 @@ class VerifierFeedbackEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=verdict,
+            category=CheckCategory.DELIVERY,
+            status=status,
             consumed_verifier_result_ids=tuple(
                 dict.fromkeys(item.result_id for item in evidence)
             ),

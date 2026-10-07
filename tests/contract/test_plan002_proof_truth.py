@@ -545,7 +545,10 @@ async def test_capability_declaration_is_not_gate_proof(tmp_path: Path) -> None:
     assert runner.calls == 1 and len(provider.invocations) == 1
     assert session.status.value == "waiting_gate"
     assert attempt.committed_gate_result.authorized_proposal_digest is None
-    assert attempt.committed_gate_result.verdict.value == "not_proven"
+    assert {
+        (item.status.value, item.reason_code)
+        for item in attempt.committed_gate_result.evaluator_results
+    } >= {("unverifiable", "evaluator_returned_no_result")}
 
 
 @pytest.mark.asyncio

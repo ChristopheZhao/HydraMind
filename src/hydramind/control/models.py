@@ -28,10 +28,11 @@ from hydramind.control.episode_contracts import (
     VerifierResult as VerifierResult,
 )
 from hydramind.control.gate_contracts import (
+    CheckStatus,
     EpisodeGateSubject,
     GateDisposition,
+    GateEvaluatorResult,
     GateResult,
-    GateVerdict,
     NodeGatePolicy,
     canonical_contract_digest,
 )
@@ -41,7 +42,6 @@ from hydramind.control.states import (
     DecisionAction,
     EffectRequestStatus,
     ExecutionLeaseMode,
-    GateOutcome,
     NodeResolution,
     NodeStatus,
     OrchestratorDecisionKind,
@@ -318,24 +318,18 @@ class Gate(BaseModel):
         return self.result.subject.node_key
 
     @property
-    def name(self) -> str:
-        halted = next(
-            (
-                item
-                for item in self.result.evaluator_results
-                if item.verdict is self.result.verdict
-            ),
-            self.result.evaluator_results[-1],
+    def halting_fact(self) -> GateEvaluatorResult:
+        """The first check fact that did not pass (a halt always has one)."""
+
+        return next(
+            item
+            for item in self.result.evaluator_results
+            if item.status is not CheckStatus.PASSED
         )
-        return halted.evaluator_ref
 
     @property
-    def outcome(self) -> GateOutcome:
-        return (
-            GateOutcome.BLOCK
-            if self.result.verdict is GateVerdict.BLOCK
-            else GateOutcome.REQUIRES_DECISION
-        )
+    def name(self) -> str:
+        return self.halting_fact.evaluator_ref
 
 
 class GateDecision(BaseModel):

@@ -36,12 +36,13 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.control.gate_contracts import (
     BUILTIN_SESSION_TRANSITION_POLICY,
+    CheckStatus,
     EpisodeGateSubject,
     GateDisposition,
     GateResult,
-    GateVerdict,
     SessionGateSubject,
 )
+from hydramind.control.gate_routes import GateRoute, gate_route
 from hydramind.control.interaction_state import (
     CoordinationDecision,
     DurableInteraction,
@@ -1686,10 +1687,10 @@ class SessionService:
         durable_gate: Gate | None = None
         released_lease_owner = attempt.lease_owner
         if gate_result.disposition is GateDisposition.SAFETY_HALT:
-            if gate_result.verdict in {
-                GateVerdict.REQUIRES_DECISION,
-                GateVerdict.NOT_PROVEN,
-            }:
+            if (
+                gate_route(gate_result, session.orchestration)
+                is not GateRoute.LEGALITY_FAILED
+            ):
                 durable_gate = gate_bookkeeping.record_gate(
                     node,
                     result=gate_result,
@@ -1841,7 +1842,6 @@ class SessionService:
             or gate_result.subject.proposal != proposal
             or gate_result.proposal_digest != proposal.canonical_digest()
             or gate_result.gate_policy != BUILTIN_SESSION_TRANSITION_POLICY
-            or gate_result.verdict is not GateVerdict.PASS
             or gate_result.disposition is not GateDisposition.AUTHORIZE_PROPOSAL
         ):
             raise InvalidTransitionError(
@@ -2075,8 +2075,8 @@ class SessionService:
             raise InvalidTransitionError("gate decision requires a pending node")
         if gate.result.disposition is not GateDisposition.SAFETY_HALT:
             raise InvalidTransitionError("gate decision must target a safety halt")
-        if gate.result.verdict is GateVerdict.BLOCK:
-            raise InvalidTransitionError("BLOCK GateResult cannot await a decision")
+        if gate_route(gate.result, session.orchestration) is GateRoute.LEGALITY_FAILED:
+            raise InvalidTransitionError("a failed legality check cannot await a decision")
         if attempt.status is not AttemptStatus.RUNNING:
             raise InvalidTransitionError("gate decision execution is not running")
         if attempt.committed_gate_result != gate.result:
@@ -2138,14 +2138,14 @@ class SessionService:
     @staticmethod
     def _gate_failure_message(result: GateResult) -> str:
         halted = next(
-            (
-                item
-                for item in result.evaluator_results
-                if item.verdict is result.verdict
-            ),
-            result.evaluator_results[-1],
+            item
+            for item in result.evaluator_results
+            if item.status is not CheckStatus.PASSED
         )
-        return f"gate {halted.evaluator_ref} {result.verdict.value.upper()}"
+        return (
+            f"gate {halted.evaluator_ref} {halted.category.value} "
+            f"{halted.status.value}: {halted.reason_code}"
+        )
 
     async def _emit_execution_commit(
         self,
@@ -2168,7 +2168,7 @@ class SessionService:
                 node=node,
                 gate_id=gate.id,
                 gate_name=gate.name,
-                outcome=gate.outcome.value,
+                outcome=gate.halting_fact.status.value,
             )
             await self._events.node_transition(
                 session.id,

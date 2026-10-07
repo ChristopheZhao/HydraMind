@@ -11,7 +11,7 @@ See ``docs/architecture/20-control-plane.md``. Public surface:
 
     Enums:
         SessionStatus, NodeStatus, AttemptStatus, ToolExecutionStatus,
-        GateOutcome, DecisionAction
+        DecisionAction, CheckCategory, CheckStatus
 
     Services:
         SessionService, SessionStore, SessionStoreConflictError, InMemorySessionStore
@@ -50,15 +50,15 @@ from hydramind.control.gate_contracts import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     BUILTIN_SESSION_TRANSITION_POLICY,
+    CheckCategory,
+    CheckStatus,
     EpisodeGateSubject,
     GateDisposition,
     GateEvaluatorResult,
     GatePolicyMode,
     GateResult,
-    GateVerdict,
     NodeGatePolicy,
     SafetyHalt,
-    SafetyHaltKind,
     SessionGateSubject,
 )
 from hydramind.control.interaction_state import (
@@ -113,7 +113,6 @@ from hydramind.control.states import (
     DecisionAction,
     EffectRequestStatus,
     ExecutionLeaseMode,
-    GateOutcome,
     NodeResolution,
     NodeStatus,
     OrchestratorDecisionKind,
@@ -140,6 +139,8 @@ __all__ = [
     "AgentReport",
     "ArtifactVerificationEvidence",
     "AttemptStatus",
+    "CheckCategory",
+    "CheckStatus",
     "CommittedNodeTransitionRef",
     "ControlPlane",
     "DecisionAction",
@@ -168,10 +169,8 @@ __all__ = [
     "GateDisposition",
     "GateEvaluatorResult",
     "GateFn",
-    "GateOutcome",
     "GatePolicyMode",
     "GateResult",
-    "GateVerdict",
     "GoalArtifactQualityContract",
     "GoalWorkflowAdmission",
     "GoalWorkflowProposal",
@@ -201,7 +200,6 @@ __all__ = [
     "RuntimeDecisionKind",
     "RuntimeSession",
     "SafetyHalt",
-    "SafetyHaltKind",
     "SessionGateSubject",
     "SessionOrchestration",
     "SessionService",

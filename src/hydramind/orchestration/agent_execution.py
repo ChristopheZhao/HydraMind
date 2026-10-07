@@ -262,9 +262,16 @@ class AgentExecutionRuntime:
         )
         if committed.status.value != "completed":
             gate = committed.committed_gate_result
-            verdict = gate.verdict.value if gate is not None else "missing"
+            facts = (
+                ", ".join(
+                    f"{item.evaluator_ref}={item.status.value}"
+                    for item in gate.evaluator_results
+                )
+                if gate is not None
+                else "missing"
+            )
             raise RuntimeError(
-                f"child execution {spawned.id!r} was not authorized: {verdict}"
+                f"child execution {spawned.id!r} was not authorized: {facts}"
             )
         return outcome
 

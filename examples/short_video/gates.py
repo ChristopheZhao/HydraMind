@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 from hydramind.control import (
+    CheckCategory,
+    CheckStatus,
     ExecutionEpisodeOutcome,
     FeedbackRecord,
     GateEvaluatorResult,
-    GateVerdict,
     NodeState,
     RuntimeSession,
 )
-from hydramind.gating import GateContract, GateEvaluator, GateRegistry, GateSeverity
+from hydramind.gating import GateContract, GateEvaluator, GateRegistry
 
 
 class AudioDeliveryGateEvaluator(GateEvaluator):
-    """Checks that the audio node produced at least one delivery artifact."""
+    """Reports one delivery fact: the audio node produced a delivery artifact."""
 
     name = "workflow_video_audio_delivery"
     contract = GateContract(
@@ -22,7 +23,7 @@ class AudioDeliveryGateEvaluator(GateEvaluator):
         version="1",
         description="The audio step must produce a delivery artifact or explanation.",
         applies_to_nodes=("audio",),
-        severity=GateSeverity.ADVISORY,
+        category=CheckCategory.DELIVERY,
     )
 
     async def evaluate(
@@ -38,11 +39,8 @@ class AudioDeliveryGateEvaluator(GateEvaluator):
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=(
-                GateVerdict.PASS
-                if has_delivery
-                else GateVerdict.REQUIRES_DECISION
-            ),
+            category=CheckCategory.DELIVERY,
+            status=CheckStatus.PASSED if has_delivery else CheckStatus.FAILED,
             evidence_refs=outcome.trace_event_refs,
             feedback=(
                 ()

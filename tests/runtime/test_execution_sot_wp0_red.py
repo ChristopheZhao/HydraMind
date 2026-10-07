@@ -23,7 +23,7 @@ from hydramind.control import (
     RuntimeSession,
     SqliteSessionStore,
 )
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.orchestration import (
     GoalSpec,
     PlanDelta,
@@ -46,6 +46,7 @@ from hydramind.runtime_worker import (
     WorkerRunResult,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.gate_facts import FixedFactEvaluator
 
 
 def _write_static_workflow(
@@ -125,12 +126,13 @@ nodes:
 
 def _write_gate_registry(path: Path, *, profile_ref: str, contract_ref: str) -> None:
     path.write_text(
-        f'''from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+        f'''from hydramind.gating import GateContract, GateRegistry
+from tests.gate_facts import FixedFactEvaluator
 
 
 def build_gate_registry():
     return GateRegistry(
-        [HumanInLoopEvaluator(GateContract(
+        [FixedFactEvaluator(GateContract(
             ref="{contract_ref}",
             applies_to_nodes=("review",),
         ))],
@@ -177,7 +179,10 @@ def _durable_effect_snapshot(session: RuntimeSession) -> dict[str, Any]:
                 "gates": tuple(
                     {
                         "result_id": gate.result.id,
-                        "verdict": gate.result.verdict.value,
+                        "facts": tuple(
+                            (item.evaluator_ref, item.category.value, item.status.value)
+                            for item in gate.result.evaluator_results
+                        ),
                         "disposition": gate.result.disposition.value,
                         "proposal_digest": gate.result.proposal_digest,
                         "decision": (
@@ -604,7 +609,7 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
     profile_ref = "wp0.execution-sot.profile"
     registry = GateRegistry(
         [
-            HumanInLoopEvaluator(
+            FixedFactEvaluator(
                 GateContract(ref=contract_ref, applies_to_nodes=("review",))
             )
         ],
@@ -666,7 +671,11 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
     try:
         await second_bundle.agent.resume_session(
             session.id,
-            GateDecisionInput(gate_id=gate.id, action=DecisionAction.APPROVE),
+            GateDecisionInput(
+                gate_id=gate.id,
+                action=DecisionAction.APPROVE,
+                payload={"accepted_checks": [gate.name]},
+            ),
         )
     except Exception as exc:  # typed pre-effect rejection is an allowed repair
         error = exc
