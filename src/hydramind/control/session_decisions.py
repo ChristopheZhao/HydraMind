@@ -38,7 +38,6 @@ from hydramind.control.states import (
 from hydramind.control.verifier_contracts import (
     ARTIFACT_PROFILE_REF,
     CONTAINMENT_PROFILE_REF,
-    PROVENANCE_PROFILE_REF,
 )
 
 ORCHESTRATOR_ACTOR = "orchestrator"
@@ -50,9 +49,7 @@ _RESOLUTION_ACTIONS = {
     NodeResolution.FAIL_SESSION: DecisionAction.REJECT,
 }
 # Declared deterministic delivery checks (ADR-0014 D8 class III); trigger (b) source.
-_DELIVERY_CHECK_PROFILE_REFS = frozenset(
-    {ARTIFACT_PROFILE_REF, CONTAINMENT_PROFILE_REF, PROVENANCE_PROFILE_REF}
-)
+_DELIVERY_CHECK_PROFILE_REFS = frozenset({ARTIFACT_PROFILE_REF, CONTAINMENT_PROFILE_REF})
 _COMPLETION_TRIGGERS = {
     OrchestratorDecisionTrigger.READY_SET_EMPTY,
     OrchestratorDecisionTrigger.BUDGET_NEAR,

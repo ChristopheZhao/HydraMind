@@ -46,7 +46,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
-from hydramind.control.verifier_contracts import ARTIFACT_PROFILE_REF
+from hydramind.control.verifier_contracts import ARTIFACT_PROFILE_REF, PROVENANCE_PROFILE_REF
 from hydramind.gating import GateContract, GateRegistry, VerifierFeedbackEvaluator
 from hydramind.mas import CoordinatorOutcome
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
@@ -71,6 +71,7 @@ from hydramind.orchestration.goal_repair import (
     returned_node_facts,
 )
 from hydramind.orchestration.goal_repair_runtime import decision_trigger
+from hydramind.orchestration.planning_invocation import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.goal_control import goal_execution_profile, goal_session_service
 
@@ -106,10 +107,16 @@ class _FailedVerifierEvaluator:
 class CountingPlanner:
     """Deterministic orchestrator double that records every invocation."""
 
-    def __init__(self, *, revise: PlanDelta | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        revise: PlanDelta | None = None,
+        raises: Exception | None = None,
+    ) -> None:
         self.initial_calls = 0
         self.requests: list[DecisionRequest] = []
         self._revise = revise
+        self._raises = raises
 
     async def initial_plan(self, goal: GoalSpec) -> ExecutionPlan:
         self.initial_calls += 1
@@ -134,6 +141,8 @@ class CountingPlanner:
         del goal, current_plan, feedback, node_facts
         assert decision is not None
         self.requests.append(decision)
+        if self._raises is not None:
+            raise self._raises
         if self._revise is not None:
             return self._revise
         return PlanDelta(rationale="all tasks done", complete=True)
@@ -227,6 +236,25 @@ async def test_decision_trigger_maps_only_d5_moments() -> None:
     )
     assert decision_trigger(_decision(session_id, RuntimeDecisionKind.COMPLETE)) is None
     assert decision_trigger(_decision(session_id, RuntimeDecisionKind.FAIL)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "proof_status", [VerifierProofStatus.NOT_PROVEN, VerifierProofStatus.FAILED]
+)
+async def test_contract_provenance_is_gate_mechanics_not_a_delivery_trigger(
+    proof_status: VerifierProofStatus,
+) -> None:
+    # Provenance binds evidence to the declared contract inside the Gate; its
+    # halt is a safety stop for a human, never an orchestrator resolution.
+    _control, session_id, gate = await _session_with_gate(
+        "task contract provenance not proven",
+        evaluator_ref="task_contract.provenance",
+        evaluator_profile_ref=PROVENANCE_PROFILE_REF,
+        proof_status=proof_status,
+    )
+
+    assert decision_trigger(_awaiting_gate(session_id, gate)) is None
 
 
 @pytest.mark.asyncio
@@ -394,6 +422,86 @@ async def test_refused_decision_round_emits_failed_planning_event_and_counts() -
     assert [(event.detail["trigger"], event.detail["round"]) for event in completed] == [
         ("initial", 1)
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", ["planner", "replan_facts"])
+async def test_planning_defect_propagates_without_refusal_or_extra_round(
+    site: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A plain ValueError from planning or fact-assembly code is a defect, not an
+    # orchestrator refusal: it is raised, not looped as a refused round.
+    observer = ListObserver()
+    service = goal_session_service(emitter=Emitter([observer]))
+    planner = CountingPlanner(
+        raises=ValueError("planning defect") if site == "planner" else None
+    )
+    if site == "replan_facts":
+
+        def broken_facts(session: RuntimeSession) -> tuple[ReplanNodeFacts, ...]:
+            raise ValueError("planning defect")
+
+        monkeypatch.setattr(goal_repair_runtime, "returned_node_facts", broken_facts)
+    agent = GoalDrivenOrchestratorAgent(
+        provider=MockProvider(
+            scripted=[
+                ScriptedTurn(content='{"research": "done"}'),
+                ScriptedTurn(content='{"report": "done"}'),
+            ]
+        ),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
+        planner=planner,
+        emitter=Emitter([observer]),
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
+    )
+    session = await agent.start_goal(GoalSpec(objective="Research then write"))
+
+    with pytest.raises(ValueError, match="planning defect") as raised:
+        await agent.run_goal_session(session.id)
+
+    stored = await service.get_session(session.id)
+    assert not isinstance(raised.value, OrchestratorDecisionRefusedError)
+    # Only the round reserved before the invocation (D7); no further round.
+    assert stored.decision_rounds_used == 2
+    assert [fact.round for fact in stored.orchestrator_decisions] == [1]
+    assert not [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unparseable_orchestrator_output_is_a_refused_round() -> None:
+    observer = ListObserver()
+    service = goal_session_service(emitter=Emitter([observer]))
+    planner = CountingPlanner(raises=PlannerOutputError("not a plan delta"))
+    agent = GoalDrivenOrchestratorAgent(
+        provider=MockProvider(
+            scripted=[
+                ScriptedTurn(content='{"research": "done"}'),
+                ScriptedTurn(content='{"report": "done"}'),
+            ]
+        ),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
+        planner=planner,
+        emitter=Emitter([observer]),
+        max_decision_rounds=3,
+        decision_rounds_threshold=0,
+    )
+
+    session = await agent.run_goal(GoalSpec(objective="Research then write"))
+
+    refused = [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+    assert [event.detail["round"] for event in refused] == [2, 3]
+    assert session.status is SessionStatus.FAILED
+    assert "decision budget exhausted" in (session.error_message or "")
 
 
 # ---- budget (D7) --------------------------------------------------------------
@@ -807,7 +915,9 @@ def _tamper_wire_payload(store: InMemorySessionStore, session_id: str, gate: Gat
 async def _session_with_gate(
     message: str,
     *,
+    evaluator_ref: str = "artifact.exists",
     evaluator_profile_ref: str = ARTIFACT_PROFILE_REF,
+    proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
     output: dict[str, object] | None = None,
     store: InMemorySessionStore | None = None,
 ) -> tuple[ControlPlane, str, Gate]:
@@ -830,8 +940,9 @@ async def _session_with_gate(
     gate = await _open_failed_gate(
         control,
         session.id,
-        evaluator_ref="artifact.exists",
+        evaluator_ref=evaluator_ref,
         evaluator_profile_ref=evaluator_profile_ref,
+        proof_status=proof_status,
         message=message,
         output=output,
     )
@@ -870,6 +981,7 @@ async def _open_failed_gate(
     evaluator_profile_ref: str,
     message: str,
     output: dict[str, object] | None = None,
+    proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
 ) -> Gate:
     execution = await control.open_node_execution(
         session_id,
@@ -885,7 +997,7 @@ async def _open_failed_gate(
         evaluator_profile_digest="sha256:" + "1" * 64,
         task_contract_ref="workflow://goal-repair-runtime/work/task-contract",
         task_contract_digest="sha256:" + "2" * 64,
-        proof_status=VerifierProofStatus.FAILED,
+        proof_status=proof_status,
     )
     report = AgentReport(
         node_key="work",

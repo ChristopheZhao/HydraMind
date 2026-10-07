@@ -21,3 +21,5 @@ Worktree: HydraMind-plan-20261002-001-m0, branch codex/plan-20261002-001-m0, HEA
 | 2026-10-07T17:11:22+08:00 | full run: 1508 passed in 69.19s (0:01:09) | |
 | 2026-10-07T17:26:02+08:00 | ruff clean, mypy --strict src clean (151 files), diff --check clean; harness/mas/gating src untouched; tests/gating only orchestration= kwarg | 1508 pass |
 | 2026-10-07T17:30:21+08:00 | evidence written: CHK-P004-M1-evidence.md; final 1508 passed / 0 failed | DONE |
+| 2026-10-07T17:51:44+08:00 | owner rulings applied: provenance removed from trigger-(b) allowlist + test; evidence updated (on top of fceaca1, uncommitted) | 1510 pass |
+| 2026-10-07T20:33:28+08:00 | item 7: _REFUSALS narrowed (+PlannerOutputError, admission boundaries), 3 tests; item 8: full 1513 pass, ruff/mypy/diff-check clean; evidence rulings updated | 1513 pass |

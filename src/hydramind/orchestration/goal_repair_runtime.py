@@ -43,8 +43,11 @@ from hydramind.orchestration.planning import (
     PlanDelta,
     PlannerProvider,
 )
+from hydramind.orchestration.planning_invocation import PlannerOutputError
 
-_REFUSALS = (ValueError, InvalidTransitionError)
+# Only explicit refusals of the orchestrator's output consume a round and loop;
+# every other exception is a defect and propagates (never swallowed).
+_REFUSALS = (OrchestratorDecisionRefusedError, InvalidTransitionError)
 
 AgentForSessionFn = Callable[[str], Awaitable[GoalSessionAgent]]
 
@@ -158,13 +161,18 @@ class GoalDecisionRuntime:
             )
             invocation: object = None
             try:
-                delta = await self._revise(session, request, gate, human_decision)
+                try:
+                    delta = await self._revise(session, request, gate, human_decision)
+                except PlannerOutputError as exc:
+                    # Unparseable orchestrator output is a refused round; any
+                    # other planning error is a defect and propagates.
+                    raise OrchestratorDecisionRefusedError(str(exc)) from exc
                 invocation = delta.metadata.get(ORCHESTRATOR_INVOCATION_KEY)
                 decision = self._decision(session, request, delta, gate, human_decision)
                 result = await self._control.consume_orchestrator_decision(
                     session_id, decision
                 )
-            except Exception as exc:
+            except _REFUSALS as exc:
                 await self.emit(
                     ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED,
                     session_id,
@@ -173,9 +181,7 @@ class GoalDecisionRuntime:
                     node_key=node_key,
                     error=exc,
                 )
-                if isinstance(exc, _REFUSALS):
-                    continue
-                raise
+                continue
             await self.emit(
                 ObservationEventKind.ORCHESTRATOR_PLANNING_COMPLETED,
                 session_id,
@@ -219,8 +225,14 @@ class GoalDecisionRuntime:
     ) -> OrchestratorDecision:
         revision = None
         if delta.has_changes:
-            updated = self._session_state.plan_from_session(session).apply_delta(delta)
-            self._validate_candidate(updated)
+            current = self._session_state.plan_from_session(session)
+            try:
+                # Candidate admission: these validators reject an inadmissible
+                # delta with ValueError (ADR-0014 D4: refused, round consumed).
+                updated = current.apply_delta(delta)
+                self._validate_candidate(updated)
+            except ValueError as exc:
+                raise OrchestratorDecisionRefusedError(str(exc)) from exc
             revision = updated.to_goal_workflow_proposal()
         complete = None
         if delta.complete:

@@ -146,7 +146,7 @@ class ModelGoalPlanner:
                 )
             except ValueError as repair_error:
                 diagnostics["status"] = "failed"
-                raise ValueError(
+                raise _planning_invocation.PlannerOutputError(
                     f"{first_error}; planner plan repair failed: {repair_error}"
                 ) from repair_error
 
@@ -215,7 +215,7 @@ class ModelGoalPlanner:
                 )
             except ValueError as repair_error:
                 diagnostics["status"] = "failed"
-                raise ValueError(
+                raise _planning_invocation.PlannerOutputError(
                     f"{first_error}; planner delta repair failed: {repair_error}"
                 ) from repair_error
 

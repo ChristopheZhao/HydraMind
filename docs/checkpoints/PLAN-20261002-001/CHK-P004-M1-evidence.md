@@ -30,7 +30,7 @@
 Missing resolution on `acceptance_failed`, resolution on any other trigger, gate not a delivery-check failure, stale base, wrong round → `OrchestratorDecisionRefusedError` before the put; round stays consumed. Human REPLAN on an autonomous session goes only through the decision path (`session_service.py:1190`).
 
 ## Trigger implementation
-`GoalDecisionRuntime.run` loops `agent.run_session` → `decision_trigger`: `READY_SET_EMPTY`→(a); `AWAIT_GATE` with `delivery_check_failed`→(b); `CONTINUE` (only returned early when `remaining ≤ k`)→(c); anything else (incl. REQUIRES_DECISION without a failed delivery check) returns to the caller → AWAIT_GATE for a human. `decide` reserves, invokes, submits; `ValueError`/`InvalidTransitionError` = refused round → emit FAILED event → next round; exhaustion → FAILED. Delivery checks = positive allowlist `{artifact-exists, artifact-containment, contract-provenance}` (`session_decisions.py:53`); the semantic profile is not referenced.
+`GoalDecisionRuntime.run` loops `agent.run_session` → `decision_trigger`: `READY_SET_EMPTY`→(a); `AWAIT_GATE` with `delivery_check_failed`→(b); `CONTINUE` (only returned early when `remaining ≤ k`)→(c); anything else (incl. REQUIRES_DECISION without a failed delivery check) returns to the caller → AWAIT_GATE for a human. `decide` reserves, invokes, submits; only `OrchestratorDecisionRefusedError` / `InvalidTransitionError` = refused round → emit FAILED event → next round; exhaustion → FAILED. Any other exception propagates (see owner ruling 4). Delivery checks = positive allowlist `{artifact-exists, artifact-containment}` (`session_decisions.py:52`); neither the semantic nor the contract-provenance profile is referenced (provenance is Gate mechanics and only emits NOT_PROVEN — owner ruling 2026-10-07).
 
 ## Budget fields and identity v2 impact
 Autonomous: both fields required, `threshold < max`; declared: both None (refused otherwise). Round 1 = initial plan. CLI: `--max-decision-rounds`, `--decision-rounds-threshold` (goal, worker goal-once/loop/daemon; worker values must match admitted). Persisted-session impact: (1) any pre-M1 profile carries `max_auto_repairs` → `extra=forbid` validation error; (2) any pre-M1 `RuntimeSession` (declared or goal) lacks the required `orchestration` → load fails. Both fail closed (`test_v1_profile_with_max_auto_repairs_fails_closed`, `test_persisted_session_without_mode_fails_closed`); no migration shim (AGENTS.md §5). Existing stores must be recreated.
@@ -51,7 +51,7 @@ Autonomous: both fields required, `threshold < max`; declared: both None (refuse
 | `tests/gating/*` (4) | same mechanical kwarg only | src under `gating/` untouched |
 | `contract/public_api_snapshot.json` | −`GoalWorkflowRevision`, +8 M1 exports | intentional API change |
 | `goal_control.py` | budget constants, CLI args, completion content, `verifier_gate_fn`, `human_review_gate_fn` | shared fixtures; budget has no src default |
-| `orchestration/test_goal_repair_runtime.py` | rewritten (8 → 21 tests, 27 items); M0 tamper/bounded facts kept | repair runtime deleted; M1 negatives |
+| `orchestration/test_goal_repair_runtime.py` | rewritten (8 → 24 tests, 32 items); M0 tamper/bounded facts kept | repair runtime deleted; M1 negatives |
 | `orchestration/test_goal_driven_runtime.py` | planners answer `decision`; delivery failure → typed resolution; human REPLAN via human-review gate; declines/zero-budget → refusal+exhaustion tests; delta add/remove via orchestrator decisions | D1/D5/D6/D7 |
 | `control/test_session_service.py`, `contract/test_plan002_proof_truth.py`, `orchestration/test_goal_session_state.py`, `runtime/test_execution_sot_wp0_red.py` (r05) | goal revision through `commit/consume_orchestrator_decision` (reserved round, zero-write snapshot after reserve); refused unproducible revision asserted via FAILED event + unchanged blueprint; race asserts refusal + concurrent snapshot | typed decision path |
 | `test_goal_session_state.py` | prior agent set DECLARED for goal sessions → AUTONOMOUS | correctness |
@@ -75,16 +75,18 @@ Autonomous: both fields required, `threshold < max`; declared: both None (refuse
 ## Guards
 | Check | Result |
 |---|---|
-| full pytest | **1508 passed / 0 failed** (baseline 1489; +19) |
+| full pytest | **1513 passed / 0 failed** (baseline 1489; +24; 1508 at `fceaca1`, +2 provenance, +3 refusal narrowing) |
 | `ruff check src tests --no-cache` | All checks passed |
 | `mypy --strict src` | no issues, 151 files |
 | `git diff --check` | clean |
 | `harness/`, `mas/`, `gating/` src | zero changes |
-| src net | tracked +1002 / −434, new `session_decisions.py` 317 → **net +885** |
+| src net vs `45a270d` | +1343 / −438 → **net +905** (incl. new `session_decisions.py`; vs `fceaca1`: +38 / −18) |
 
-## Open items for owner
-1. **Integrity → FAILED (In 3)** is not newly implemented: `BLOCK` already fails; `NOT_PROVEN` (e.g. gate-profile mismatch) still halts to AWAIT_GATE as before. Changing it touches Gate/Control semantics beyond this contract's tests — needs a ruling.
-2. Trigger (b) allowlist includes `contract-provenance`; if the owner classifies provenance as integrity rather than delivery, drop it from `_DELIVERY_CHECK_PROFILE_REFS`.
+## Owner rulings (2026-10-07, M1 scope)
+1. **NOT_PROVEN stays with a human.** It halts to AWAIT_GATE for a human decision as before; `BLOCK` already fails. No code change.
+2. **Provenance removed from the delivery-check allowlist.** It is Gate mechanics (evidence ↔ declared TaskContract binding) and only emits `NOT_PROVEN`, so it is never trigger (b). `_DELIVERY_CHECK_PROFILE_REFS = {artifact-exists, artifact-containment}` (`session_decisions.py:52`). Test: `test_contract_provenance_is_gate_mechanics_not_a_delivery_trigger`.
+3. **No backward compatibility.** Pre-M1 sessions fail closed; stores are cleared and rebuilt; no migration or shim.
+4. **`_REFUSALS` narrowed (no swallowed errors).** The decision loop now loops only on `OrchestratorDecisionRefusedError` / `InvalidTransitionError` (`goal_repair_runtime.py:50`). Refusals are raised only at explicit boundaries: unparseable orchestrator output (`PlannerOutputError(ValueError)`, `planning_invocation.py`, raised by the planner's final parse/repair failures) wrapped in `decide`; candidate admission (`apply_delta` + proof-producer validation) in `GoalDecisionRuntime._decision`; Control revision admission (admission callable + blueprint validation) in `commit_orchestrator_decision`. Any other exception propagates with no refusal event and no further round; the round reserved before invocation stays counted (D7). Tests: `test_planning_defect_propagates_without_refusal_or_extra_round` (planner / fact assembly), `test_unparseable_orchestrator_output_is_a_refused_round`. Residual: inside `ModelGoalPlanner` a defect in payload parsing still surfaces as `PlannerOutputError` (pre-existing `except ValueError` repair path).
 
 ## Semantic verifier wiring into the node gate (for WP-R; untouched in M1)
 - Construction: `runtime_verification.py:29-37` adds `SemanticArtifactVerifierRunner` to `CompositeVerifierRunner`; used at `runtime_bundle.py:165` (goal) and `:237` (workflow file).

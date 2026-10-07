@@ -16,6 +16,10 @@ from hydramind.orchestration.planning_payloads import (
 RepairPromptBuilder = Callable[[str, str, str], str]
 
 
+class PlannerOutputError(ValueError):
+    """The orchestrator's output could not be parsed into a plan or delta."""
+
+
 class PlannerJsonInvoker:
     def __init__(
         self,
@@ -79,7 +83,7 @@ class PlannerJsonInvoker:
     ) -> dict[str, Any]:
         if int(diagnostics["repair_count"]) >= self._max_json_repairs:
             diagnostics["status"] = "failed"
-            raise ValueError(reason)
+            raise PlannerOutputError(reason)
         diagnostics["repair_count"] = int(diagnostics["repair_count"]) + 1
         repair = await self.invoke_provider(
             repair_prompt(prompt, invalid_response, reason),
@@ -91,7 +95,7 @@ class PlannerJsonInvoker:
             return _strict_json_object(repair.content)
         except ValueError as repair_error:
             diagnostics["status"] = "failed"
-            raise ValueError(
+            raise PlannerOutputError(
                 f"{reason}; planner JSON repair failed: {repair_error}"
             ) from repair_error
 

@@ -1411,12 +1411,19 @@ class SessionService:
                 session, gate_node, gate_attempt, gate, gate_decision, now=now
             )
         if decision.revision is not None:
-            self._admit_goal_workflow(decision.revision)
+            admission = self._goal_workflow_admission
+            if admission is None:
+                raise ValueError("goal workflow admission is not configured")
+            try:
+                # Admission validators reject inadmissible content with ValueError.
+                admission(decision.revision)
+                validate_workflow_blueprint(decision.revision.blueprint)
+            except ValueError as exc:
+                raise OrchestratorDecisionRefusedError(str(exc)) from exc
             if decision.revision.goal != session.goal:
                 raise OrchestratorDecisionRefusedError(
                     "orchestrator revision cannot change the session goal"
                 )
-            validate_workflow_blueprint(decision.revision.blueprint)
             self._apply_workflow_revision(
                 session,
                 WorkflowRevision(
