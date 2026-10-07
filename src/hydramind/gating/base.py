@@ -36,6 +36,11 @@ from hydramind.control.verifier_contracts import (
 )
 
 
+class EvaluatorContractError(RuntimeError):
+    """An evaluator returned a fact that breaks its contract: a code defect,
+    raised like any evaluator exception, never rewritten into a fact."""
+
+
 class GateContract(BaseModel):
     """Typed declaration of what a gate guards. Data, not code."""
 
@@ -412,18 +417,14 @@ def _validated_evaluator_result(
     reference_matches = set(result.evidence_refs).issubset(allowed_refs)
     if contract_matches and evidence_matches and reference_matches:
         return result
-    reason_code = (
-        "evaluator_contract_mismatch"
+    reason = (
+        "fact does not match its contract"
         if not contract_matches
-        else "unknown_consumed_evidence"
+        else "fact consumes unknown verifier evidence"
         if not evidence_matches
-        else "unknown_evidence_reference"
+        else "fact references unknown evidence"
     )
-    return _unverifiable_result(
-        contract=evaluator.contract,
-        evaluator_ref=evaluator.name,
-        reason_code=reason_code,
-    )
+    raise EvaluatorContractError(f"evaluator {evaluator.name!r}: {reason}")
 
 
 def _aggregate_gate_result(
@@ -490,6 +491,7 @@ def _aggregate_gate_result(
 
 
 __all__ = [
+    "EvaluatorContractError",
     "GateContract",
     "GateEvaluator",
     "GateProfile",

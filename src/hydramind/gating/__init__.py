@@ -12,6 +12,7 @@ See ``docs/architecture/30-gating.md``. Public surface:
 """
 
 from hydramind.gating.base import (
+    EvaluatorContractError,
     GateContract,
     GateEvaluator,
     GateProfile,
@@ -23,6 +24,7 @@ from hydramind.gating.evaluators import (
 )
 
 __all__ = [
+    "EvaluatorContractError",
     "GateContract",
     "GateEvaluator",
     "GateProfile",

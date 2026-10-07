@@ -33,7 +33,7 @@ from hydramind.control import (
 from hydramind.control.gate_contracts import gate_profile_digest
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
-from hydramind.gating import GateContract, GateRegistry
+from hydramind.gating import EvaluatorContractError, GateContract, GateRegistry
 
 
 def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
@@ -232,7 +232,7 @@ async def test_evaluator_skip_is_not_proof() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("forged", "expected_reason"),
+    ("forged", "expected_error"),
     [
         (
             _StaticEvaluator(
@@ -241,7 +241,7 @@ async def test_evaluator_skip_is_not_proof() -> None:
                 CheckStatus.PASSED,
                 evidence_refs=("not-in-admitted-outcome",),
             ),
-            "unknown_evidence_reference",
+            "unknown evidence",
         ),
         (
             # A delivery check cannot report a legality failure (formerly an
@@ -252,23 +252,20 @@ async def test_evaluator_skip_is_not_proof() -> None:
                 CheckStatus.FAILED,
                 category=CheckCategory.LEGALITY,
             ),
-            "evaluator_contract_mismatch",
+            "does not match its contract",
         ),
     ],
 )
-async def test_unknown_evidence_or_foreign_category_is_unverifiable(
+async def test_evaluator_contract_violation_is_raised_not_rewritten(
     forged: _StaticEvaluator,
-    expected_reason: str,
+    expected_error: str,
 ) -> None:
+    # ADR-0015 D6: an evaluator breaking its contract is a code defect.
     registry = _registry(forged)
     session = _session(_policy_for(registry))
 
-    result = await registry.to_gate_fn()(session, session.nodes["node"], _outcome())
-
-    assert result.disposition is GateDisposition.SAFETY_HALT
-    assert result.evaluator_results[-1].category is CheckCategory.DELIVERY
-    assert result.evaluator_results[-1].status is CheckStatus.UNVERIFIABLE
-    assert result.evaluator_results[-1].reason_code == expected_reason
+    with pytest.raises(EvaluatorContractError, match=expected_error):
+        await registry.to_gate_fn()(session, session.nodes["node"], _outcome())
 
 
 @pytest.mark.asyncio

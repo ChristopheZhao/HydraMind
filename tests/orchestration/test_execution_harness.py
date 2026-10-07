@@ -61,7 +61,6 @@ from hydramind.orchestration.execution_harness import (
     ProviderExecutionHarnessRuntime,
     RecoveryPolicy,
     RecoverySignal,
-    RecoverySignalKind,
     SubagentPolicy,
     SubagentSpawnRequest,
     ToolCallEvidence,
@@ -682,7 +681,7 @@ async def test_single_shot_fake_fails_harness_conformance() -> None:
 
 
 @pytest.mark.asyncio
-async def test_react_harness_threads_verifier_failure_and_recovery_signal() -> None:
+async def test_react_harness_threads_verifier_failure_as_evidence_not_failure() -> None:
     provider = MockProvider(
         scripted=[ScriptedTurn(content='{"done": true, "submit": "bad"}')]
     )
@@ -720,23 +719,19 @@ async def test_react_harness_threads_verifier_failure_and_recovery_signal() -> N
     )
 
     assert outcome.report.harness_id == ExplicitSubmitExecutionHarness.name
-    assert outcome.failure is FailureCategory.VERIFICATION_FAILED
+    # ADR-0015 D1/D2: failed verifier proof is a delivery fact for the Gate,
+    # not an episode failure; the node still proposes COMPLETE.
+    assert outcome.failure is FailureCategory.NONE
     assert (
         outcome.verifier_evidence[0].proof_status
         is VerifierProofStatus.FAILED
     )
-    assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.FAIL
-    assert outcome.recovery_signals == (
-        RecoverySignal(
-            kind=RecoverySignalKind.NON_RETRYABLE,
-            failure=FailureCategory.VERIFICATION_FAILED,
-            detail=FailureCategory.VERIFICATION_FAILED.value,
-        ),
-    )
+    assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.COMPLETE
+    assert outcome.recovery_signals == ()
 
 
 @pytest.mark.asyncio
-async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() -> None:
+async def test_react_team_mode_threads_verifier_failure_as_evidence_not_failure() -> None:
     team = TeamSpec(
         id="submit-team",
         members=(
@@ -800,19 +795,15 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
     )
 
     assert outcome.report.harness_id == ExplicitSubmitExecutionHarness.name
-    assert outcome.failure is FailureCategory.VERIFICATION_FAILED
+    # ADR-0015 D1/D2: failed verifier proof is a delivery fact for the Gate,
+    # not an episode failure; the node still proposes COMPLETE.
+    assert outcome.failure is FailureCategory.NONE
     assert (
         outcome.verifier_evidence[0].proof_status
         is VerifierProofStatus.FAILED
     )
-    assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.FAIL
-    assert outcome.recovery_signals == (
-        RecoverySignal(
-            kind=RecoverySignalKind.NON_RETRYABLE,
-            failure=FailureCategory.VERIFICATION_FAILED,
-            detail=FailureCategory.VERIFICATION_FAILED.value,
-        ),
-    )
+    assert outcome.proposed_transitions[0].kind is ProposedTransitionKind.COMPLETE
+    assert outcome.recovery_signals == ()
 
 
 @pytest.mark.asyncio

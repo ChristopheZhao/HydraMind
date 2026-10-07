@@ -18,6 +18,7 @@ from hydramind.control import (
     NodeResolution,
     NodeStatus,
     OrchestratorDecisionTrigger,
+    ProposedTransitionKind,
     RuntimeDecisionKind,
     SessionService,
     SessionStatus,
@@ -597,6 +598,77 @@ async def test_goal_verifier_runner_passes_expected_artifact(tmp_path) -> None:
     assert session.status is SessionStatus.COMPLETED
     assert output["_verifier_results"][0]["proof_status"] == "proven"
     assert output["_verifier_results"][0]["evidence_refs"] == ["reports/done.txt"]
+
+
+class AcceptListedChecksPlanner(StubGoalPlanner):
+    """Accepts a failed node, naming the failed delivery checks from its facts."""
+
+    def __init__(self) -> None:
+        self.accepted: tuple[str, ...] = ()
+
+    async def revise_plan(
+        self,
+        goal: GoalSpec,
+        current_plan: ExecutionPlan,
+        feedback: tuple[str, ...] = (),
+        *,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
+    ) -> PlanDelta:
+        del goal, current_plan
+        if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
+            return self._settle(decision, feedback)
+        self.accepted = tuple(
+            check.check_id
+            for facts in node_facts
+            if facts.node_key == decision.resolution_required_for
+            for check in facts.gate_checks
+            if (check.category, check.status) == ("delivery", "failed")
+        )
+        return PlanDelta(
+            rationale="artifact is not needed after all",
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=self.accepted,
+        )
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_accept_listing_the_failed_check_completes_the_node(tmp_path) -> None:
+    # A failed delivery check leaves the proposal COMPLETE (ADR-0015 D1), so an
+    # orchestrator accept naming that check completes the node (R3).
+    service = goal_session_service()
+    planner = AcceptListedChecksPlanner()
+    agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
+        provider=MockProvider(scripted=[ScriptedTurn(content='{"done": true}')]),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
+        planner=planner,
+        verifier_runner=TaskContractVerifierRunner(tmp_path),
+    )
+
+    session = await agent.run_goal(
+        GoalSpec(
+            objective="Accept a missing report",
+            suggested_tasks=(
+                PlanTaskSpec(
+                    key="work",
+                    role="writer",
+                    contract=TaskContract(expected_artifacts=("reports/missing.txt",)),
+                ),
+            ),
+        )
+    )
+
+    work = session.nodes["work"]
+    gate = work.latest_gate()
+    assert planner.accepted == ("verifier_feedback",)
+    assert gate is not None and gate.result.proposal.kind is ProposedTransitionKind.COMPLETE
+    assert gate.decision is not None and gate.decision.action is DecisionAction.APPROVE
+    assert work.status is NodeStatus.COMPLETED
+    accept = next(fact for fact in session.orchestrator_decisions if fact.resolution is not None)
+    assert accept.resolution is NodeResolution.ACCEPT
+    assert accept.accepted_checks == ("verifier_feedback",)
+    assert session.status is SessionStatus.COMPLETED
 
 
 @pytest.mark.asyncio

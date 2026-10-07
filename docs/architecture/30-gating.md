@@ -75,9 +75,10 @@ class GateEvaluator(Protocol):
 ```
 
 The registry determines applicability before invoking an evaluator. An
-applicable evaluator returns check facts. Contract identity drift or an unknown
-evidence reference is an `unverifiable` fact; `None` is an `unverifiable` fact. An
-evaluator exception is a runtime error and propagates — it is never turned into a fact.
+applicable evaluator returns check facts; `None` is an `unverifiable` fact. An
+evaluator exception, or a returned fact whose contract identity, category or evidence
+references do not match (`EvaluatorContractError`), is a runtime error and propagates —
+it is never turned into a fact.
 
 Evaluators should prefer typed `VerifierResult` / `FeedbackRecord` evidence
 when they need to explain task delivery status or repair guidance. A `GateResult`
@@ -108,8 +109,7 @@ only fact-to-route mapping; `RuntimeDecision.gate_route` carries the row to Orch
 
 Structural gaps are unverifiable facts (R2): a missing or mismatched policy or profile,
 a missing required verifier gate, no applicable evaluator, unproven task-contract
-provenance, a missing gate callable, an evaluator returning nothing, and contract or
-evidence identity drift.
+provenance, a missing gate callable, and an evaluator returning nothing.
 
 ## 4. Built-in Evaluators (P0)
 

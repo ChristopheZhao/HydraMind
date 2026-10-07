@@ -30,7 +30,7 @@ from hydramind.control import (
 from hydramind.control.gate_routes import GateRoute, gate_route
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
-from hydramind.gating import GateContract, GateRegistry
+from hydramind.gating import EvaluatorContractError, GateContract, GateRegistry
 
 L, D = CheckCategory.LEGALITY, CheckCategory.DELIVERY
 PASSED, FAILED, UNVERIFIABLE = CheckStatus.PASSED, CheckStatus.FAILED, CheckStatus.UNVERIFIABLE
@@ -178,22 +178,54 @@ async def test_route_is_first_matching_row_for_every_fact_combination(
     assert await _route(checks, orchestration) is expected
 
 
+class _Raising:
+    name = "broken"
+    contract = GateContract(ref="test.broken")
+
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult | None:
+        raise RuntimeError("evaluator defect")
+
+
+class _ForgedCategory(_Raising):
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult | None:
+        # A delivery contract reporting a legality failure breaks its contract.
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            category=L,
+            status=FAILED,
+            reason_code="forged",
+        )
+
+
 @pytest.mark.asyncio
-async def test_evaluator_exception_leaves_no_gate_record_and_no_transition() -> None:
-    # Negative case 1 (ADR-0015 D6): not a NOT_PROVEN halt, a raised error.
-    class _Broken:
-        name = "broken"
-        contract = GateContract(ref="test.broken")
-
-        async def evaluate(
-            self,
-            session: RuntimeSession,
-            node: NodeState,
-            outcome: ExecutionEpisodeOutcome,
-        ) -> GateEvaluatorResult | None:
-            raise RuntimeError("evaluator defect")
-
-    registry = GateRegistry([_Broken()], profile_ref="test.broken-profile")
+@pytest.mark.parametrize(
+    ("evaluator", "error", "match"),
+    [
+        (_Raising(), RuntimeError, "evaluator defect"),
+        (_ForgedCategory(), EvaluatorContractError, "does not match its contract"),
+    ],
+)
+async def test_evaluator_exception_leaves_no_gate_record_and_no_transition(
+    evaluator: _Raising,
+    error: type[Exception],
+    match: str,
+) -> None:
+    # Negative 1 (ADR-0015 D6): not a NOT_PROVEN halt, a raised error; an
+    # evaluator breaking its contract is the same kind of defect.
+    registry = GateRegistry([evaluator], profile_ref="test.broken-profile")
     service = SessionService(InMemorySessionStore())
     created = await service.create_session(
         WorkflowBlueprint(
@@ -216,7 +248,7 @@ async def test_evaluator_exception_leaves_no_gate_record_and_no_transition() -> 
         update={"report": outcome.report.model_copy(update={"execution_id": execution.id})}
     )
 
-    with pytest.raises(RuntimeError, match="evaluator defect"):
+    with pytest.raises(error, match=match):
         await plane.consume_execution_outcome(created.id, outcome)
 
     after = await service.get_session(created.id)

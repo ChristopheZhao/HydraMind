@@ -2366,6 +2366,10 @@ ADR0015_REMOVED_STRING_PREFIXES = (
     "requires_decision",
     "evaluator_error",
     "advisory_evaluator_returned_block",
+    # An evaluator breaking its contract raises; it is never a fact.
+    "evaluator_contract_mismatch",
+    "unknown_consumed_evidence",
+    "unknown_evidence_reference",
 )
 
 
