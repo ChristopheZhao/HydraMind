@@ -135,29 +135,10 @@ class EffectiveExecutionProfile(BaseModel):
         return canonical_contract_digest(self.model_dump(mode="json"))
 
 
-class SemanticRubricCheck(BaseModel):
-    """One named rubric check the semantic verifier should grade."""
-
-    model_config = ConfigDict(frozen=True)
-
-    name: str
-    description: str = ""
-    min_score: float = Field(default=0.6, ge=0.0, le=1.0)
-
-
-class SemanticRubric(BaseModel):
-    """Opt-in rubric used by the semantic verifier runner."""
-
-    model_config = ConfigDict(frozen=True)
-
-    checks: tuple[SemanticRubricCheck, ...] = ()
-    enabled: bool = True
-
-
 class GoalArtifactQualityContract(BaseModel):
     """Typed quality contract for a goal artifact's final content."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     min_length: int = 0
     required_sections: tuple[str, ...] = ()
@@ -165,7 +146,6 @@ class GoalArtifactQualityContract(BaseModel):
     min_image_refs: int = 0
     min_local_image_refs: int = 0
     local_asset_refs_under_artifact_root: bool = True
-    semantic_rubric: SemanticRubric | None = None
 
 
 class TaskContract(BaseModel):

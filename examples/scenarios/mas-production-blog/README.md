@@ -31,8 +31,8 @@ bash examples/scenarios/mas-production-blog/run_scenario.sh
 
 1. `search.web` 与 `image.generate` 的 required effects 具有类型化 contract、identity 和覆盖结果；
 2. `blog/mas-production-blog.md` 位于 artifact root 内并满足 `quality_contract.json`；
-3. semantic rubric 结果带完整 provider/model/usage/trace provenance；
-4. required-effect、deterministic quality 或 semantic proof 任一缺失时，GateResult 为非授权状态；
+3. 质量评审由 orchestrator 规划的评审节点完成（ADR-0015 D7：LLM 评审是 MAS 角色，不是 Gate 证据）；
+4. required-effect 或 deterministic quality 任一缺失时，GateResult 为非授权状态；
 5. 证据包仅投影已经提交的 Control 事实，不参与授权。
 
 当前 `goal_spec.json` 中的非空 `required_tools` 被保留，用来表达尚未实现的需求，
@@ -41,6 +41,6 @@ bash examples/scenarios/mas-production-blog/run_scenario.sh
 ## 文件说明
 
 - `goal_spec.json`：未来目标与未满足的 required-effect 需求。
-- `quality_contract.json`：artifact 与 semantic 质量要求。
+- `quality_contract.json`：artifact 的确定性质量要求。
 - `run_scenario.sh`：当前 fail-fast guard；不会调用 HydraMind。
 - `evidence_collector.py`：历史/未来证据投影工具；当前 blocked 场景不会产生可收集 session。

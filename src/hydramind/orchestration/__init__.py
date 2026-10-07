@@ -13,11 +13,7 @@ See ``docs/architecture/40-orchestration.md``. Public surface:
     ReportBuilder     — Protocol: harness InvocationResult → AgentReport.output
 """
 
-from hydramind.control import (
-    GoalArtifactQualityContract,
-    SemanticRubric,
-    SemanticRubricCheck,
-)
+from hydramind.control import GoalArtifactQualityContract
 from hydramind.mas import (
     AgentSpec,
     CollaborationProtocol,
@@ -58,7 +54,6 @@ from hydramind.orchestration.quality_contract import load_goal_quality_contract
 from hydramind.orchestration.verification import (
     ArtifactContainmentVerifierRunner,
     CompositeVerifierRunner,
-    SemanticArtifactVerifierRunner,
     TaskContractVerifierRunner,
     VerifierRunner,
 )
@@ -88,9 +83,6 @@ __all__ = [
     "PromptLibrary",
     "PromptTemplate",
     "ReportBuilder",
-    "SemanticArtifactVerifierRunner",
-    "SemanticRubric",
-    "SemanticRubricCheck",
     "SharedWorkspace",
     "StaticExecutionBindingError",
     "StoreMemoryContextRetriever",

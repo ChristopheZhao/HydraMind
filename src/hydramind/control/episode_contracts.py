@@ -26,27 +26,6 @@ class VerifierProofStatus(StrEnum):
     DEGRADED = "degraded"
 
 
-class SemanticInvocationPhase(StrEnum):
-    EVALUATE = "evaluate"
-    JSON_REPAIR = "json_repair"
-
-
-class SemanticInvocationEvidence(BaseModel):
-    """Typed provenance for one semantic-verifier model invocation."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    provider_id: str = Field(min_length=1)
-    model_id: str = Field(min_length=1)
-    input_tokens: int = Field(ge=0)
-    output_tokens: int = Field(ge=0)
-    cache_creation_input_tokens: int = Field(default=0, ge=0)
-    cache_read_input_tokens: int = Field(default=0, ge=0)
-    trace_id: str = Field(min_length=1)
-    invocation_ordinal: int = Field(ge=1)
-    phase: SemanticInvocationPhase
-
-
 class ArtifactVerificationEvidence(BaseModel):
     """Typed artifact facts used to derive a deterministic proof status."""
 
@@ -56,19 +35,6 @@ class ArtifactVerificationEvidence(BaseModel):
     present_refs: tuple[str, ...] = ()
     missing_refs: tuple[str, ...] = ()
     invalid_refs: tuple[str, ...] = ()
-
-
-class SemanticCheckEvidence(BaseModel):
-    """Typed rubric facts returned by a semantic judge."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    check_ref: str = Field(min_length=1)
-    criterion: str
-    min_score: float = Field(ge=0.0, le=1.0)
-    judge_passed: bool | None = None
-    score_judge_mismatch: bool = False
-    comment: str = ""
 
 
 class VerifierResult(BaseModel):
@@ -92,8 +58,6 @@ class VerifierResult(BaseModel):
     artifact_refs: tuple[str, ...] = ()
     evidence_refs: tuple[str, ...] = ()
     artifact_evidence: ArtifactVerificationEvidence | None = None
-    semantic_check: SemanticCheckEvidence | None = None
-    semantic_invocations: tuple[SemanticInvocationEvidence, ...] = ()
 
     @property
     def result_id(self) -> str:
@@ -341,9 +305,6 @@ __all__ = [
     "ProposedTransitionKind",
     "RecoverySignal",
     "RecoverySignalKind",
-    "SemanticCheckEvidence",
-    "SemanticInvocationEvidence",
-    "SemanticInvocationPhase",
     "SessionTransitionKind",
     "SessionTransitionProposal",
     "ToolCallEvidence",

@@ -25,7 +25,7 @@
     },
     {
       "path": "scripts/check_s1_audit_core.py",
-      "sha256": "3b3392a0a427278e632ad908804840c8109e2d3b81eba19fa3f8333d336ef805"
+      "sha256": "46ea2925fb7ea2ddde677ad21400ee8a5c6cb8ffc89250d69e78b20c291d4980"
     },
     {
       "path": "tests/contract/test_s1_audit_core.py",

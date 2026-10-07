@@ -138,19 +138,20 @@ Users can supply a custom `ReportBuilder` if their workflow needs richer parsing
 
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
-(artifact existence) → `ArtifactContainmentVerifierRunner` (artifact-root containment) —
-followed by the agent `SemanticArtifactVerifierRunner`, which is the default
-verify-good-enough decision-maker (it no-ops when the quality contract carries no
-`semantic_rubric`, keeping offline runs deterministic). The default stack order is
+(artifact existence) → `ArtifactContainmentVerifierRunner` (artifact-root containment).
+No model judgment is gate evidence (ADR-0015 D7): review is an MAS role — a review
+node the orchestrator plans (an ordinary node whose output returns to the orchestrator,
+which then redoes, replaces or accepts at its next decision point) or the orchestrator
+itself at its decision point. The default stack order is
 assembled at the runtime edge by `hydramind.runtime_verification`; `runtime.py`
 delegates to that boundary and does not own concrete verifier runner ordering. The
 rule-based content-quality verifier and the rule repair policy were removed in S97;
 verify-good-enough and repair are agent decisions. The quality contract on
-`TaskContract.quality_contract` (loaded via
-`--quality-contract <path.json>`) supplies the semantic rubric. The
-`VerifierFeedbackEvaluator` gate MECHANISM remains (authorization, not a decision); on a
-verifier-failure gate the orchestrator's planner (`revise_plan`) repairs,
-bounded only by a deterministic max-iterations safety guard.
+`TaskContract.quality_contract` (loaded via `--quality-contract <path.json>`) declares
+deterministic obligations only; it forbids unknown fields, so a declared
+`semantic_rubric` is refused at parsing, never silently dropped. The
+`VerifierFeedbackEvaluator` gate MECHANISM remains (check facts, not a decision); a
+failed delivery check is routed by Control's table (ADR-0015 D2).
 
 Direct OrchestratorAgent/GoalDrivenOrchestratorAgent construction does not implicitly
 install that default stack: verifier_runner=None means no configured proof producer.
@@ -164,10 +165,10 @@ provider or ExplicitSubmitExecutionHarness calls. Recursive child execution reta
 the admitted parent's configuration and existing Gate evidence boundary.
 
 Mandatory numeric/content thresholds and TaskContract acceptance_criteria/negative_cases
-currently have no producer and are rejected, never silently rewritten as semantic checks.
-GoalSpec constraints/success_criteria remain Agent planning inputs. Explicit semantic
-rubrics retain Agent judgment; mechanical admission only checks that declared obligations
-have an activated producer, and Gate still requires the resulting real proof.
+currently have no producer and are rejected, never silently rewritten.
+GoalSpec constraints/success_criteria remain Agent planning inputs. Mechanical admission
+only checks that declared obligations have an activated producer, and Gate still requires
+the resulting real proof.
 
 ## 7. Native MAS Collaboration
 

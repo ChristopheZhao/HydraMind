@@ -19,8 +19,7 @@ version: "1"
 # the workflow runtime wires the same safety/boundary verifier stack the goal
 # path uses, so `TaskContractVerifierRunner` (artifact existence + path safety)
 # and `ArtifactContainmentVerifierRunner` (artifact-root containment) verify the
-# produced artifact. The semantic verifier no-ops (no semantic_rubric) so the
-# offline mock run stays deterministic.
+# produced artifact.
 nodes:
   - key: collaborate
     role: coordinator

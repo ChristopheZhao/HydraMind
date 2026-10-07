@@ -164,7 +164,6 @@ def build_goal_runtime_bundle(
     )
     verifier_runner = _build_default_goal_verifier_runner(
         artifact_root=tool_runtime.environment.artifact_root,
-        provider=selected_provider,
     )
     agent_kwargs: dict[str, Any] = dict(
         provider=selected_provider,
@@ -231,12 +230,9 @@ def build_runtime_bundle(
     # Workflow nodes can declare a ``task_contract`` (expected_artifacts +
     # optional quality_contract) in YAML; wire the same safety/boundary verifier
     # stack the goal path uses so a workflow-declared artifact is verified
-    # (TaskContract existence/path-safety + artifact-root containment). The
-    # semantic verifier no-ops without a ``semantic_rubric`` so offline mock
-    # runs stay deterministic (ADR-0008).
+    # (TaskContract existence/path-safety + artifact-root containment).
     verifier_runner = _build_default_goal_verifier_runner(
         artifact_root=tool_runtime.environment.artifact_root,
-        provider=selected_provider,
     )
     agent = OrchestratorAgent(
         provider=selected_provider,

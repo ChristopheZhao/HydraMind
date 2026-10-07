@@ -2573,9 +2573,7 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
     contract_path = tmp_path / "contract.json"
     contract_path.write_text(
         json.dumps(
-            {
-                "semantic_rubric": {"checks": [{"name": "clarity", "description": "Clear delivery"}]},
-            }
+            {"local_asset_refs_under_artifact_root": False},
         ),
         encoding="utf-8",
     )
@@ -2624,11 +2622,11 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
 
     assert rc == 0
     assert created["queued_only"] is True
-    assert created["quality_contract"]["semantic_rubric"]["checks"][0]["name"] == "clarity"
+    assert created["quality_contract"]["local_asset_refs_under_artifact_root"] is False
     assert stored is not None
     plan = recover_goal_execution_plan(stored)
     plan_goal = plan.goal.model_dump(mode="json")
-    assert plan_goal["quality_contract"]["semantic_rubric"]["checks"][0]["name"] == "clarity"
+    assert plan_goal["quality_contract"]["local_asset_refs_under_artifact_root"] is False
     last_task_contract = plan.tasks[-1].contract.model_dump(mode="json")
     assert last_task_contract["quality_contract"] == plan_goal["quality_contract"]
 
@@ -2657,6 +2655,41 @@ def test_cli_goal_rejects_invalid_quality_contract_path(tmp_path, capsys) -> Non
     assert payload["ok"] is False
     assert payload["reason"] == "quality_contract_invalid"
     assert "not found" in payload["error"]
+
+
+def test_cli_goal_refuses_semantic_rubric_quality_contract(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    # ADR-0015 D7: a rubric is not a proof obligation; it is refused, not dropped.
+    contract_path = tmp_path / "rubric.json"
+    contract_path.write_text(
+        json.dumps({"semantic_rubric": {"checks": [{"name": "clarity"}]}}),
+        encoding="utf-8",
+    )
+    provider = MockProvider()
+    monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
+
+    rc = cli.main(
+        [
+            "goal",
+            *GOAL_BUDGET_CLI_ARGS,
+            "Refuse rubric quality contract",
+            "--provider",
+            "scripted",
+            "--planner",
+            "model",
+            "--env-file",
+            "/tmp/hydramind-missing-env",
+            "--quality-contract",
+            str(contract_path),
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["reason"] == "quality_contract_invalid"
+    assert "semantic_rubric" in payload["error"]
+    assert provider.invocations == []
 
 
 def test_cli_goal_rejects_malformed_quality_contract(tmp_path, capsys) -> None:
@@ -2761,9 +2794,8 @@ def test_cli_goal_quality_contract_requires_expected_artifact(
 
 
 def test_cli_goal_semantic_verifier_flag_is_removed() -> None:
-    # S97: the agent semantic verifier is the default verify-good-enough
-    # decision-maker; the opt-in --enable-semantic-verifier flag no longer
-    # exists. Passing it must be an argparse error (exit code 2).
+    # S97 removed the opt-in --enable-semantic-verifier flag; ADR-0015 D7 then
+    # removed the semantic verifier itself (review is an MAS role). Passing it must be an argparse error (exit code 2).
     with pytest.raises(SystemExit) as excinfo:
         cli.main(
             [

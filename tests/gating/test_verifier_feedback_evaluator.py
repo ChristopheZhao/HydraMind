@@ -9,16 +9,10 @@ from hydramind.control import (
     AgentReport,
     ArtifactVerificationEvidence,
     ExecutionEpisodeOutcome,
-    GoalArtifactQualityContract,
     NodeState,
     ProposedStateTransition,
     ProposedTransitionKind,
     RuntimeSession,
-    SemanticCheckEvidence,
-    SemanticInvocationEvidence,
-    SemanticInvocationPhase,
-    SemanticRubric,
-    SemanticRubricCheck,
     SessionStatus,
     TaskContract,
     VerifierProofStatus,
@@ -66,8 +60,6 @@ def _result(
     artifact_refs: tuple[str, ...] = (),
     evidence_refs: tuple[str, ...] = (),
     artifact_evidence: ArtifactVerificationEvidence | None = None,
-    semantic_check: SemanticCheckEvidence | None = None,
-    semantic_invocations: tuple[SemanticInvocationEvidence, ...] = (),
     score: float | None = None,
 ) -> VerifierResult:
     provenance = persisted_contract_provenance(session=session, node_key="write")
@@ -88,8 +80,6 @@ def _result(
         artifact_refs=artifact_refs,
         evidence_refs=evidence_refs,
         artifact_evidence=artifact_evidence,
-        semantic_check=semantic_check,
-        semantic_invocations=semantic_invocations,
     )
 
 
@@ -260,43 +250,22 @@ async def test_failed_proof_requests_decision_but_degraded_proof_does_not() -> N
 
 
 @pytest.mark.asyncio
-async def test_semantic_proof_requires_judge_score_agreement_and_invocation_provenance() -> None:
-    check = SemanticRubricCheck(
-        name="accuracy",
-        description="Claims are accurate",
-        min_score=0.8,
-    )
-    session = _session(
-        TaskContract(
-            quality_contract=GoalArtifactQualityContract(
-                local_asset_refs_under_artifact_root=False,
-                semantic_rubric=SemanticRubric(checks=(check,)),
-            )
-        )
-    )
-    invocation = SemanticInvocationEvidence(
-        provider_id="test-provider",
-        model_id="test-model",
-        input_tokens=10,
-        output_tokens=2,
-        trace_id="trace-verifier-test",
-        invocation_ordinal=1,
-        phase=SemanticInvocationPhase.EVALUATE,
-    )
-    semantic = SemanticCheckEvidence(
-        check_ref="accuracy",
-        criterion=check.description,
-        min_score=check.min_score,
-        judge_passed=None,
-    )
+async def test_model_review_evidence_has_no_proof_profile() -> None:
+    # ADR-0015 D7: review is an MAS role; a judged result is never gate proof.
+    session = _session(TaskContract(verifier_refs=("review.accuracy",)))
+    provenance = persisted_contract_provenance(session=session, node_key="write")
+    assert provenance is not None
+    assert expected_verifier_profile("review.accuracy") is None
     evidence = (
-        _result(
-            session,
-            evaluator_ref="artifact.semantic.accuracy",
+        VerifierResult(
+            evaluator_ref="review.accuracy",
+            evaluator_profile_ref="hydramind.verifier.review",
+            evaluator_profile_version="1",
+            evaluator_profile_digest="sha256:" + "a" * 64,
+            task_contract_ref=provenance.task_contract_ref,
+            task_contract_digest=provenance.task_contract_digest,
             proof_status=VerifierProofStatus.PROVEN,
             score=0.9,
-            semantic_check=semantic,
-            semantic_invocations=(invocation,),
         ),
     )
 
@@ -308,7 +277,7 @@ async def test_semantic_proof_requires_judge_score_agreement_and_invocation_prov
 
     assert result is not None
     assert result.verdict.value == "not_proven"
-    assert result.reason_code == "semantic_status_conflict"
+    assert result.reason_code == "verifier_profile_mismatch"
 
 
 @pytest.mark.asyncio

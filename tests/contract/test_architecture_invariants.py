@@ -117,7 +117,6 @@ RUNTIME_MEMORY_ASSEMBLY_FORBIDDEN_IMPORT_NAMES = {
 RUNTIME_VERIFICATION_ASSEMBLY_FORBIDDEN_IMPORT_NAMES = {
     "ArtifactContainmentVerifierRunner",
     "CompositeVerifierRunner",
-    "SemanticArtifactVerifierRunner",
     "TaskContractVerifierRunner",
 }
 RUNTIME_TOOL_ASSEMBLY_FORBIDDEN_IMPORT_NAMES = {
@@ -2333,6 +2332,75 @@ def test_no_removed_dead_contracts_in_source() -> None:
                         violations.append(
                             f"{_relative(path)}:{node.lineno} import {alias.name}"
                         )
+
+    assert violations == [], violations
+
+
+# ADR-0015: the gate reports deterministic check facts only. These names were
+# removed with the in-gate LLM review (WP-R) and must not re-accumulate in src/.
+ADR0015_REMOVED_NAMES = {
+    "SemanticArtifactVerifierRunner",
+    "SemanticCheckEvidence",
+    "SemanticInvocationEvidence",
+    "SemanticInvocationPhase",
+    "SemanticRubric",
+    "SemanticRubricCheck",
+    "semantic_rubric",
+    "semantic_check",
+    "semantic_invocations",
+}
+ADR0015_REMOVED_STRING_PREFIXES = ("artifact.semantic",)
+
+
+def _defined_or_referenced_names(node: ast.AST) -> list[str]:
+    if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        return [node.name]
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [alias.name.split(".")[-1] for alias in node.names]
+    if isinstance(node, ast.keyword) and node.arg is not None:
+        return [node.arg]
+    return []
+
+
+def test_adr0015_removed_gate_surface_absent_from_source() -> None:
+    violations: list[str] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        for node in ast.walk(_parse(path)):
+            for name in _defined_or_referenced_names(node):
+                if name in ADR0015_REMOVED_NAMES:
+                    violations.append(f"{_relative(path)}:{getattr(node, 'lineno', 0)} {name}")
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value.startswith(ADR0015_REMOVED_STRING_PREFIXES)
+            ):
+                violations.append(f"{_relative(path)}:{node.lineno} {node.value!r}")
+
+    assert violations == [], violations
+
+
+def test_gate_and_control_have_no_model_call_surface() -> None:
+    """ADR-0015 D7: no gate or admission evidence can come from a model call."""
+    forbidden = ("hydramind.harness", "hydramind.orchestration")
+    violations: list[str] = []
+    for root in (SRC_ROOT / "gating", SRC_ROOT / "control"):
+        for path in sorted(root.rglob("*.py")):
+            for node in ast.walk(_parse(path)):
+                modules: list[str] = []
+                if isinstance(node, ast.ImportFrom) and node.module is not None:
+                    modules = [node.module]
+                elif isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                for module in modules:
+                    if module.startswith(forbidden):
+                        violations.append(f"{_relative(path)}:{node.lineno} {module}")
+                for name in _defined_or_referenced_names(node):
+                    if name == "ModelProvider":
+                        violations.append(f"{_relative(path)}:{node.lineno} {name}")
 
     assert violations == [], violations
 

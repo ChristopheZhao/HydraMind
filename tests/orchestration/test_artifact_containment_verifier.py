@@ -7,9 +7,9 @@ content-quality verifier was deleted (ADR-0008):
      path that escapes ``artifact_root`` (the containment carve-out).
   2. It does NOT enforce any quality threshold (length / sections /
      reference-url / image counts) — only containment.
-  3. The default goal verifier stack is safety-first then the agent semantic
-     judge: ``TaskContractVerifierRunner`` + ``ArtifactContainmentVerifierRunner``
-     + ``SemanticArtifactVerifierRunner``, with NO rule content-quality runner.
+  3. The default goal verifier stack is deterministic only:
+     ``TaskContractVerifierRunner`` + ``ArtifactContainmentVerifierRunner``, with
+     NO rule content-quality runner and NO model judge (ADR-0015 D7).
 """
 
 from __future__ import annotations
@@ -31,11 +31,9 @@ from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import (
     ArtifactContainmentVerifierRunner,
     CompositeVerifierRunner,
-    SemanticArtifactVerifierRunner,
     TaskContractVerifierRunner,
 )
 from hydramind.runtime_verification import build_default_goal_verifier_runner
-from hydramind.testing import MockProvider
 
 
 def _session(contract: TaskContract) -> RuntimeSession:
@@ -207,18 +205,14 @@ def test_containment_disabled_when_flag_off(tmp_path: Path) -> None:
     assert verified.feedback == ()
 
 
-def test_default_goal_verifier_stack_is_safety_then_semantic(tmp_path: Path) -> None:
-    runner = build_default_goal_verifier_runner(
-        artifact_root=tmp_path,
-        provider=MockProvider(),
-    )
+def test_default_goal_verifier_stack_is_deterministic_only(tmp_path: Path) -> None:
+    runner = build_default_goal_verifier_runner(artifact_root=tmp_path)
 
     assert isinstance(runner, CompositeVerifierRunner)
     types = [type(r) for r in runner.runners]
     assert types == [
         TaskContractVerifierRunner,
         ArtifactContainmentVerifierRunner,
-        SemanticArtifactVerifierRunner,
     ]
     # No rule content-quality runner re-accumulated in the default stack.
     assert all(
@@ -233,10 +227,7 @@ def test_default_stack_containment_rejects_escape_end_to_end(tmp_path: Path) -> 
         expected_artifacts=("report.md",),
         quality_contract=GoalArtifactQualityContract(),
     )
-    runner = build_default_goal_verifier_runner(
-        artifact_root=tmp_path,
-        provider=MockProvider(),
-    )
+    runner = build_default_goal_verifier_runner(artifact_root=tmp_path)
 
     verified = asyncio.run(
         runner.verify(

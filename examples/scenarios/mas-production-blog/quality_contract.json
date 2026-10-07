@@ -13,25 +13,5 @@
   "min_reference_urls": 5,
   "min_image_refs": 2,
   "min_local_image_refs": 2,
-  "local_asset_refs_under_artifact_root": true,
-  "semantic_rubric": {
-    "enabled": true,
-    "checks": [
-      {
-        "name": "technical_depth",
-        "description": "covers concrete architectural choices, trade-offs, and at least one MAS production failure mode the blog explicitly discusses",
-        "min_score": 0.6
-      },
-      {
-        "name": "source_grounding",
-        "description": "claims that need citation are backed by explicit URL references in the same paragraph or immediately adjacent sentence; core sections include inline URLs near the claims, not only a final bibliography; cites at least 5 distinct external sources overall",
-        "min_score": 0.6
-      },
-      {
-        "name": "non_mechanical_expression",
-        "description": "prose reads as written by a senior engineer, not as a list of bullet templates; transitions between sections feel natural in Chinese",
-        "min_score": 0.6
-      }
-    ]
-  }
+  "local_asset_refs_under_artifact_root": true
 }

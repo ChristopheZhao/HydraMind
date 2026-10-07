@@ -15,8 +15,6 @@ import pytest
 
 from hydramind.control import (
     GoalArtifactQualityContract,
-    SemanticRubric,
-    SemanticRubricCheck,
     TaskContract,
 )
 from hydramind.orchestration import (
@@ -34,11 +32,7 @@ from hydramind.testing import MockProvider, ScriptedTurn
 
 
 def _quality() -> GoalArtifactQualityContract:
-    return GoalArtifactQualityContract(
-        semantic_rubric=SemanticRubric(checks=(
-            SemanticRubricCheck(name="clarity", description="Clear and well-supported report"),
-        )),
-    )
+    return GoalArtifactQualityContract(local_asset_refs_under_artifact_root=True)
 
 
 def _planner_for(

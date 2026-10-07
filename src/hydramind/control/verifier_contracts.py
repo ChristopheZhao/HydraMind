@@ -30,8 +30,6 @@ ARTIFACT_PROFILE_REF = "hydramind.verifier.artifact-exists"
 ARTIFACT_PROFILE_VERSION = "1"
 CONTAINMENT_PROFILE_REF = "hydramind.verifier.artifact-containment"
 CONTAINMENT_PROFILE_VERSION = "1"
-SEMANTIC_PROFILE_REF = "hydramind.verifier.semantic-rubric"
-SEMANTIC_PROFILE_VERSION = "1"
 PROVENANCE_PROFILE_REF = "hydramind.verifier.contract-provenance"
 PROVENANCE_PROFILE_VERSION = "1"
 
@@ -40,9 +38,6 @@ ARTIFACT_PROFILE_DIGEST = canonical_contract_digest(
 )
 CONTAINMENT_PROFILE_DIGEST = canonical_contract_digest(
     {"ref": CONTAINMENT_PROFILE_REF, "version": CONTAINMENT_PROFILE_VERSION}
-)
-SEMANTIC_PROFILE_DIGEST = canonical_contract_digest(
-    {"ref": SEMANTIC_PROFILE_REF, "version": SEMANTIC_PROFILE_VERSION}
 )
 PROVENANCE_PROFILE_DIGEST = canonical_contract_digest(
     {"ref": PROVENANCE_PROFILE_REF, "version": PROVENANCE_PROFILE_VERSION}
@@ -58,10 +53,6 @@ def expected_verifier_profile(evaluator_ref: str) -> tuple[str, str, str] | None
             CONTAINMENT_PROFILE_VERSION,
             CONTAINMENT_PROFILE_DIGEST,
         )
-    if evaluator_ref == "artifact.semantic_rubric" or evaluator_ref.startswith(
-        "artifact.semantic."
-    ):
-        return SEMANTIC_PROFILE_REF, SEMANTIC_PROFILE_VERSION, SEMANTIC_PROFILE_DIGEST
     if evaluator_ref == "task_contract.provenance":
         return (
             PROVENANCE_PROFILE_REF,
@@ -98,9 +89,6 @@ def required_verifier_refs(contract: TaskContract) -> frozenset[str]:
             required.add("quality.image_refs")
         if quality.min_local_image_refs > 0:
             required.add("quality.local_image_refs")
-        rubric = quality.semantic_rubric
-        if rubric is not None and rubric.enabled:
-            required.update(f"artifact.semantic.{check.name}" for check in rubric.checks)
     return frozenset(required)
 
 
@@ -113,24 +101,13 @@ def implemented_verifier_refs(contract: TaskContract) -> frozenset[str]:
     if quality is not None:
         if quality.local_asset_refs_under_artifact_root:
             implemented.add("artifact.local_assets_contained")
-        rubric = quality.semantic_rubric
-        if rubric is not None and rubric.enabled:
-            implemented.update(f"artifact.semantic.{check.name}" for check in rubric.checks)
     return frozenset(implemented)
 
 
 def validate_task_proof_capability(contract: TaskContract) -> None:
-    quality = contract.quality_contract
-    rubric = quality.semantic_rubric if quality is not None else None
-    if rubric is not None and rubric.enabled:
-        names = [check.name for check in rubric.checks]
-        if any(not name.strip() for name in names) or len(names) != len(set(names)):
-            raise ValueError("unsupported semantic proof: check names must be nonblank and unique")
     missing = required_verifier_refs(contract) - implemented_verifier_refs(contract)
     if missing:
         raise ValueError(f"unsupported mandatory proof obligation(s); no active producer: {sorted(missing)}")
-
-
 
 
 def gate_policy_for_task_contract(contract: TaskContract) -> NodeGatePolicy:
@@ -268,9 +245,6 @@ __all__ = [
     "PROVENANCE_PROFILE_DIGEST",
     "PROVENANCE_PROFILE_REF",
     "PROVENANCE_PROFILE_VERSION",
-    "SEMANTIC_PROFILE_DIGEST",
-    "SEMANTIC_PROFILE_REF",
-    "SEMANTIC_PROFILE_VERSION",
     "VerificationContractProvenance",
     "contract_provenance",
     "evaluator_profile_digest",
