@@ -53,3 +53,5 @@ artifacts/
 # Maintainers' internal SDD trail (plans, checkpoints, memory, handoffs,
 # assessments) — kept locally, not published to the public tree.
 dev-notes/
+docs/checkpoints/
+docs/memory/
