@@ -6,6 +6,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
+from hydramind.control.gate_routes import GateRoute
 from hydramind.control.models import Gate
 from hydramind.control.states import NodeStatus
 
@@ -42,6 +43,7 @@ class RuntimeDecision(BaseModel):
     node_key: str
     node_status: NodeStatus
     gate: Gate | None = None
+    gate_route: GateRoute | None = None  # Control's route-table row for ``gate``
     error: str | None = None
     execution_id: str | None = None
 

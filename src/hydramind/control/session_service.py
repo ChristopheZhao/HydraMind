@@ -42,7 +42,12 @@ from hydramind.control.gate_contracts import (
     GateResult,
     SessionGateSubject,
 )
-from hydramind.control.gate_routes import GateRoute, gate_route
+from hydramind.control.gate_routes import (
+    GateDecisionRefusedError,
+    GateRoute,
+    decision_refusal,
+    gate_route,
+)
 from hydramind.control.interaction_state import (
     CoordinationDecision,
     DurableInteraction,
@@ -2077,6 +2082,19 @@ class SessionService:
             raise InvalidTransitionError("gate decision must target a safety halt")
         if gate_route(gate.result, session.orchestration) is GateRoute.LEGALITY_FAILED:
             raise InvalidTransitionError("a failed legality check cannot await a decision")
+        accepted = decision.payload.get("accepted_checks", [])
+        if not isinstance(accepted, list) or not all(
+            isinstance(item, str) for item in accepted
+        ):
+            raise GateDecisionRefusedError("accepted_checks must be a list of check ids")
+        refusal = decision_refusal(
+            gate.result,
+            session.orchestration,
+            accept=decision.action is DecisionAction.APPROVE,
+            accepted_checks=accepted,
+        )
+        if refusal is not None:
+            raise GateDecisionRefusedError(refusal)
         if attempt.status is not AttemptStatus.RUNNING:
             raise InvalidTransitionError("gate decision execution is not running")
         if attempt.committed_gate_result != gate.result:

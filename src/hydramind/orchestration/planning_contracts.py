@@ -354,6 +354,7 @@ class PlanDelta(BaseModel):
     """One orchestrator revise decision: a plan change, ``complete``, or neither.
 
     ``resolution`` answers an acceptance failure; Control applies it as given.
+    An ``accept`` names the failed delivery checks it accepts in ``accepted_checks``.
     An empty delta is a no-change decision, never completion (ADR-0014 D1).
     """
 
@@ -366,6 +367,7 @@ class PlanDelta(BaseModel):
     feedback_refs: tuple[str, ...] = ()
     complete: bool = False
     resolution: NodeResolution | None = None
+    accepted_checks: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @property

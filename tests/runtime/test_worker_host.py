@@ -31,12 +31,12 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import GoalSpec, OrchestratorAgent
-from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.queue import (
     CeleryQueueAdapter,
     InMemoryQueueAdapter,
@@ -967,27 +967,16 @@ async def test_worker_goal_rejects_unproducible_quality_before_enqueue(
 ) -> None:
     store_path = tmp_path / "goal.sqlite"
     artifact_root = tmp_path / "artifacts"
-    # Numerical/content obligations have no producer; don't execute a doomed task.
-    backend = MockProvider(
-        scripted=[
-            _plan_turn(
-                tools=("artifact.write_text",),
-                expected_artifacts=("report.md",),
-                goal_quality_target=True,
-            ),
-            _plan_turn(
-                tools=("artifact.write_text",), expected_artifacts=("report.md",),
-                goal_quality_target=True,
-            ),
-        ]
-    )
+    # Numerical/content obligations have no producer; a user declaration error is
+    # refused at goal admission, before any model call (C3).
+    backend = MockProvider()
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: backend)
     contract = GoalArtifactQualityContract(
         min_length=100,
         required_sections=("# Intro",),
     )
 
-    with pytest.raises(PlannerOutputError, match="unsupported mandatory proof"):
+    with pytest.raises(WorkflowAdmissionError, match="unsupported mandatory proof"):
         await create_queued_goal_session(
             GoalSpec(
                 objective="Write a report", available_tools=("artifact.write_text",),
@@ -999,7 +988,7 @@ async def test_worker_goal_rejects_unproducible_quality_before_enqueue(
         )
     assert await SqliteSessionStore(store_path).all_ids() == []
     assert not (artifact_root / "report.md").exists()
-    assert [call["role"] for call in backend.invocations] == ["planner", "planner"]
+    assert backend.invocations == []
     assert contract.min_length == 100 and contract.required_sections == ("# Intro",)
 
 

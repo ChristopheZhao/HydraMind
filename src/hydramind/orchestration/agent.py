@@ -81,11 +81,16 @@ __all__ = [
     "ExecutionHarnessFactory",
     "OrchestratorAgent",
     "ReportBuilder",
+    "SessionCompletionRefusedError",
     "StaticExecutionBindingError",
     "ToolProvider",
     "ToolRunner",
     "default_report_builder",
 ]
+
+
+class SessionCompletionRefusedError(RuntimeError):
+    """Session completion is not proposable from the committed node facts."""
 
 
 class StaticExecutionBindingError(RuntimeError):
@@ -517,7 +522,7 @@ class OrchestratorAgent:
                 or attempt.committed_gate_result is None
                 or not attempt.transition_authorizations
             ):
-                raise RuntimeError(
+                raise SessionCompletionRefusedError(
                     f"cannot propose session completion: node {node.key!r} "
                     "lacks committed transition evidence"
                 )

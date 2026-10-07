@@ -24,6 +24,7 @@ from hydramind.control.episode_contracts import (
     SessionTransitionProposal,
 )
 from hydramind.control.gate_contracts import NodeGatePolicy
+from hydramind.control.gate_routes import gate_route
 from hydramind.control.interaction_state import (
     CoordinationDecision,
     DurableInteraction,
@@ -580,6 +581,11 @@ class ControlPlane:
             node_key=committed.node.key,
             node_status=committed.node.status,
             gate=committed.gate,
+            gate_route=(
+                gate_route(committed.gate.result, committed.session.orchestration)
+                if committed.gate is not None
+                else None
+            ),
             error=committed.session.error_message,
             execution_id=committed.attempt.id,
         )

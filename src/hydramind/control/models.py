@@ -493,6 +493,7 @@ class OrchestratorDecisionFact(BaseModel):
     result_workflow_digest: str
     node_key: str | None = None
     resolution: NodeResolution | None = None
+    accepted_checks: tuple[str, ...] = ()
     gate_decision_id: str | None = None
     decided_at: datetime = Field(default_factory=_utc_now)
 
@@ -628,6 +629,7 @@ class OrchestratorDecision(BaseModel):
     complete: SessionTransitionProposal | None = None
     gate_id: str | None = None
     resolution: NodeResolution | None = None
+    accepted_checks: tuple[str, ...] = ()
     human_decision: GateDecisionInput | None = None
     reason: str = ""
     feedback_refs: tuple[str, ...] = ()

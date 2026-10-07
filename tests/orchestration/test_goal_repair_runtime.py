@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from pydantic import BaseModel
 
 import hydramind.orchestration.goal_repair_runtime as goal_repair_runtime
 import hydramind.orchestration.planning_diagnostics as planning_diagnostics
@@ -21,10 +22,14 @@ from hydramind.control import (
     EffectiveExecutionProfile,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
+    FailureCategory,
     FeedbackRecord,
     Gate,
+    GateDecisionInput,
+    GateDecisionRefusedError,
     GateEvaluatorResult,
     GatePolicyMode,
+    GateRoute,
     GoalWorkflowProposal,
     InMemorySessionStore,
     NodeGatePolicy,
@@ -49,8 +54,14 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.session_gates import GateNotFoundError
 from hydramind.control.verifier_contracts import ARTIFACT_PROFILE_REF, PROVENANCE_PROFILE_REF
-from hydramind.gating import GateContract, GateRegistry, VerifierFeedbackEvaluator
+from hydramind.gating import (
+    GateContract,
+    GateRegistry,
+    SchemaCheckEvaluator,
+    VerifierFeedbackEvaluator,
+)
 from hydramind.mas import CoordinatorOutcome
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
@@ -75,17 +86,21 @@ from hydramind.orchestration.goal_repair import (
     returned_node_facts,
 )
 from hydramind.orchestration.goal_repair_runtime import decision_trigger
+from hydramind.orchestration.goal_session_state import GoalSessionState
 from hydramind.orchestration.planning_invocation import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.gate_facts import FixedFactEvaluator
 from tests.goal_control import goal_execution_profile, goal_session_service
 
 _DIGEST = "sha256:" + "d" * 64
-_NON_DELIVERY_PROFILE_REF = "test.reviewer-verdict"
 
 
 class _FailedVerifierEvaluator:
     name = "failed_verifier"
     contract = GateContract(ref="test.goal-repair.failed-verifier")
+
+    def __init__(self, status: CheckStatus = CheckStatus.FAILED) -> None:
+        self.status = status
 
     async def evaluate(
         self,
@@ -100,7 +115,7 @@ class _FailedVerifierEvaluator:
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
             category=self.contract.category,
-            status=CheckStatus.FAILED,
+            status=self.status,
             consumed_verifier_result_ids=tuple(
                 item.result_id for item in outcome.verifier_evidence
             ),
@@ -222,17 +237,23 @@ async def test_empty_delta_on_empty_ready_set_is_not_completion() -> None:
 
 @pytest.mark.asyncio
 async def test_decision_trigger_maps_only_d5_moments() -> None:
-    _control, session_id, delivery_gate = await _session_with_gate("missing report")
-    _control, _sid, review_gate = await _session_with_gate(
-        "reviewer disagrees",
-        evaluator_profile_ref=_NON_DELIVERY_PROFILE_REF,
+    # The trigger reads Control's route row (ADR-0015 D2); it never re-derives it.
+    _control, session_id, delivery = await _autonomous_session_with_decision()
+    _control, _sid, unverifiable = await _autonomous_session_with_decision(
+        status=CheckStatus.UNVERIFIABLE
     )
+    _control, _sid, declared = await _session_with_decision("missing report")
 
-    assert decision_trigger(_awaiting_gate(session_id, delivery_gate)) is (
-        OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
-    )
-    # REQUIRES_DECISION without a failed delivery check goes to a human.
-    assert decision_trigger(_awaiting_gate(session_id, review_gate)) is None
+    assert delivery.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
+    assert decision_trigger(delivery) is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
+    # R2: an unverifiable check goes to a human, never to the orchestrator.
+    assert unverifiable.gate_route is GateRoute.UNVERIFIABLE
+    assert decision_trigger(unverifiable) is None
+    # R4: a declared session's delivery failure goes to a human.
+    assert declared.gate_route is GateRoute.DELIVERY_FAILED_DECLARED
+    assert decision_trigger(declared) is None
+    # A forged decision without Control's row is not a trigger.
+    assert decision_trigger(_awaiting_gate(session_id, delivery.gate)) is None
     assert decision_trigger(_decision(session_id, RuntimeDecisionKind.READY_SET_EMPTY)) is (
         OrchestratorDecisionTrigger.READY_SET_EMPTY
     )
@@ -250,22 +271,26 @@ async def test_decision_trigger_maps_only_d5_moments() -> None:
 async def test_contract_provenance_is_gate_mechanics_not_a_delivery_trigger(
     proof_status: VerifierProofStatus,
 ) -> None:
-    # Provenance binds evidence to the declared contract inside the Gate; its
-    # halt is a safety stop for a human, never an orchestrator resolution.
-    _control, session_id, gate = await _session_with_gate(
-        "task contract provenance not proven",
+    # Provenance binds evidence to the declared contract inside the Gate; the
+    # builtin evaluator reports it unverifiable, a stop for a human (R2), never
+    # an orchestrator resolution.
+    _control, _session_id, decision = await _autonomous_session_with_decision(
         evaluator_ref="task_contract.provenance",
         evaluator_profile_ref=PROVENANCE_PROFILE_REF,
         proof_status=proof_status,
+        builtin_verifier_gate=True,
     )
 
-    assert decision_trigger(_awaiting_gate(session_id, gate)) is None
+    assert decision.gate is not None
+    assert decision.gate.halting_fact.status is CheckStatus.UNVERIFIABLE
+    assert decision.gate_route is GateRoute.UNVERIFIABLE
+    assert decision_trigger(decision) is None
 
 
 @pytest.mark.asyncio
-async def test_requires_decision_without_delivery_failure_goes_to_human() -> None:
+async def test_unverifiable_check_is_not_an_orchestrator_resolution() -> None:
     control, session_id, gate = await _autonomous_session_with_gate(
-        evaluator_profile_ref=_NON_DELIVERY_PROFILE_REF
+        status=CheckStatus.UNVERIFIABLE
     )
     session = await control.reserve_decision_round(session_id)
     before = (await control.service.get_session(session_id)).model_dump(mode="json")
@@ -280,6 +305,308 @@ async def test_requires_decision_without_delivery_failure_goes_to_human() -> Non
     assert stored.model_dump(mode="json") == before
     assert stored.status is SessionStatus.WAITING_GATE
     assert stored.nodes["work"].gates[0].decision is None
+
+
+# ---- route table (ADR-0015 D2) --------------------------------------------------
+
+
+class _StubSessionAgent:
+    """Returns one committed Control decision, as a node run would."""
+
+    def __init__(self, decision: RuntimeDecision) -> None:
+        self.decision = decision
+
+    async def run_session(self, session_id: str, **_kwargs: object) -> RuntimeDecision:
+        return self.decision
+
+
+async def _run_decision_loop(control: ControlPlane, decision: RuntimeDecision) -> CountingPlanner:
+    planner = CountingPlanner()
+    agent = _StubSessionAgent(decision)
+
+    async def agent_for_session(_session_id: str) -> _StubSessionAgent:
+        return agent
+
+    runtime = goal_repair_runtime.GoalDecisionRuntime(
+        control=control,
+        planner=planner,
+        session_state=GoalSessionState(control),
+        agent_for_session=agent_for_session,  # type: ignore[arg-type]
+        validate_candidate=lambda _plan: None,
+    )
+    returned = await runtime.run(decision.session_id)
+    assert returned == decision
+    return planner
+
+
+@pytest.mark.asyncio
+async def test_legality_and_delivery_failure_fails_and_admits_no_decision() -> None:
+    # Negative 2 / R1: legality wins over delivery; FAILED is not overridable.
+    control, session_id, decision = await _autonomous_session_with_decision(
+        report_error="harness reported an execution error"
+    )
+    stored = await control.service.get_session(session_id)
+    facts = {
+        (fact.category.value, fact.status.value)
+        for fact in stored.nodes["work"].latest_attempt().committed_gate_result.evaluator_results
+    }
+
+    assert facts == {("legality", "failed"), ("delivery", "failed")}
+    assert decision.kind is RuntimeDecisionKind.FAIL
+    assert stored.status is SessionStatus.FAILED
+    assert stored.nodes["work"].gates == []
+    planner = await _run_decision_loop(control, decision)
+    assert planner.requests == []
+    with pytest.raises(OrchestratorDecisionRefusedError, match="cannot reserve"):
+        await control.reserve_decision_round(session_id)
+    with pytest.raises(GateNotFoundError):
+        await control.apply_decision(
+            session_id,
+            GateDecisionInput(
+                gate_id=stored.nodes["work"].latest_attempt().committed_gate_result.id,
+                action=DecisionAction.APPROVE,
+                actor="operator",
+            ),
+        )
+    assert (await control.service.get_session(session_id)).status is SessionStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_with_delivery_failure_goes_to_human_without_orchestrator() -> None:
+    # Negative 3 / R2 above R3.
+    registry = GateRegistry(
+        [
+            FixedFactEvaluator(
+                GateContract(ref="test.unverifiable"),
+                CheckStatus.UNVERIFIABLE,
+                reason_code="proof_unavailable",
+            ),
+            _FailedVerifierEvaluator(),
+        ],
+        profile_ref="test.unverifiable-and-failed",
+    )
+    control, session_id, decision = await _autonomous_session_with_decision(registry=registry)
+
+    assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
+    assert decision.gate is not None
+    assert {(fact.category.value, fact.status.value) for fact in decision.gate.result.evaluator_results} == {
+        ("legality", "passed"),
+        ("delivery", "unverifiable"),
+        ("delivery", "failed"),
+    }
+    assert decision.gate_route is GateRoute.UNVERIFIABLE
+    planner = await _run_decision_loop(control, decision)
+    assert planner.requests == []
+    stored = await control.service.get_session(session_id)
+    assert stored.status is SessionStatus.WAITING_GATE
+    assert stored.decision_rounds_used == 1
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_stop_refuses_human_approve_with_zero_writes() -> None:
+    # Q1: R2 allows redo / fail only, also for a human.
+    control, session_id, gate = await _autonomous_session_with_gate(
+        status=CheckStatus.UNVERIFIABLE
+    )
+    before = (await control.service.get_session(session_id)).model_dump(mode="json")
+
+    for payload in ({}, {"accepted_checks": ["failed_verifier"]}):
+        with pytest.raises(GateDecisionRefusedError, match="only redo or fail"):
+            await control.apply_decision(
+                session_id,
+                GateDecisionInput(
+                    gate_id=gate.id,
+                    action=DecisionAction.APPROVE,
+                    actor="operator",
+                    payload=payload,
+                ),
+            )
+    assert (await control.service.get_session(session_id)).model_dump(mode="json") == before
+
+    await control.apply_decision(
+        session_id,
+        GateDecisionInput(gate_id=gate.id, action=DecisionAction.REJECT, actor="operator"),
+    )
+    assert (await control.service.get_session(session_id)).status is SessionStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_autonomous_schema_failure_routes_to_orchestrator() -> None:
+    # Negative 4 (behavior change, Q4): a schema failure is a delivery fact, so
+    # an autonomous session hands it to the orchestrator (R3), not a human.
+    class _Schema(BaseModel):
+        title: str
+
+    registry = GateRegistry(
+        [SchemaCheckEvaluator(GateContract(ref="test.schema"), _Schema)],
+        profile_ref="test.schema-profile",
+    )
+    _control, _session_id, decision = await _autonomous_session_with_decision(registry=registry)
+
+    assert decision.gate is not None
+    assert decision.gate.halting_fact.reason_code == "schema_validation_failed"
+    assert decision.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
+    assert decision_trigger(decision) is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resolution", "accepted_checks", "error"),
+    [
+        (NodeResolution.ACCEPT, (), "exactly the failed delivery checks"),
+        (NodeResolution.ACCEPT, ("execution_integrity",), "exactly the failed delivery checks"),
+        (NodeResolution.ACCEPT, ("not_a_check",), "exactly the failed delivery checks"),
+        (
+            NodeResolution.ACCEPT,
+            ("failed_verifier", "failed_verifier"),
+            "exactly the failed delivery checks",
+        ),
+        (
+            NodeResolution.ACCEPT,
+            ("failed_verifier", "execution_integrity"),
+            "exactly the failed delivery checks",
+        ),
+        (NodeResolution.REDO, ("failed_verifier",), "only an accept names"),
+    ],
+)
+async def test_accept_must_name_exactly_the_failed_checks_or_is_refused(
+    resolution: NodeResolution,
+    accepted_checks: tuple[str, ...],
+    error: str,
+) -> None:
+    # Negative 5: a refused accept writes nothing and its round stays consumed.
+    control, session_id, gate = await _autonomous_session_with_gate()
+    session = await control.reserve_decision_round(session_id)
+    before = (await control.service.get_session(session_id)).model_dump(mode="json")
+
+    with pytest.raises(OrchestratorDecisionRefusedError, match=error):
+        await control.consume_orchestrator_decision(
+            session_id,
+            _resolution(session, gate, resolution, accepted_checks=accepted_checks),
+        )
+
+    stored = await control.service.get_session(session_id)
+    assert stored.model_dump(mode="json") == before
+    assert stored.decision_rounds_used == 2
+    assert [fact.round for fact in stored.orchestrator_decisions] == [1]
+
+
+@pytest.mark.asyncio
+async def test_accept_records_the_accepted_checks_in_the_decision_fact() -> None:
+    control, session_id, gate = await _autonomous_session_with_gate()
+    session = await control.reserve_decision_round(session_id)
+
+    await control.consume_orchestrator_decision(
+        session_id, _resolution(session, gate, NodeResolution.ACCEPT)
+    )
+
+    stored = await control.service.get_session(session_id)
+    fact = stored.orchestrator_decisions[-1]
+    assert fact.accepted_checks == ("failed_verifier",)
+    assert stored.nodes["work"].gates[0].decision.payload["accepted_checks"] == [
+        "failed_verifier"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_human_accept_of_a_delivery_failure_must_name_the_checks() -> None:
+    # Q1: R4 (declared) human accept lists exactly the failed delivery checks.
+    control, session_id, gate = await _session_with_gate("missing report")
+    before = (await control.service.get_session(session_id)).model_dump(mode="json")
+
+    for payload in ({}, {"accepted_checks": "failed_verifier"}, {"accepted_checks": ["x"]}):
+        with pytest.raises(GateDecisionRefusedError):
+            await control.apply_decision(
+                session_id,
+                GateDecisionInput(
+                    gate_id=gate.id, action=DecisionAction.APPROVE, actor="operator", payload=payload
+                ),
+            )
+    assert (await control.service.get_session(session_id)).model_dump(mode="json") == before
+
+    await control.apply_decision(
+        session_id,
+        GateDecisionInput(
+            gate_id=gate.id,
+            action=DecisionAction.APPROVE,
+            actor="operator",
+            payload={"accepted_checks": ["failed_verifier"]},
+        ),
+    )
+    stored = await control.service.get_session(session_id)
+    assert stored.nodes["work"].status is NodeStatus.COMPLETED
+    assert stored.orchestrator_decisions == []
+
+
+@pytest.mark.asyncio
+async def test_candidate_validator_defect_propagates_without_consuming_a_refusal() -> None:
+    # C3: only typed admission refusals count as a refused round.
+    control, session_id, gate = await _autonomous_session_with_gate()
+    planner = CountingPlanner(
+        revise=PlanDelta(
+            rationale="redo with a change",
+            resolution=NodeResolution.REDO,
+            update_tasks=(PlanTaskSpec(key="work", role="writer", description="again"),),
+        )
+    )
+    session = await control.service.get_session(session_id)
+
+    def broken_validator(_plan: ExecutionPlan) -> None:
+        raise ValueError("validator defect")
+
+    runtime = goal_repair_runtime.GoalDecisionRuntime(
+        control=control,
+        planner=planner,
+        session_state=GoalSessionState(control),
+        agent_for_session=None,  # type: ignore[arg-type]
+        validate_candidate=broken_validator,
+    )
+    plan = ExecutionPlan(
+        name="goal-decision-runtime",
+        goal=GoalSpec(objective="repair work"),
+        tasks=(PlanTaskSpec(key="work", role="writer"),),
+    )
+    runtime._session_state.plan_from_session = lambda _session: plan  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="validator defect"):
+        await runtime.decide(session_id, OrchestratorDecisionTrigger.ACCEPTANCE_FAILED, gate=gate)
+
+    stored = await control.service.get_session(session_id)
+    # The round was reserved before the invocation, but no refusal looped.
+    assert len(planner.requests) == 1
+    assert stored.decision_rounds_used == session.decision_rounds_used + 1
+    assert [fact.round for fact in stored.orchestrator_decisions] == [1]
+
+
+@pytest.mark.asyncio
+async def test_only_a_typed_completion_refusal_is_a_refused_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # C3: completion that the committed facts cannot support is refused;
+    # any other error while building the proposal is a defect and propagates.
+    control, session_id, _gate = await _autonomous_session_with_gate()
+    session = await control.service.get_session(session_id)
+    runtime = goal_repair_runtime.GoalDecisionRuntime(
+        control=control,
+        planner=CountingPlanner(),
+        session_state=GoalSessionState(control),
+        agent_for_session=None,  # type: ignore[arg-type]
+        validate_candidate=lambda _plan: None,
+    )
+    request = DecisionRequest(
+        trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY, round=2, rounds_remaining=2
+    )
+    complete = PlanDelta(rationale="done", complete=True)
+
+    with pytest.raises(OrchestratorDecisionRefusedError, match="lacks committed transition"):
+        runtime._decision(session, request, complete, None, None)
+
+    def defect(_session: RuntimeSession) -> object:
+        raise RuntimeError("completion defect")
+
+    monkeypatch.setattr(OrchestratorAgent, "session_completion_proposal", defect)
+    with pytest.raises(RuntimeError, match="completion defect"):
+        runtime._decision(session, request, complete, None, None)
 
 
 # ---- typed resolution (D6) ----------------------------------------------------
@@ -943,35 +1270,84 @@ def _goal_proposal() -> GoalWorkflowProposal:
 
 async def _autonomous_session_with_gate(
     *,
-    evaluator_profile_ref: str = ARTIFACT_PROFILE_REF,
+    status: CheckStatus = CheckStatus.FAILED,
     output: dict[str, object] | None = None,
     store: InMemorySessionStore | None = None,
     max_decision_rounds: int = 4,
 ) -> tuple[ControlPlane, str, Gate]:
+    control, session_id, decision = await _autonomous_session_with_decision(
+        status=status,
+        output=output,
+        store=store,
+        max_decision_rounds=max_decision_rounds,
+    )
+    assert decision.gate is not None
+    return control, session_id, decision.gate
+
+
+async def _autonomous_session_with_decision(
+    *,
+    status: CheckStatus = CheckStatus.FAILED,
+    evaluator_ref: str = "artifact.exists",
+    evaluator_profile_ref: str = ARTIFACT_PROFILE_REF,
+    proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
+    output: dict[str, object] | None = None,
+    store: InMemorySessionStore | None = None,
+    max_decision_rounds: int = 4,
+    builtin_verifier_gate: bool = False,
+    registry: GateRegistry | None = None,
+    report_error: str | None = None,
+) -> tuple[ControlPlane, str, RuntimeDecision]:
     # Admission of the goal plan shape is Orchestration's concern; these tests
     # exercise Control's decision admission, so any proposal is admitted.
     service = SessionService(
         store or InMemorySessionStore(),
         goal_workflow_admission=lambda _proposal: None,
     )
-    control = ControlPlane(service, gate_fn=_failed_verifier_registry().to_gate_fn())
+    if registry is None:
+        registry = (
+            GateRegistry(
+                [VerifierFeedbackEvaluator()],
+                profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+                profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+            )
+            if builtin_verifier_gate
+            else _failed_verifier_registry(status)
+        )
+    control = ControlPlane(service, gate_fn=registry.to_gate_fn())
+    proposal = _goal_proposal()
+    proposal = proposal.model_copy(
+        update={
+            "blueprint": proposal.blueprint.model_copy(
+                update={
+                    "nodes": (
+                        proposal.blueprint.nodes[0].model_copy(
+                            update={"gate_policy": _policy_for(registry)}
+                        ),
+                    )
+                }
+            )
+        }
+    )
     session = await service.create_goal_session(
-        _goal_proposal(),
+        proposal,
         orchestration=SessionOrchestration.AUTONOMOUS,
         effective_execution_profile=goal_execution_profile().model_copy(
             update={"max_decision_rounds": max_decision_rounds}
         ),
     )
     await service.mark_session_running(session.id)
-    gate = await _open_failed_gate(
+    decision = await _open_failed_decision(
         control,
         session.id,
-        evaluator_ref="artifact.exists",
+        evaluator_ref=evaluator_ref,
         evaluator_profile_ref=evaluator_profile_ref,
+        proof_status=proof_status,
         message="write the missing report",
         output=output,
+        report_error=report_error,
     )
-    return control, session.id, gate
+    return control, session.id, decision
 
 
 def _resolution(
@@ -980,7 +1356,11 @@ def _resolution(
     resolution: NodeResolution | None,
     *,
     revision: GoalWorkflowProposal | None = None,
+    accepted_checks: tuple[str, ...] | None = None,
 ) -> OrchestratorDecision:
+    if accepted_checks is None:
+        # A well-formed accept names the failed delivery check it accepts.
+        accepted_checks = ("failed_verifier",) if resolution is NodeResolution.ACCEPT else ()
     return OrchestratorDecision(
         round=session.decision_rounds_used,
         trigger=OrchestratorDecisionTrigger.ACCEPTANCE_FAILED,
@@ -988,6 +1368,7 @@ def _resolution(
         delta_digest=_DIGEST,
         gate_id=gate.id,
         resolution=resolution,
+        accepted_checks=accepted_checks,
         revision=revision,
     )
 
@@ -1041,6 +1422,27 @@ def _tamper_wire_payload(store: InMemorySessionStore, session_id: str, gate: Gat
     attempt.admitted_outcome.report.output["collaboration"] = tampered
 
 
+async def _session_with_decision(message: str) -> tuple[ControlPlane, str, RuntimeDecision]:
+    service = SessionService(InMemorySessionStore())
+    registry = _failed_verifier_registry()
+    control = ControlPlane(service, gate_fn=registry.to_gate_fn())
+    session = await service.create_session(
+        WorkflowBlueprint(
+            name="goal-repair-runtime",
+            nodes=(WorkflowNodeSpec(key="work", role="writer", gate_policy=_policy_for(registry)),),
+        ),
+        orchestration=SessionOrchestration.DECLARED,
+    )
+    decision = await _open_failed_decision(
+        control,
+        session.id,
+        evaluator_ref="artifact.exists",
+        evaluator_profile_ref=ARTIFACT_PROFILE_REF,
+        message=message,
+    )
+    return control, session.id, decision
+
+
 async def _session_with_gate(
     message: str,
     *,
@@ -1086,9 +1488,9 @@ def _verifier_gate_fn():  # type: ignore[no-untyped-def]
     ).to_gate_fn()
 
 
-def _failed_verifier_registry() -> GateRegistry:
+def _failed_verifier_registry(status: CheckStatus = CheckStatus.FAILED) -> GateRegistry:
     return GateRegistry(
-        (_FailedVerifierEvaluator(),),
+        (_FailedVerifierEvaluator(status),),
         profile_ref="test.goal-repair-profile",
     )
 
@@ -1112,6 +1514,30 @@ async def _open_failed_gate(
     output: dict[str, object] | None = None,
     proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
 ) -> Gate:
+    decision = await _open_failed_decision(
+        control,
+        session_id,
+        evaluator_ref=evaluator_ref,
+        evaluator_profile_ref=evaluator_profile_ref,
+        message=message,
+        output=output,
+        proof_status=proof_status,
+    )
+    assert decision.gate is not None
+    return decision.gate
+
+
+async def _open_failed_decision(
+    control: ControlPlane,
+    session_id: str,
+    *,
+    evaluator_ref: str,
+    evaluator_profile_ref: str,
+    message: str,
+    output: dict[str, object] | None = None,
+    proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
+    report_error: str | None = None,
+) -> RuntimeDecision:
     execution = await control.open_node_execution(
         session_id,
         "work",
@@ -1135,6 +1561,7 @@ async def _open_failed_gate(
         execution_id=execution.id,
         trace_id="trace-goal-repair",
         output=output or {},
+        error=report_error,
         verifier_results=(verifier,),
         feedback=(
             FeedbackRecord(
@@ -1153,16 +1580,19 @@ async def _open_failed_gate(
         harness_id="goal-repair-test-harness",
         report=report,
         verifier_evidence=(verifier,),
+        failure=FailureCategory.NONE if report_error is None else FailureCategory.MODEL_ERROR,
         proposed_transitions=(
             ProposedStateTransition(
                 node_key="work",
-                kind=ProposedTransitionKind.COMPLETE,
+                kind=(
+                    ProposedTransitionKind.COMPLETE
+                    if report_error is None
+                    else ProposedTransitionKind.FAIL
+                ),
             ),
         ),
     )
-    decision = await control.consume_execution_outcome(session_id, outcome)
-    assert decision.gate is not None
-    return decision.gate
+    return await control.consume_execution_outcome(session_id, outcome)
 
 
 def _awaiting_gate(session_id: str, gate: Gate) -> RuntimeDecision:

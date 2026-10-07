@@ -38,9 +38,9 @@ proposal can be authorized; a missing or mismatched policy fails closed.
 ## 2. GateContract — the typed declaration
 
 ```python
-class GateSeverity(StrEnum):
-    ADVISORY    # outcome PASS or REQUIRES_DECISION; BLOCK is not allowed
-    BLOCKING    # outcome can be BLOCK; failure terminates the session
+class CheckCategory(StrEnum):
+    LEGALITY    # a failure ends the node and session (route R1)
+    DELIVERY    # a failure is routed to the orchestrator or a human (R3/R4)
 
 class GateContract(BaseModel):
     ref: str
@@ -48,9 +48,11 @@ class GateContract(BaseModel):
     description: str = ""
     triggers: tuple[str, ...] = ()         # boundary_event names that fire this gate
     applies_to_nodes: tuple[str, ...] = () # empty = all nodes
-    severity: GateSeverity = GateSeverity.ADVISORY
-    timeout_seconds: float | None = None   # for TimeoutEvaluator-style logic
+    category: CheckCategory = CheckCategory.DELIVERY
 ```
+
+The contract declares what its check guards; it never declares a severity, a
+timeout or who acts next. An evaluator's fact must carry its contract's category.
 
 A `GateContract` is data: it can live in YAML/JSON, be versioned, be linted in
 CI, and be quoted in audit logs. An evaluator is the code that consumes a
@@ -96,37 +98,50 @@ passed). Otherwise it does not authorize, and Control routes by the fixed table:
 | any delivery failed, declared | node suspended for a human | redo / fail / accept |
 | all passed | execute original proposal | — |
 
-Accept names the delivery facts it accepts. A new row needs an ADR. Facts and
-this table take effect in G1 (ADR-0015 D1/D2).
+An accept names exactly the failed delivery facts it accepts (by `evaluator_ref`, the
+fact identity) and is recorded in the decision; a human APPROVE carries them in
+`payload["accepted_checks"]`. A decision outside its row is a typed zero-write refusal
+(`GateDecisionRefusedError`, or `OrchestratorDecisionRefusedError` for a counted
+orchestrator round). A new row needs an ADR. The table is `control/gate_routes.py`, the
+only fact-to-route mapping; `RuntimeDecision.gate_route` carries the row to Orchestration
+(ADR-0015 D1/D2).
+
+Structural gaps are unverifiable facts (R2): a missing or mismatched policy or profile,
+a missing required verifier gate, no applicable evaluator, unproven task-contract
+provenance, a missing gate callable, an evaluator returning nothing, and contract or
+evidence identity drift.
 
 ## 4. Built-in Evaluators (P0)
 
 | Evaluator | Purpose |
 |---|---|
-| `SchemaCheckEvaluator` | Validate `AgentReport.output` against a Pydantic model; PASS or REQUIRES_DECISION on schema violation |
-| `TimeoutEvaluator` | If the latest attempt has been RUNNING longer than `contract.timeout_seconds`, return REQUIRES_DECISION |
-| `HumanInLoopEvaluator` | Always returns REQUIRES_DECISION — the explicit "wait for human review" gate |
-| `VerifierFeedbackEvaluator` | Requires exact, provenance-bearing typed `VerifierResult` coverage and fails closed when proof is missing, degraded, or inconsistent |
+| `SchemaCheckEvaluator` | Validate `AgentReport.output` against a Pydantic model; one delivery fact, passed or failed |
+| `VerifierFeedbackEvaluator` | One delivery fact over exact, provenance-bearing typed `VerifierResult` coverage: failed when deterministic proof failed, unverifiable when proof is missing, degraded, or inconsistent |
+
+Human approval and timeouts are not gates: a human decides at a declared decision
+point (ADR-0015 D4) and a timeout is a runtime fact (WP2).
 
 Verifier evidence should be produced before the control decision, not inside the
 gate. `TaskContractVerifierRunner` is the first deterministic runner: it checks
 `TaskContract.expected_artifacts` under the run artifact root, emits
 provenance-bearing `VerifierResult` / `FeedbackRecord` evidence, and leaves state
 mutation to `ControlPlane` + `SessionService`. The gate remains the authorization
-surface that decides whether failed verifier feedback pauses the session.
+surface: it reports the verifier facts and authorizes or not; Control routes the rest.
 
 Shared Control workflow admission rejects mandatory TaskContract obligations
 without an implemented, contract-activated proof producer. Current proof covers
-expected artifacts (artifact.exists), declared-artifact local asset containment,
-and enabled, uniquely named Agent semantic rubric checks. Numeric/content thresholds,
+expected artifacts (artifact.exists) and declared-artifact local asset containment.
+A semantic rubric is not a proof obligation (ADR-0015 D7): the quality contract forbids
+unknown fields, so declaring one is refused. Numeric/content thresholds,
 TaskContract acceptance_criteria/negative_cases, and unknown or inactive verifier_refs
-fail closed; they are not dropped or silently converted into rubrics. Explicit refs
+fail closed; they are not dropped. A goal's own quality contract is checked at goal
+admission, before any model call. Explicit refs
 must name proof activated by this contract, not internal degraded/provenance summaries.
 The configured execution entry must also supply the corresponding actual runner.
 
 Admission and Gate coverage share the same required-proof derivation. A capability
 declaration is not evidence: exact coverage, duplicate rejection, profile, provenance,
-typed proof and semantic invocation checks remain unchanged. A disabled/empty quality
+and typed proof checks remain unchanged. A disabled/empty quality
 container with no active obligation invents no proof requirement, but explicit REQUIRED
 gate policy is never downgraded and real obligations still forbid NO_GATE_REQUIRED.
 
@@ -141,21 +156,16 @@ User code adds custom evaluators by implementing the Protocol.
 
 ```python
 from hydramind.control import ControlPlane, GatePolicyMode, NodeGatePolicy
-from hydramind.gating import (
-    GateContract,
-    GateRegistry,
-    HumanInLoopEvaluator,
-    SchemaCheckEvaluator,
-)
+from hydramind.gating import GateContract, GateRegistry, SchemaCheckEvaluator
 
 registry = GateRegistry(
     (
-        SchemaCheckEvaluator(...),
-        HumanInLoopEvaluator(
-            contract=GateContract(ref="final_review", applies_to_nodes=("publish",))
+        SchemaCheckEvaluator(
+            GateContract(ref="publish_schema", applies_to_nodes=("publish",)),
+            PublishedArticle,
         ),
     ),
-    profile_ref="product.publish-review",
+    profile_ref="product.publish-schema",
 )
 profile = registry.profile
 node_policy = NodeGatePolicy(
@@ -182,8 +192,8 @@ proposal-bound `GateResult`.
 
 This union is not a policy language. Node episodes use the persisted node
 policy/profile; DAG exhaustion uses one built-in session-transition integrity
-contract. A `PASS` authorizes only the proposal whose digest is bound into the
-result. A non-authorized result cannot become success except through the route table:
+contract. An all-passed result authorizes only the proposal whose digest is bound
+into the result. A non-authorized result cannot become success except through the route table:
 an orchestrator or human decision fact that accepts the named delivery facts. Legality
 failures and unverifiable results can never be accepted.
 

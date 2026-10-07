@@ -524,11 +524,12 @@ async def test_s3_red_gate_decision_and_transition_are_one_commit(
 
     monkeypatch.setattr(service._sessions, "put", fail_commit)
     with pytest.raises(RuntimeError, match="injected apply failure"):
+        # The missing gate callable is unverifiable (R2): redo is admissible.
         await plane.apply_decision(
             session.id,
             GateDecisionInput(
                 gate_id=pending.gate.id,
-                action=DecisionAction.APPROVE,
+                action=DecisionAction.REVISE,
                 actor="reviewer",
             ),
         )
@@ -957,6 +958,7 @@ async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
         gate_id=pending.gate.id,
         action=DecisionAction.APPROVE,
         actor="reviewer",
+        payload={"accepted_checks": ["stable_decision"]},
         created_at=datetime(2026, 7, 23, tzinfo=UTC),
     )
 
@@ -1062,6 +1064,7 @@ async def test_approve_executes_original_non_complete_proposal(
             gate_id=pending.gate.id,
             action=DecisionAction.APPROVE,
             actor="reviewer",
+            payload={"accepted_checks": [f"approve_{proposal_kind.value}"]},
         ),
     )
 
@@ -1091,7 +1094,11 @@ async def test_apply_decision_approve_records_node_but_not_session_completion() 
 
     final = await plane.apply_decision(
         session.id,
-        GateDecisionInput(gate_id=first.gate.id, action=DecisionAction.APPROVE),
+        GateDecisionInput(
+            gate_id=first.gate.id,
+            action=DecisionAction.APPROVE,
+            payload={"accepted_checks": ["approve_me"]},
+        ),
     )
     assert final.kind is RuntimeDecisionKind.CONTINUE
     s = await service.get_session(session.id)

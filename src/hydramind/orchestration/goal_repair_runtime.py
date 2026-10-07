@@ -14,6 +14,7 @@ from hydramind.control import (
     DecisionAction,
     Gate,
     GateDecisionInput,
+    GateRoute,
     InvalidTransitionError,
     NodeStatus,
     OrchestratorDecision,
@@ -25,10 +26,11 @@ from hydramind.control import (
     SessionStatus,
 )
 from hydramind.control.gate_contracts import canonical_contract_digest
-from hydramind.control.session_decisions import delivery_check_failed
 from hydramind.control.session_gates import find_gate
+from hydramind.control.workflow_contract import WorkflowAdmissionError
+from hydramind.mas import UnexecutedProtocolError
 from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind
-from hydramind.orchestration.agent import OrchestratorAgent
+from hydramind.orchestration.agent import OrchestratorAgent, SessionCompletionRefusedError
 from hydramind.orchestration.goal_agent_factory import GoalSessionAgent
 from hydramind.orchestration.goal_repair import (
     DecisionRequest,
@@ -61,8 +63,7 @@ def decision_trigger(decision: RuntimeDecision) -> OrchestratorDecisionTrigger |
         return OrchestratorDecisionTrigger.BUDGET_NEAR
     if (
         decision.kind is RuntimeDecisionKind.AWAIT_GATE
-        and decision.gate is not None
-        and delivery_check_failed(decision.gate.result)
+        and decision.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
     ):
         return OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
     return None
@@ -227,19 +228,22 @@ class GoalDecisionRuntime:
         if delta.has_changes:
             current = self._session_state.plan_from_session(session)
             try:
-                # Candidate admission: apply_delta rejects malformed delta content
-                # with PlannerOutputError, the candidate validators with ValueError
-                # (ADR-0014 D4: refused, round consumed).
+                # Candidate admission refuses with typed errors only (ADR-0014 D4:
+                # refused, round consumed); any other error is a defect.
                 updated = current.apply_delta(delta)
                 self._validate_candidate(updated)
-            except (PlannerOutputError, ValueError) as exc:
+            except (
+                PlannerOutputError,
+                WorkflowAdmissionError,
+                UnexecutedProtocolError,
+            ) as exc:
                 raise OrchestratorDecisionRefusedError(str(exc)) from exc
             revision = updated.to_goal_workflow_proposal()
         complete = None
         if delta.complete:
             try:
                 complete = OrchestratorAgent.session_completion_proposal(session)
-            except RuntimeError as exc:
+            except SessionCompletionRefusedError as exc:
                 raise OrchestratorDecisionRefusedError(str(exc)) from exc
         return OrchestratorDecision(
             round=request.round,
@@ -252,6 +256,7 @@ class GoalDecisionRuntime:
             complete=complete,
             gate_id=gate.id if gate is not None else None,
             resolution=delta.resolution,
+            accepted_checks=delta.accepted_checks,
             human_decision=human_decision,
             reason=delta.rationale,
             feedback_refs=delta.feedback_refs,

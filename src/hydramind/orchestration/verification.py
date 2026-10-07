@@ -29,7 +29,10 @@ from hydramind.control.verifier_contracts import (
     implemented_verifier_refs,
     required_verifier_refs,
 )
-from hydramind.control.workflow_contract import validate_workflow_blueprint
+from hydramind.control.workflow_contract import (
+    WorkflowAdmissionError,
+    validate_workflow_blueprint,
+)
 from hydramind.orchestration.verification_content import (
     IMAGE_REF_RE as _IMAGE_REF_RE,
 )
@@ -226,7 +229,7 @@ def validate_workflow_proof_producers(
             continue
         actual = () if runner is None else runner.proof_refs(contract)
         if len(actual) != len(set(actual)) or set(actual) != required:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"node {node.key!r} has no exact configured proof producer coverage: "
                 f"required={sorted(required)}, actual={sorted(actual)}"
             )

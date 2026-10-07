@@ -74,7 +74,9 @@ PLANNER_SYSTEM = (
     "set complete=true only when every task is completed and nothing else is needed. "
     "When decision.resolution_required_for names a failed task, set resolution to "
     "redo (run it again, optionally updated), replace (remove it and add replacement "
-    "work), accept (keep its output as done) or fail_session. "
+    "work), accept (keep its output as done) or fail_session. An accept must list in "
+    "accepted_checks the check_id of every failed delivery check in that task's "
+    "node_facts gate_checks, and nothing else. "
     f"Supported orchestration modes: {_ORCHESTRATION_MODES}. "
     f"Supported mode/topology pairs: {_SUPPORTED_PROTOCOL_PAIRS}."
 )
@@ -135,6 +137,7 @@ _PLAN_DELTA_RESPONSE_SHAPE: dict[str, Any] = {
         "redo|replace|accept|fail_session; required exactly when "
         "decision.resolution_required_for names a failed task, omitted otherwise"
     ),
+    "accepted_checks": ["check_id of each failed delivery check; only with accept"],
 }
 
 

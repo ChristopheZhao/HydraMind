@@ -287,10 +287,12 @@ use the `planner` model route) with two entry points today: **session scope** �
 each emitting one `orchestrator_planning_completed` event with usage; and **node
 scope** — the team turn of §7.1. A `revise_plan` triggered by a gate (auto-repair
 or external REPLAN) receives typed, bounded `ReplanNodeFacts`
-(`orchestration/goal_repair.py`) read only from Control durable state: gate
-verdict and failed verifiers, a capped node-output summary that excludes the team
-wire payload, the durable `CoordinatorOutcome.summary`, and child-turn gate
-verdicts. Unifying both scopes into one decision loop is the direction of
+(`orchestration/goal_repair.py`) read only from Control durable state: the gate's
+check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
+node-output summary that excludes the team wire payload, the durable
+`CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED trigger
+reads Control's route row (`RuntimeDecision.gate_route`, R3) and never re-derives it;
+an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying both scopes into one decision loop is the direction of
 ADR-0014 (draft, PLAN-20261002-001); it is not implemented yet.
 
 ## 8. Ownership Invariants

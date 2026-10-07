@@ -104,12 +104,6 @@ def implemented_verifier_refs(contract: TaskContract) -> frozenset[str]:
     return frozenset(implemented)
 
 
-def validate_task_proof_capability(contract: TaskContract) -> None:
-    missing = required_verifier_refs(contract) - implemented_verifier_refs(contract)
-    if missing:
-        raise ValueError(f"unsupported mandatory proof obligation(s); no active producer: {sorted(missing)}")
-
-
 def gate_policy_for_task_contract(contract: TaskContract) -> NodeGatePolicy:
     """Derive the framework-owned goal-node policy before blueprint persistence."""
 
@@ -254,5 +248,4 @@ __all__ = [
     "persisted_contract_provenance",
     "required_verifier_refs",
     "task_contract_has_verification_obligation",
-    "validate_task_proof_capability",
 ]

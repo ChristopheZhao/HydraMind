@@ -118,6 +118,7 @@ def plan_delta_from_payload(
     )
     complete = _optional_bool(payload.get("complete"), owner="planner delta complete")
     resolution = _resolution_from_payload(payload.get("resolution"))
+    accepted_checks = string_tuple(payload.get("accepted_checks"))
     try:
         return PlanDelta(
             add_tasks=add_tasks,
@@ -127,6 +128,7 @@ def plan_delta_from_payload(
             feedback_refs=feedback_refs,
             complete=complete,
             resolution=resolution,
+            accepted_checks=accepted_checks,
         )
     except ValidationError as exc:
         raise PlannerOutputError(f"planner delta is invalid: {exc}") from exc

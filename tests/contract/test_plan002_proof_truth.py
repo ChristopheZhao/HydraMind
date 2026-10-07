@@ -171,7 +171,14 @@ async def test_unsupported_obligation_rejected_before_task_effect(
         "error": str(error),
     }
     assert error is not None, facts
-    assert len(provider.invocations) == (2 if entry == "queued-goal" else 0), facts
+    # A user-declared quality obligation is refused at goal admission before any
+    # model call (C3); a planner-declared obligation is invalid model output and
+    # is repaired once before the refusal.
+    user_declared = contract.quality_contract is not None
+    expected_calls = 2 if entry == "queued-goal" and not user_declared else 0
+    assert len(provider.invocations) == expected_calls, facts
+    if entry == "queued-goal" and user_declared:
+        assert type(error).__name__ == "WorkflowAdmissionError", facts
     assert all(call["role"] == "planner" for call in provider.invocations), facts
     assert "unsupported" in str(error).lower() or "producer" in str(error).lower(), facts
 

@@ -10,12 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from hydramind.control.episode_contracts import ProposedTransitionKind, VerifierProofStatus
+from hydramind.control.episode_contracts import ProposedTransitionKind
 from hydramind.control.gate_contracts import (
     EpisodeGateSubject,
-    GateResult,
     canonical_contract_digest,
 )
+from hydramind.control.gate_routes import GateRoute, decision_refusal, gate_route
 from hydramind.control.models import (
     EffectiveExecutionProfile,
     GateDecisionInput,
@@ -35,10 +35,6 @@ from hydramind.control.states import (
     SessionOrchestration,
     SessionStatus,
 )
-from hydramind.control.verifier_contracts import (
-    ARTIFACT_PROFILE_REF,
-    CONTAINMENT_PROFILE_REF,
-)
 
 ORCHESTRATOR_ACTOR = "orchestrator"
 
@@ -48,8 +44,6 @@ _RESOLUTION_ACTIONS = {
     NodeResolution.ACCEPT: DecisionAction.APPROVE,
     NodeResolution.FAIL_SESSION: DecisionAction.REJECT,
 }
-# Declared deterministic delivery checks (ADR-0014 D8 class III); trigger (b) source.
-_DELIVERY_CHECK_PROFILE_REFS = frozenset({ARTIFACT_PROFILE_REF, CONTAINMENT_PROFILE_REF})
 _COMPLETION_TRIGGERS = {
     OrchestratorDecisionTrigger.READY_SET_EMPTY,
     OrchestratorDecisionTrigger.BUDGET_NEAR,
@@ -66,20 +60,6 @@ class OrchestratorDecisionRefusedError(ValueError):
 class AdmittedDecision:
     kind: OrchestratorDecisionKind
     gate_input: GateDecisionInput | None
-
-
-def delivery_check_failed(result: GateResult) -> bool:
-    """Trigger (b): a declared deterministic delivery check failed.
-
-    Only the listed deterministic profiles count; any other verdict, including an
-    LLM judgement, is never a trigger source (owner ruling 2026-10-05).
-    """
-
-    return any(
-        evidence.proof_status is VerifierProofStatus.FAILED
-        and evidence.evaluator_profile_ref in _DELIVERY_CHECK_PROFILE_REFS
-        for evidence in result.consumed_verifier_evidence
-    )
 
 
 def admit_orchestration_mode(
@@ -190,7 +170,7 @@ def admit_decision(
     )
     if decision.trigger is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
         return AdmittedDecision(kind=kind, gate_input=_resolution_gate_input(session, decision))
-    if decision.resolution is not None:
+    if decision.resolution is not None or decision.accepted_checks:
         raise OrchestratorDecisionRefusedError("resolution is only admissible for a failed node")
     if decision.trigger is OrchestratorDecisionTrigger.HUMAN_REPLAN:
         human = decision.human_decision
@@ -226,11 +206,19 @@ def _resolution_gate_input(
         raise OrchestratorDecisionRefusedError(f"unknown gate {decision.gate_id!r}") from exc
     if gate.decision is not None:
         raise OrchestratorDecisionRefusedError("gate already has a decision")
-    if not delivery_check_failed(gate.result):
+    if gate_route(gate.result, session.orchestration) is not GateRoute.DELIVERY_FAILED_AUTONOMOUS:
         raise OrchestratorDecisionRefusedError("gate is not a delivery check failure")
     resolution = decision.resolution
     if resolution is None:
         raise OrchestratorDecisionRefusedError("acceptance failure decision requires a resolution")
+    refusal = decision_refusal(
+        gate.result,
+        session.orchestration,
+        accept=resolution is NodeResolution.ACCEPT,
+        accepted_checks=decision.accepted_checks,
+    )
+    if refusal is not None:
+        raise OrchestratorDecisionRefusedError(refusal)
     if resolution is NodeResolution.FAIL_SESSION and decision.revision is not None:
         raise OrchestratorDecisionRefusedError("fail_session cannot carry a plan change")
     if resolution is NodeResolution.ACCEPT:
@@ -247,7 +235,11 @@ def _resolution_gate_input(
         action=_RESOLUTION_ACTIONS[resolution],
         actor=ORCHESTRATOR_ACTOR,
         rationale=decision.reason,
-        payload={"resolution": resolution.value, "decision_round": decision.round},
+        payload={
+            "resolution": resolution.value,
+            "decision_round": decision.round,
+            "accepted_checks": list(decision.accepted_checks),
+        },
     )
 
 
@@ -294,6 +286,7 @@ def record_fact(
             result_workflow_digest=session.workflow_digest,
             node_key=node_key,
             resolution=decision.resolution,
+            accepted_checks=decision.accepted_checks,
             gate_decision_id=gate_decision_id,
             decided_at=now,
         )
@@ -307,7 +300,6 @@ __all__ = [
     "admit_decision",
     "admit_orchestration_mode",
     "check_resolution_effect",
-    "delivery_check_failed",
     "record_fact",
     "record_initial_plan",
     "reserve_round",

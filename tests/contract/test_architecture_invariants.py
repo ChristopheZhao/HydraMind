@@ -2357,6 +2357,9 @@ ADR0015_REMOVED_NAMES = {
     "TimeoutEvaluator",
     "REQUIRES_DECISION",
     "AWAIT_DECISION",
+    # G1: routing reads fact categories, not a verifier-profile whitelist.
+    "delivery_check_failed",
+    "_DELIVERY_CHECK_PROFILE_REFS",
 }
 ADR0015_REMOVED_STRING_PREFIXES = (
     "artifact.semantic",
@@ -2415,6 +2418,35 @@ def test_gate_and_control_have_no_model_call_surface() -> None:
                 for name in _defined_or_referenced_names(node):
                     if name == "ModelProvider":
                         violations.append(f"{_relative(path)}:{node.lineno} {name}")
+
+    assert violations == [], violations
+
+
+def test_fact_to_route_mapping_has_a_single_control_implementation() -> None:
+    """ADR-0015 D2: only Control maps check facts to a route; Orchestration
+    reads the row Control returns and never re-derives it from categories."""
+    route_module = SRC_ROOT / "control" / "gate_routes.py"
+    violations: list[str] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        tree = _parse(path)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "gate_route"
+                and not _is_under(path, SRC_ROOT / "control")
+            ):
+                violations.append(f"{_relative(path)}:{node.lineno} gate_route() outside Control")
+            if (
+                isinstance(node, ast.ClassDef)
+                and node.name == "GateRoute"
+                and path != route_module
+            ):
+                violations.append(f"{_relative(path)}:{node.lineno} second GateRoute table")
+            if _is_under(path, SRC_ROOT / "orchestration") and "CheckCategory" in (
+                _defined_or_referenced_names(node)
+            ):
+                violations.append(f"{_relative(path)}:{node.lineno} CheckCategory in Orchestration")
 
     assert violations == [], violations
 

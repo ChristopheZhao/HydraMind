@@ -11,6 +11,7 @@ from hydramind.control import (
     RuntimeSession,
     SessionOrchestration,
 )
+from hydramind.control.workflow_contract import validate_quality_proof_capability
 from hydramind.harness import ModelProvider
 from hydramind.observability import Emitter, ObservationEventKind
 from hydramind.orchestration.agent import (
@@ -126,6 +127,9 @@ class GoalDrivenOrchestratorAgent:
         input_payload: dict[str, object] | None = None,
         metadata: dict[str, object] | None = None,
     ) -> RuntimeSession:
+        if goal.quality_contract is not None:
+            # A user declaration error is refused before any model call.
+            validate_quality_proof_capability(goal.quality_contract)
         initial = DecisionRequest(
             trigger=OrchestratorDecisionTrigger.INITIAL,
             round=1,

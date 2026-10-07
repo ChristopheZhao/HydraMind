@@ -61,6 +61,7 @@ from hydramind.control.gate_contracts import (
     SafetyHalt,
     SessionGateSubject,
 )
+from hydramind.control.gate_routes import GateDecisionRefusedError, GateRoute
 from hydramind.control.interaction_state import (
     DurableInteraction,
     DurableMessage,
@@ -166,11 +167,13 @@ __all__ = [
     "Gate",
     "GateDecision",
     "GateDecisionInput",
+    "GateDecisionRefusedError",
     "GateDisposition",
     "GateEvaluatorResult",
     "GateFn",
     "GatePolicyMode",
     "GateResult",
+    "GateRoute",
     "GoalArtifactQualityContract",
     "GoalWorkflowAdmission",
     "GoalWorkflowProposal",

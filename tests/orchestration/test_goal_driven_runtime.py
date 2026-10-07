@@ -682,8 +682,8 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        # A human-review gate on "work" (REQUIRES_DECISION, no delivery check)
-        # is surfaced to the operator; the operator's REPLAN is a human round.
+        # An unverifiable first-attempt check on "work" routes to the operator
+        # (ADR-0015 R2); the operator's REPLAN is a human round.
         control=ControlPlane(service, gate_fn=human_review_gate_fn("work")),
         planner=planner,
         tool_provider=tools,
