@@ -83,6 +83,7 @@ from hydramind.mas import (
 )
 from hydramind.orchestration import GoalSpec, ModelGoalPlanner
 from hydramind.orchestration.builtin_prompts import planner as planner_prompts
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.orchestration.plan001_wp0r_support import (
     HUB_RECIPES,
@@ -831,7 +832,7 @@ async def test_r11a_planner_payload_without_semantics_does_not_project(missing: 
     error: str | None = None
     try:
         plan = await planner.initial_plan(GoalSpec(objective="plan without semantics"))
-    except ValueError as exc:
+    except PlannerOutputError as exc:
         error = str(exc)
     else:
         task = plan.tasks[0]

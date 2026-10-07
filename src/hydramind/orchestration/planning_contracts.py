@@ -29,6 +29,14 @@ from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContextPolicy
 
 
+class PlannerOutputError(Exception):
+    """The orchestrator's output could not be parsed into a plan or delta.
+
+    Raised only for malformed model output; deliberately not a ``ValueError``
+    so a broad ``except ValueError`` never mistakes a code defect for it.
+    """
+
+
 def resolve_node_execution_mode(node_config: dict[str, Any]) -> NodeExecutionMode:
     """Parse a node config into its typed execution mode (fail-closed).
 
@@ -280,29 +288,34 @@ class ExecutionPlan(BaseModel):
         tasks_by_key = {task.key: task for task in self.tasks}
         for key in delta.remove_task_keys:
             if key not in tasks_by_key:
-                raise ValueError(f"cannot remove unknown task {key!r}")
+                raise PlannerOutputError(f"cannot remove unknown task {key!r}")
             del tasks_by_key[key]
         for task in delta.update_tasks:
             if task.key not in tasks_by_key:
-                raise ValueError(f"cannot update unknown task {task.key!r}")
+                raise PlannerOutputError(f"cannot update unknown task {task.key!r}")
             tasks_by_key[task.key] = task
         for task in delta.add_tasks:
             if task.key in tasks_by_key:
-                raise ValueError(f"cannot add duplicate task {task.key!r}")
+                raise PlannerOutputError(f"cannot add duplicate task {task.key!r}")
             tasks_by_key[task.key] = task
         ordered_keys = [task.key for task in self.tasks if task.key in tasks_by_key]
         ordered_keys.extend(task.key for task in delta.add_tasks)
         updated_tasks = tuple(tasks_by_key[key] for key in ordered_keys)
-        validate_requires(updated_tasks)
         metadata = dict(self.metadata)
         if delta.rationale:
             metadata["last_plan_delta_rationale"] = delta.rationale
         diagnostics = delta.metadata.get("planner_diagnostics")
         if isinstance(diagnostics, dict):
             metadata["last_plan_delta_diagnostics"] = dict(diagnostics)
-        return admit_goal_plan(
-            self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
-        )
+        try:
+            # The delta content is model output: an inadmissible result plan
+            # is malformed output, not a defect.
+            validate_requires(updated_tasks)
+            return admit_goal_plan(
+                self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
+            )
+        except ValueError as exc:
+            raise PlannerOutputError(str(exc)) from exc
 
 
 def recover_goal_execution_plan(session: RuntimeSession) -> ExecutionPlan:

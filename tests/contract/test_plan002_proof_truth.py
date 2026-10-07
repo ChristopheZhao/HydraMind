@@ -36,7 +36,10 @@ from hydramind.orchestration import (
     ModelGoalPlanner,
     OrchestratorAgent,
 )
-from hydramind.orchestration.planning_contracts import validate_goal_workflow_proposal
+from hydramind.orchestration.planning_contracts import (
+    PlannerOutputError,
+    validate_goal_workflow_proposal,
+)
 from hydramind.runtime import create_queued_goal_session, run_workflow_file
 from hydramind.runtime_verification import build_default_goal_verifier_runner
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -165,7 +168,7 @@ async def test_unsupported_obligation_rejected_before_task_effect(
             )
             admitted = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
             await agent.run_session(admitted.id)
-    except ValueError as exc:
+    except (ValueError, PlannerOutputError) as exc:
         error = exc
     facts = {
         "case": case,

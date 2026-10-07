@@ -26,7 +26,10 @@ from hydramind.harness import (
 )
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.orchestration import GoalSpec
-from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
+from hydramind.orchestration.planning_contracts import (
+    PlannerOutputError,
+    recover_goal_execution_plan,
+)
 from hydramind.queue import QueueMessage, RedisStreamQueueAdapter
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import external_tools
@@ -2019,7 +2022,7 @@ def test_runtime_goal_auto_planner_raises_when_model_plan_invalid() -> None:
     # substituting a deterministic plan (ADR-0008).
     provider = AutoModelPlannerProvider(planner_content='{"rationale": "no tasks"}')
 
-    with pytest.raises(ValueError, match="non-empty tasks list"):
+    with pytest.raises(PlannerOutputError, match="non-empty tasks list"):
         asyncio.run(
             runtime_module.run_goal(
                 GoalSpec(

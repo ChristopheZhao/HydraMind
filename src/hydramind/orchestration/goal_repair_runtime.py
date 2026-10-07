@@ -227,11 +227,12 @@ class GoalDecisionRuntime:
         if delta.has_changes:
             current = self._session_state.plan_from_session(session)
             try:
-                # Candidate admission: these validators reject an inadmissible
-                # delta with ValueError (ADR-0014 D4: refused, round consumed).
+                # Candidate admission: apply_delta rejects malformed delta content
+                # with PlannerOutputError, the candidate validators with ValueError
+                # (ADR-0014 D4: refused, round consumed).
                 updated = current.apply_delta(delta)
                 self._validate_candidate(updated)
-            except ValueError as exc:
+            except (PlannerOutputError, ValueError) as exc:
                 raise OrchestratorDecisionRefusedError(str(exc)) from exc
             revision = updated.to_goal_workflow_proposal()
         complete = None

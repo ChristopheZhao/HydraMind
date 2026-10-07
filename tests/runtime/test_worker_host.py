@@ -36,6 +36,7 @@ from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import GoalSpec, OrchestratorAgent
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.queue import (
     CeleryQueueAdapter,
     InMemoryQueueAdapter,
@@ -952,7 +953,7 @@ async def test_worker_goal_rejects_unproducible_quality_before_enqueue(
         required_sections=("# Intro",),
     )
 
-    with pytest.raises(ValueError, match="unsupported mandatory proof"):
+    with pytest.raises(PlannerOutputError, match="unsupported mandatory proof"):
         await create_queued_goal_session(
             GoalSpec(
                 objective="Write a report", available_tools=("artifact.write_text",),

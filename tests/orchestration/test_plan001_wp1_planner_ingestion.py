@@ -3,7 +3,7 @@
 Model output must declare ``role``, ``execution_mode`` and, for a team, the full
 ``protocol`` (orchestration / mode / topology / aggregation / arbitration). A miss goes through the
 EXISTING one-shot semantic repair pass (PLAN-002 ``phase="semantic_repair"``); a
-second miss raises ``ValueError`` and the plan is not executable. Nothing here
+second miss raises ``PlannerOutputError`` and the plan is not executable. Nothing here
 infers a value from description or falls back to a default.
 """
 
@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from hydramind.orchestration import GoalSpec, ModelGoalPlanner
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.orchestration.planning_payloads import execution_plan_from_payload
 from hydramind.testing import MockProvider, ScriptedTurn
 
@@ -66,7 +67,7 @@ def test_explicit_role_mode_and_protocol_project() -> None:
 def test_partial_protocol_names_the_missing_axis(axis: str) -> None:
     protocol = {key: value for key, value in _PROTOCOL.items() if key != axis}
     task = _team_task(team={**_team_task()["team"], "protocol": protocol})
-    with pytest.raises(ValueError, match=rf"missing explicit field\(s\): \[{axis!r}\]"):
+    with pytest.raises(PlannerOutputError, match=rf"missing explicit field\(s\): \[{axis!r}\]"):
         execution_plan_from_payload(json.loads(_payload(task)), GoalSpec(objective="partial"))
 
 
@@ -80,7 +81,7 @@ def test_partial_protocol_names_the_missing_axis(axis: str) -> None:
     ],
 )
 def test_missing_semantics_are_not_inferred(task: dict[str, Any], reason: str) -> None:
-    with pytest.raises(ValueError, match=reason):
+    with pytest.raises(PlannerOutputError, match=reason):
         execution_plan_from_payload(json.loads(_payload(task)), GoalSpec(objective="no inference"))
 
 
@@ -111,7 +112,7 @@ async def test_second_miss_after_semantic_repair_fails_closed() -> None:
         scripted=[ScriptedTurn(content=first), ScriptedTurn(content=still_missing)]
     )
 
-    with pytest.raises(ValueError, match="role is required; planner plan repair failed") as exc:
+    with pytest.raises(PlannerOutputError, match="role is required; planner plan repair failed") as exc:
         await ModelGoalPlanner(backend, max_json_repairs=1).initial_plan(
             GoalSpec(objective="repair twice")
         )
@@ -125,7 +126,7 @@ async def test_second_miss_after_semantic_repair_fails_closed() -> None:
 async def test_repair_budget_zero_fails_closed_without_a_second_call() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content=_payload({"key": "work", "role": "r"}))])
 
-    with pytest.raises(ValueError, match="missing execution_mode"):
+    with pytest.raises(PlannerOutputError, match="missing execution_mode"):
         await ModelGoalPlanner(backend, max_json_repairs=0).initial_plan(GoalSpec(objective="0"))
 
     assert len(backend.invocations) == 1

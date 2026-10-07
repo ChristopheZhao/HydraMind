@@ -9,15 +9,14 @@ from typing import Any
 from hydramind.harness import InvocationResult, Message, MessageRole, ModelHint
 from hydramind.harness.provider import ModelProvider, ProviderInvocationError
 from hydramind.orchestration import planning_diagnostics as _diagnostics
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.orchestration.planning_payloads import (
     strict_json_object as _strict_json_object,
 )
 
 RepairPromptBuilder = Callable[[str, str, str], str]
 
-
-class PlannerOutputError(ValueError):
-    """The orchestrator's output could not be parsed into a plan or delta."""
+__all__ = ["PlannerJsonInvoker", "PlannerOutputError", "RepairPromptBuilder"]
 
 
 class PlannerJsonInvoker:
@@ -59,7 +58,7 @@ class PlannerJsonInvoker:
         )
         try:
             return _strict_json_object(result.content)
-        except ValueError as first_error:
+        except PlannerOutputError as first_error:
             return await self.repair_planner_json(
                 prompt,
                 result.content,
@@ -93,7 +92,7 @@ class PlannerJsonInvoker:
         )
         try:
             return _strict_json_object(repair.content)
-        except ValueError as repair_error:
+        except PlannerOutputError as repair_error:
             diagnostics["status"] = "failed"
             raise PlannerOutputError(
                 f"{reason}; planner JSON repair failed: {repair_error}"

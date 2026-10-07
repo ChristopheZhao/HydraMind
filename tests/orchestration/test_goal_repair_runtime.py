@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import hydramind.orchestration.goal_repair_runtime as goal_repair_runtime
+import hydramind.orchestration.planning_diagnostics as planning_diagnostics
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
@@ -54,6 +57,7 @@ from hydramind.orchestration import (
     ExecutionPlan,
     GoalDrivenOrchestratorAgent,
     GoalSpec,
+    ModelGoalPlanner,
     OrchestratorAgent,
     PlanDelta,
     PlanTaskSpec,
@@ -500,6 +504,123 @@ async def test_unparseable_orchestrator_output_is_a_refused_round() -> None:
         if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
     ]
     assert [event.detail["round"] for event in refused] == [2, 3]
+    assert session.status is SessionStatus.FAILED
+    assert "decision budget exhausted" in (session.error_message or "")
+
+
+class _ModelReviseCountingPlanner(ModelGoalPlanner):
+    """Real model revise path over a fixed initial plan (C2 negative cases)."""
+
+    async def initial_plan(self, goal: GoalSpec) -> ExecutionPlan:
+        return await CountingPlanner().initial_plan(goal)
+
+
+def _model_revise_agent(
+    service: SessionService, planner_provider: MockProvider, observer: ListObserver
+) -> GoalDrivenOrchestratorAgent:
+    return GoalDrivenOrchestratorAgent(
+        provider=MockProvider(
+            scripted=[
+                ScriptedTurn(content='{"research": "done"}'),
+                ScriptedTurn(content='{"report": "done"}'),
+            ]
+        ),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
+        planner=_ModelReviseCountingPlanner(planner_provider, max_json_repairs=1),
+        emitter=Emitter([observer]),
+        max_decision_rounds=3,
+        decision_rounds_threshold=0,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", ["diagnostics", "invocation"])
+async def test_planner_bookkeeping_defect_propagates_without_repair_call(
+    site: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # C2 negative 10 (ADR-0015 D6): a ValueError from diagnostics/invocation
+    # bookkeeping on a well-formed delta is a defect, never malformed output.
+    def broken(*args: object, **kwargs: object) -> object:
+        raise ValueError("bookkeeping defect")
+
+    if site == "diagnostics":
+        monkeypatch.setattr(planning_diagnostics, "with_delta_diagnostics", broken)
+    else:
+        monkeypatch.setattr(ModelGoalPlanner, "_with_invocation", broken)
+    observer = ListObserver()
+    service = goal_session_service(emitter=Emitter([observer]))
+    planner_provider = MockProvider(
+        scripted=[ScriptedTurn(content='{"rationale": "all done", "complete": true}')]
+    )
+    agent = _model_revise_agent(service, planner_provider, observer)
+    session = await agent.start_goal(GoalSpec(objective="Research then write"))
+
+    with pytest.raises(ValueError, match="bookkeeping defect") as raised:
+        await agent.run_goal_session(session.id)
+
+    stored = await service.get_session(session.id)
+    assert not isinstance(raised.value, PlannerOutputError | OrchestratorDecisionRefusedError)
+    assert len(planner_provider.invocations) == 1
+    # Only the round reserved before the invocation (D7); no refused round.
+    assert stored.decision_rounds_used == 2
+    assert [fact.round for fact in stored.orchestrator_decisions] == [1]
+    assert not [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+
+
+_UNKNOWN_TASK_DELTA = '{"rationale": "drop", "remove_task_keys": ["missing"]}'
+_INVALID_FIELD_DELTA = '{"rationale": "accept", "resolution": "shrug"}'
+_INVALID_SPEC_DELTA = json.dumps(
+    {
+        "rationale": "add reviewer",
+        "add_tasks": [
+            {
+                "key": "review",
+                "role": "reviewer",
+                "execution_mode": "direct",
+                "agent": {"id": "reviewer", "role": "reviewer", "tools": ["web.search"]},
+            }
+        ],
+    }
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        (_UNKNOWN_TASK_DELTA, "cannot remove unknown task"),
+        (_INVALID_FIELD_DELTA, "resolution must be one of"),
+        (_INVALID_SPEC_DELTA, "declares tools but task allows no tools"),
+    ],
+    ids=["unknown-task", "invalid-field", "pydantic-validation"],
+)
+async def test_malformed_orchestrator_output_is_repaired_then_refused(
+    output: str, reason: str
+) -> None:
+    # C2 negative 11: malformed output still takes the semantic repair pass and
+    # then becomes a refused, counted round (M1 semantics kept).
+    observer = ListObserver()
+    service = goal_session_service(emitter=Emitter([observer]))
+    planner_provider = MockProvider(scripted=[ScriptedTurn(content=output)] * 4)
+    agent = _model_revise_agent(service, planner_provider, observer)
+
+    session = await agent.run_goal(GoalSpec(objective="Research then write"))
+
+    refused = [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+    assert [event.detail["round"] for event in refused] == [2, 3]
+    assert all(event.detail["error_type"] == "OrchestratorDecisionRefusedError" for event in refused)
+    assert all(reason in str(event.detail) for event in refused)
+    # Each refused round is one invoke plus one semantic repair call.
+    assert len(planner_provider.invocations) == 4
     assert session.status is SessionStatus.FAILED
     assert "decision budget exhausted" in (session.error_message or "")
 

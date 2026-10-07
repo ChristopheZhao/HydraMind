@@ -47,6 +47,7 @@ from hydramind.orchestration import (
 )
 from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.planning_contracts import (
+    PlannerOutputError,
     recover_goal_execution_plan,
     with_goal_expected_artifacts,
     with_goal_quality_contract,
@@ -991,7 +992,7 @@ def test_execution_plan_applies_delta_with_dependency_validation() -> None:
     assert [task.key for task in updated.tasks] == ["research", "write"]
     assert updated.metadata["last_plan_delta_rationale"] == "add final writer"
 
-    with pytest.raises(ValueError, match="requires unknown"):
+    with pytest.raises(PlannerOutputError, match="requires unknown"):
         base.apply_delta(
             PlanDelta(
                 add_tasks=(

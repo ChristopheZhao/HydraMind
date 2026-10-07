@@ -19,6 +19,7 @@ from hydramind.orchestration.planning_contracts import (
     GoalSpec,
     NodeExecutionMode,
     PlanDelta,
+    PlannerOutputError,
     PlannerProvider,
     PlanTaskSpec,
 )
@@ -117,15 +118,8 @@ class ModelGoalPlanner:
             record=record,
         )
         try:
-            return self._with_invocation(
-                _diagnostics.with_planner_diagnostics(
-                    _execution_plan_from_payload(payload, goal),
-                    diagnostics,
-                ),
-                diagnostics,
-                record,
-            )
-        except ValueError as first_error:
+            plan = _execution_plan_from_payload(payload, goal)
+        except PlannerOutputError as first_error:
             repaired = await self._invoker.repair_planner_json(
                 prompt,
                 _json_dump(payload),
@@ -136,19 +130,17 @@ class ModelGoalPlanner:
                 record=record,
             )
             try:
-                return self._with_invocation(
-                    _diagnostics.with_planner_diagnostics(
-                        _execution_plan_from_payload(repaired, goal),
-                        diagnostics,
-                    ),
-                    diagnostics,
-                    record,
-                )
-            except ValueError as repair_error:
+                plan = _execution_plan_from_payload(repaired, goal)
+            except PlannerOutputError as repair_error:
                 diagnostics["status"] = "failed"
-                raise _planning_invocation.PlannerOutputError(
+                raise PlannerOutputError(
                     f"{first_error}; planner plan repair failed: {repair_error}"
                 ) from repair_error
+        return self._with_invocation(
+            _diagnostics.with_planner_diagnostics(plan, diagnostics),
+            diagnostics,
+            record,
+        )
 
     async def revise_plan(
         self,
@@ -190,12 +182,7 @@ class ModelGoalPlanner:
         try:
             delta = _plan_delta_from_payload(payload, goal, feedback)
             current_plan.apply_delta(delta)
-            return self._with_invocation(
-                _diagnostics.with_delta_diagnostics(delta, diagnostics),
-                diagnostics,
-                record,
-            )
-        except ValueError as first_error:
+        except PlannerOutputError as first_error:
             repaired = await self._invoker.repair_planner_json(
                 prompt,
                 _json_dump(payload),
@@ -208,16 +195,16 @@ class ModelGoalPlanner:
             try:
                 delta = _plan_delta_from_payload(repaired, goal, feedback)
                 current_plan.apply_delta(delta)
-                return self._with_invocation(
-                    _diagnostics.with_delta_diagnostics(delta, diagnostics),
-                    diagnostics,
-                    record,
-                )
-            except ValueError as repair_error:
+            except PlannerOutputError as repair_error:
                 diagnostics["status"] = "failed"
-                raise _planning_invocation.PlannerOutputError(
+                raise PlannerOutputError(
                     f"{first_error}; planner delta repair failed: {repair_error}"
                 ) from repair_error
+        return self._with_invocation(
+            _diagnostics.with_delta_diagnostics(delta, diagnostics),
+            diagnostics,
+            record,
+        )
 
     def _with_invocation(
         self,

@@ -32,6 +32,7 @@ from hydramind.orchestration import (
     StoreMemoryContextRetriever,
 )
 from hydramind.orchestration.planning import ORCHESTRATOR_INVOCATION_KEY
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.goal_control import goal_session_service, verifier_gate_fn
 
@@ -406,7 +407,7 @@ async def test_model_goal_planner_rejects_undeclared_tools() -> None:
         ]
     )
 
-    with pytest.raises(ValueError, match="undeclared tool"):
+    with pytest.raises(PlannerOutputError, match="undeclared tool"):
         await ModelGoalPlanner(backend).initial_plan(
             GoalSpec(objective="do work", available_tools=("search.web",))
         )
@@ -421,7 +422,7 @@ async def test_model_goal_planner_reports_repair_failure() -> None:
         ]
     )
 
-    with pytest.raises(ValueError, match="planner JSON repair failed"):
+    with pytest.raises(PlannerOutputError, match="planner JSON repair failed"):
         await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
 
 

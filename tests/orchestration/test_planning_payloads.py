@@ -6,6 +6,7 @@ import pytest
 
 from hydramind.orchestration import GoalSpec
 from hydramind.orchestration.planning import PlanTaskSpec
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.orchestration.planning_payloads import (
     execution_plan_from_payload,
     plan_delta_from_payload,
@@ -41,7 +42,7 @@ def test_execution_plan_payload_rejects_undeclared_tools() -> None:
         ]
     }
 
-    with pytest.raises(ValueError, match="uses undeclared tool"):
+    with pytest.raises(PlannerOutputError, match="uses undeclared tool"):
         execution_plan_from_payload(payload, goal)
 
 
@@ -105,7 +106,7 @@ def test_plan_delta_payload_uses_feedback_when_refs_omitted() -> None:
 def test_planner_payload_rejects_non_string_list_items() -> None:
     goal = GoalSpec(objective="write")
 
-    with pytest.raises(ValueError, match="string"):
+    with pytest.raises(PlannerOutputError, match="string"):
         execution_plan_from_payload(
             {
                 "tasks": [
