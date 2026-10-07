@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from hydramind.control import NodeResolution, TaskContract
-from hydramind.control.workflow_contract import NodeExecutionMode
+from hydramind.control.workflow_contract import NodeExecutionMode, WorkflowAdmissionError
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
@@ -97,7 +97,7 @@ def execution_plan_from_payload(
             ),
             expected_goal=goal,
         )
-    except ValueError as exc:
+    except (ValueError, WorkflowAdmissionError) as exc:
         raise PlannerOutputError(str(exc)) from exc
 
 

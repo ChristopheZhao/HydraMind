@@ -18,6 +18,7 @@ from hydramind.control import (
 from hydramind.control.verifier_contracts import gate_policy_for_task_contract
 from hydramind.control.workflow_contract import (
     RESERVED_NODE_CONFIG_FIELDS,
+    WorkflowAdmissionError,
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
@@ -314,7 +315,7 @@ class ExecutionPlan(BaseModel):
             return admit_goal_plan(
                 self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
             )
-        except ValueError as exc:
+        except (ValueError, WorkflowAdmissionError) as exc:
             raise PlannerOutputError(str(exc)) from exc
 
 

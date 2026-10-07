@@ -25,7 +25,7 @@ from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
 _ModelT = TypeVar("_ModelT", AgentSpec, TeamSpec)
 
 
-class WorkflowAdmissionError(ValueError):
+class WorkflowAdmissionError(Exception):
     """A declared workflow or contract is inadmissible; nothing was written.
 
     A typed refusal (ADR-0015 D6): callers catch this type, never a bare

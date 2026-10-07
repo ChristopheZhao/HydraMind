@@ -54,6 +54,7 @@ from hydramind.control.session_service import (
     SessionNotFoundError,
 )
 from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateContract, GateRegistry
 from hydramind.observability import Emitter, ListObserver
 from tests.gate_facts import FixedFactEvaluator
@@ -714,7 +715,7 @@ async def test_create_session_rejects_cycle_without_persisting_or_emitting() -> 
         ),
     )
 
-    with pytest.raises(ValueError, match="cycle"):
+    with pytest.raises(WorkflowAdmissionError, match="cycle"):
         await service.create_session(cyclic, orchestration=SessionOrchestration.DECLARED)
 
     assert await store.all_ids() == []

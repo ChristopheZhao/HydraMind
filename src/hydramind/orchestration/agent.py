@@ -249,6 +249,10 @@ class OrchestratorAgent:
         last_decision: RuntimeDecision | None = None
         for _ in range(self._max_steps):
             session = await self._get_execution_session(session_id)
+            if last_decision is not None and last_decision.kind is RuntimeDecisionKind.CONTINUE:
+                # A CONTINUE is returned only for ADR-0014 D5(c) below; a stale
+                # one never reports a state another writer changed.
+                last_decision = None
             if session.status in {
                 SessionStatus.COMPLETED,
                 SessionStatus.FAILED,

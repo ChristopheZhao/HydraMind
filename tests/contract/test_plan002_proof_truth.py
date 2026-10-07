@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from hydramind.control import (
     ControlPlane,
@@ -26,6 +27,7 @@ from hydramind.control.gate_contracts import (
 )
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import gate_policy_for_task_contract
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
@@ -161,7 +163,7 @@ async def test_unsupported_obligation_rejected_before_task_effect(
             )
             admitted = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
             await agent.run_session(admitted.id)
-    except (ValueError, PlannerOutputError) as exc:
+    except (WorkflowAdmissionError, PlannerOutputError) as exc:
         error = exc
     facts = {
         "case": case,
@@ -241,7 +243,7 @@ async def test_direct_api_without_runner_cannot_admit_obligation(
     try:
         agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=None)
         await agent.start_session(orchestration=SessionOrchestration.DECLARED)
-    except ValueError as exc:
+    except WorkflowAdmissionError as exc:
         error = exc
     assert error is not None, {"containment": containment, "provider_calls": len(provider.invocations)}
     assert provider.invocations == []
@@ -309,7 +311,7 @@ async def test_duplicate_proof_producer_is_rejected_before_task_effect(tmp_path:
         (TaskContractVerifierRunner(tmp_path), TaskContractVerifierRunner(tmp_path))
     )
     control, _ = control_pair()
-    with pytest.raises(ValueError, match="producer"):
+    with pytest.raises(WorkflowAdmissionError, match="producer"):
         agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=runner)
         session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
         await agent.run_session(session.id)
@@ -357,7 +359,10 @@ async def test_semantic_rubric_declaration_is_refused_without_session_write(entr
             blueprint(TaskContract()), orchestration=SessionOrchestration.DECLARED
         )
         before = (await service.get_session(session.id)).model_dump(mode="json")
-    with pytest.raises(ValueError, match="semantic_rubric"):
+    # Goal admission parses the contract (pydantic refusal); workflow admission
+    # refuses it with its dedicated type.
+    expected: type[Exception] = ValidationError if entry == "goal-create" else WorkflowAdmissionError
+    with pytest.raises(expected, match="semantic_rubric"):
         if entry == "static-create":
             await service.create_session(declared, orchestration=SessionOrchestration.DECLARED)
         elif entry == "static-revision":
@@ -421,7 +426,11 @@ async def test_storage_only_public_admission_rejects_unproducible_obligations(ca
             await service.mark_session_running(session.id)
             session = await service.reserve_decision_round(session.id)
         before = (await service.get_session(session.id)).model_dump(mode="json")
-    with pytest.raises(ValueError, match=r"unsupported|producer"):
+    # An orchestrator revision is refused as a counted round, the rest by admission.
+    refusal: type[Exception] = (
+        OrchestratorDecisionRefusedError if entry == "goal-revision" else WorkflowAdmissionError
+    )
+    with pytest.raises(refusal, match=r"unsupported|producer"):
         if entry == "static-create":
             await service.create_session(blueprint(contract), orchestration=SessionOrchestration.DECLARED)
         elif entry == "goal-create":
@@ -459,7 +468,7 @@ async def test_actual_runner_coverage_is_required_at_each_execution_entry(
     provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload(contract))])
     control, service = control_pair()
     if entry == "direct":
-        with pytest.raises(ValueError, match="producer"):
+        with pytest.raises(WorkflowAdmissionError, match="producer"):
             OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=runner)
         assert provider.invocations == []
         return
@@ -468,14 +477,14 @@ async def test_actual_runner_coverage_is_required_at_each_execution_entry(
         before = (await service.get_session(stored.id)).model_dump(mode="json")
         # Constructor workflow is harmless; the persisted resumed workflow is not.
         agent = OrchestratorAgent(provider, control, blueprint(TaskContract()), verifier_runner=runner)
-        with pytest.raises(ValueError, match="producer"):
+        with pytest.raises(WorkflowAdmissionError, match="producer"):
             await agent.run_session(stored.id)
         assert (await service.get_session(stored.id)).model_dump(mode="json") == before
         assert provider.invocations == []
         return
     if entry == "goal-initial":
         agent = GoalDrivenOrchestratorAgent(**BUDGET, provider=provider, control=control, verifier_runner=runner)
-        with pytest.raises(ValueError, match="producer"):
+        with pytest.raises(WorkflowAdmissionError, match="producer"):
             await agent.start_goal(GoalSpec(objective="deliver artifact", quality_contract=contract.quality_contract))
         assert len(provider.invocations) == 1 and provider.invocations[0]["role"] == "planner"
         return
@@ -519,7 +528,7 @@ async def test_actual_runner_coverage_is_required_at_each_execution_entry(
     fresh_provider = MockProvider()
     resumed = GoalDrivenOrchestratorAgent(**BUDGET, provider=fresh_provider, control=ControlPlane(reopened),
         verifier_runner=runner)
-    with pytest.raises(ValueError, match="producer"):
+    with pytest.raises(WorkflowAdmissionError, match="producer"):
         await resumed.run_goal_session(stored.id)
     assert fresh_provider.invocations == []
     assert (await reopened.get_session(stored.id)).model_dump(mode="json") == before
@@ -691,6 +700,6 @@ async def test_actual_obligations_remain_forbidden_on_no_gate_nodes(kind: str) -
         workflow.nodes[0].model_copy(update={"gate_policy": BUILTIN_NO_GATE_POLICY}),
     )})
     store = InMemorySessionStore()
-    with pytest.raises(ValueError, match="NO_GATE_REQUIRED"):
+    with pytest.raises(WorkflowAdmissionError, match="NO_GATE_REQUIRED"):
         await SessionService(store).create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     assert await store.all_ids() == []

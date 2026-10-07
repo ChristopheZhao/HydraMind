@@ -34,6 +34,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.mas import AgentSpec, CollaborationProtocol, SharedWorkspace, TeamSpec
@@ -1044,7 +1045,7 @@ async def test_unknown_execution_mode_fails_closed() -> None:
             ),
     )
 
-    with pytest.raises(ValueError, match=r"execution_mode.*subagent_group"):
+    with pytest.raises(WorkflowAdmissionError, match=r"execution_mode.*subagent_group"):
         agent = OrchestratorAgent(provider=MockProvider(), control=_control(service), workflow=workflow)
         await agent.start_session(orchestration=SessionOrchestration.DECLARED)
 

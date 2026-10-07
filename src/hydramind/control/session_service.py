@@ -99,6 +99,7 @@ from hydramind.control.store import SessionStore, SessionStoreConflictError
 from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
     GoalWorkflowAdmission,
+    WorkflowAdmissionError,
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
@@ -1424,7 +1425,7 @@ class SessionService:
                 # Admission validators reject inadmissible content with ValueError.
                 admission(decision.revision)
                 validate_workflow_blueprint(decision.revision.blueprint)
-            except ValueError as exc:
+            except (ValueError, WorkflowAdmissionError) as exc:
                 raise OrchestratorDecisionRefusedError(str(exc)) from exc
             if decision.revision.goal != session.goal:
                 raise OrchestratorDecisionRefusedError(

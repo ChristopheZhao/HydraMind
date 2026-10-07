@@ -1032,6 +1032,46 @@ async def test_declared_session_completes_mechanically_without_orchestrator() ->
     assert stored.decision_rounds_used == 0
 
 
+@pytest.mark.asyncio
+async def test_continue_is_returned_only_for_budget_near_not_for_a_stale_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # O14 / ADR-0014 D5(c): a CONTINUE maps to BUDGET_NEAR, so run_session must
+    # not hand back a stale CONTINUE after another writer ended the session.
+    service = SessionService(InMemorySessionStore())
+    control = ControlPlane(service, gate_fn=_verifier_gate_fn())
+    agent = OrchestratorAgent(
+        provider=MockProvider(scripted=[ScriptedTurn(content='{"research": "done"}')]),
+        control=control,
+        workflow=WorkflowBlueprint(
+            name="declared-chain",
+            nodes=(
+                WorkflowNodeSpec(key="research", role="researcher", gate_policy=BUILTIN_NO_GATE_POLICY),
+                WorkflowNodeSpec(
+                    key="write",
+                    role="writer",
+                    requires=("research",),
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                ),
+            ),
+        ),
+    )
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    commit = control.consume_execution_outcome
+
+    async def commit_then_cancel(session_id: str, outcome: ExecutionEpisodeOutcome) -> RuntimeDecision:
+        decision = await commit(session_id, outcome)
+        assert decision.kind is RuntimeDecisionKind.CONTINUE
+        await service.cancel_session(session_id)
+        return decision
+
+    monkeypatch.setattr(control, "consume_execution_outcome", commit_then_cancel)
+    decision = await agent.run_session(session.id)
+
+    assert decision.kind is RuntimeDecisionKind.FAIL
+    assert decision_trigger(decision) is None
+
+
 # ---- mode field (D4) ----------------------------------------------------------
 
 
