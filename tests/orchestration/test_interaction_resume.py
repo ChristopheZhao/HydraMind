@@ -27,6 +27,7 @@ from hydramind.control import (
     durable_interaction_id,
 )
 from hydramind.control.interaction_state import InteractionStatus, TurnStatus
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.store import InMemorySessionStore
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
@@ -246,7 +247,7 @@ async def test_team_resumes_from_durable_state_without_replaying_node() -> None:
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     session_id = session.id
     interaction_id = durable_interaction_id(session_id, NODE_KEY)
 
@@ -342,7 +343,7 @@ async def test_recovered_turn_rejects_changed_child_request_without_side_effect(
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     session_id = session.id
     interaction_id = durable_interaction_id(session_id, NODE_KEY)
     side_effects: dict[str, int] = {}
@@ -399,7 +400,7 @@ async def test_no_resumable_interaction_starts_fresh() -> None:
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     session_id = session.id
     interaction_id = durable_interaction_id(session_id, NODE_KEY)
 
@@ -435,7 +436,7 @@ async def test_fresh_parent_reuses_all_committed_children_after_outer_commit_cra
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     side_effects: dict[str, int] = {}
 
     await _run(
@@ -481,7 +482,7 @@ async def test_fresh_parent_reuses_committed_subagent_after_outer_commit_crash()
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint(subagent=True))
+    session = await service.create_session(_blueprint(subagent=True), orchestration=SessionOrchestration.DECLARED)
     side_effects: dict[str, int] = {}
 
     await _run_subagent(

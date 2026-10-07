@@ -8,6 +8,8 @@ from hydramind.control import (
     ControlPlane,
     GoalArtifactQualityContract,
     InMemorySessionStore,
+    OrchestratorDecision,
+    OrchestratorDecisionTrigger,
     SemanticRubric,
     SemanticRubricCheck,
     SessionService,
@@ -15,6 +17,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     WorkflowRevision,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.orchestration.goal_session_state import GoalSessionState
 from hydramind.orchestration.planning import (
     ExecutionPlan,
@@ -81,10 +84,12 @@ async def test_goal_session_state_applies_delta_through_control_revision() -> No
     session = await state.create_session(
         base_plan,
         effective_execution_profile=goal_execution_profile(),
+        orchestration=SessionOrchestration.AUTONOMOUS,
     )
 
-    updated = await state.apply_plan_delta(
-        session.id,
+    await service.mark_session_running(session.id)
+    reserved = await control.reserve_decision_round(session.id)
+    updated = (await state.plan_for_session(session.id)).apply_delta(
         PlanDelta(
             add_tasks=(
                 PlanTaskSpec(
@@ -101,6 +106,19 @@ async def test_goal_session_state_applies_delta_through_control_revision() -> No
                 ),
             ),
             rationale="add writer and revise research",
+            feedback_refs=("gate://research/review",),
+        ),
+    )
+    # A plan delta reaches Control only as an admitted orchestrator decision.
+    await control.consume_orchestrator_decision(
+        session.id,
+        OrchestratorDecision(
+            round=reserved.decision_rounds_used,
+            trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY,
+            expected_base_digest=reserved.workflow_digest,
+            delta_digest="sha256:" + "d" * 64,
+            revision=updated.to_goal_workflow_proposal(),
+            reason="add writer and revise research",
             feedback_refs=("gate://research/review",),
         ),
     )
@@ -132,6 +150,7 @@ async def test_goal_session_state_rejects_corrupted_authoritative_digest() -> No
     session = await state.create_session(
         base_plan,
         effective_execution_profile=goal_execution_profile(),
+        orchestration=SessionOrchestration.AUTONOMOUS,
     )
     authoritative_blueprint = session.workflow_blueprint
     authoritative_digest = session.workflow_digest
@@ -146,7 +165,7 @@ async def test_goal_session_state_rejects_corrupted_authoritative_digest() -> No
     with pytest.raises(RuntimeError, match="authoritative goal workflow"):
         await state.plan_for_session(session.id)
     with pytest.raises(RuntimeError, match="authoritative goal workflow"):
-        await state.apply_plan_delta(session.id, PlanDelta(rationale="must reject"))
+        state.plan_from_session(await service.get_session(session.id))
 
     stored = await service.get_session(session.id)
     assert stored.workflow_blueprint != authoritative_blueprint
@@ -174,6 +193,7 @@ async def test_goal_session_direct_revision_rejects_projection_blueprint_mismatc
     session = await state.create_session(
         plan,
         effective_execution_profile=goal_execution_profile(),
+        orchestration=SessionOrchestration.AUTONOMOUS,
     )
     revised_blueprint = plan.to_blueprint().model_copy(
         update={
@@ -189,7 +209,7 @@ async def test_goal_session_direct_revision_rejects_projection_blueprint_mismatc
     )
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
-    with pytest.raises(ValueError, match="typed goal workflow revision"):
+    with pytest.raises(ValueError, match="only through an orchestrator decision"):
         await service.apply_workflow_revision(
             session.id,
             WorkflowRevision(
@@ -236,6 +256,7 @@ async def test_goal_session_restart_recovers_plan_losslessly() -> None:
     session = await first_state.create_session(
         plan,
         effective_execution_profile=goal_execution_profile(),
+        orchestration=SessionOrchestration.AUTONOMOUS,
     )
 
     restarted_service = goal_session_service(store)

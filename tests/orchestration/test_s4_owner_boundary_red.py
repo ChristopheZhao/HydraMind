@@ -25,6 +25,7 @@ from hydramind.control.interaction_state import (
     durable_interaction_id,
 )
 from hydramind.control.models import RuntimeSession
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
@@ -156,7 +157,7 @@ async def _make_control(
             profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint(team))
+    session = await service.create_session(_blueprint(team), orchestration=SessionOrchestration.DECLARED)
     return control, service, session.id
 
 

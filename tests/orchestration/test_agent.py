@@ -33,6 +33,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.mas import AgentSpec, CollaborationProtocol, SharedWorkspace, TeamSpec
@@ -216,7 +217,7 @@ async def test_run_session_drives_linear_workflow_to_completion() -> None:
     )
     agent, service = _wire(provider=backend)
 
-    session = await agent.start_session(input_payload={"topic": "abstractions"})
+    session = await agent.start_session(input_payload={"topic": "abstractions"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -247,7 +248,7 @@ async def test_orchestrator_records_completion_when_dag_exhausted() -> None:
         ]
     )
     agent, service = _wire(provider=backend)
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
 
     # Manually drive both nodes to COMPLETED through the control plane only.
     plane = agent._control
@@ -283,7 +284,7 @@ async def test_run_session_returns_clean_fail_for_terminal_session_without_nodes
     plane = ControlPlane(service)
     blueprint = WorkflowBlueprint(name="empty", nodes=())
     agent = OrchestratorAgent(provider=MockProvider(), control=plane, workflow=blueprint)
-    session = await service.create_session(blueprint)
+    session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.cancel_session(session.id)
 
@@ -301,7 +302,7 @@ async def test_run_session_returns_clean_complete_for_terminal_session_without_n
     plane = ControlPlane(service)
     blueprint = WorkflowBlueprint(name="empty", nodes=())
     agent = OrchestratorAgent(provider=MockProvider(), control=plane, workflow=blueprint)
-    session = await service.create_session(blueprint)
+    session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
 
     decision = await agent.run_session(session.id)
@@ -355,7 +356,7 @@ async def test_gate_halts_run_and_resume_continues() -> None:
         ),
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     halted = await agent.run_session(session.id)
     assert halted.kind is RuntimeDecisionKind.AWAIT_GATE
     assert halted.gate is not None
@@ -382,7 +383,7 @@ async def test_default_report_builder_parses_json_content() -> None:
     )
     agent, service = _wire(provider=backend)
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
     s = await service.get_session(session.id)
     plan_output = s.nodes["plan"].attempts[-1].output
@@ -409,7 +410,7 @@ async def test_prompts_are_rendered_and_passed_to_harness() -> None:
         }
     )
     agent, _service = _wire(provider=backend, prompts=prompts)
-    session = await agent.start_session(input_payload={"topic": "X"})
+    session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
 
     first_call = backend.invocations[0]
@@ -465,6 +466,7 @@ async def test_executor_prompt_receives_opted_in_memory_context() -> None:
     session = await agent.start_session(
         input_payload={"topic": "X"},
         metadata={"memory_context": policy.model_dump(mode="json")},
+        orchestration=SessionOrchestration.DECLARED,
     )
     await agent.run_session(session.id)
 
@@ -496,7 +498,7 @@ async def test_executor_prompt_requires_memory_policy_opt_in() -> None:
         memory_retriever=StoreMemoryContextRetriever(store),
     )
 
-    session = await agent.start_session(input_payload={"topic": "X"})
+    session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
 
     assert json.loads(backend.invocations[0]["messages"][0].content) == {}
@@ -516,7 +518,7 @@ async def test_missing_prompt_uses_builtin_prompt_fallback() -> None:
         ),
     )
 
-    session = await agent.start_session(input_payload={"topic": "X"})
+    session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
 
     first_call = backend.invocations[0]
@@ -537,7 +539,7 @@ async def test_unresolved_tool_calls_fail_session() -> None:
         ]
     )
     agent, service = _wire(provider=backend)
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.FAIL
@@ -579,7 +581,7 @@ async def test_tool_runner_executes_calls_and_feeds_results_back(tmp_path) -> No
         tool_runner=tools,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
 
     assert (tmp_path / "node" / "output.json").exists()
@@ -667,7 +669,7 @@ async def test_tool_drain_executes_identical_new_calls_with_distinct_request_ids
         emitter=Emitter([observer]),
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -756,7 +758,7 @@ async def test_tool_drain_keeps_distinct_intents_separate(tmp_path) -> None:
         tool_runner=tools,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -832,7 +834,7 @@ async def test_tool_drain_does_not_reuse_failed_result(tmp_path) -> None:
         tool_runner=tools,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -898,7 +900,7 @@ async def test_tool_result_trace_is_redacted_without_changing_model_input(tmp_pa
         emitter=Emitter([observer]),
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
 
     tool_message = backend.invocations[1]["messages"][-1]
@@ -983,7 +985,7 @@ async def test_tool_runner_records_failed_tool_execution_in_ledger(tmp_path) -> 
         tool_runner=tools,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     ledger = stored.nodes["plan"].latest_attempt().tool_executions
@@ -1004,7 +1006,7 @@ async def test_max_steps_guard_raises() -> None:
         workflow=_linear_blueprint(),
         max_steps=0,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     with pytest.raises(RuntimeError, match="max_steps"):
         await agent.run_session(session.id)
 
@@ -1039,7 +1041,7 @@ async def test_unknown_execution_mode_fails_closed() -> None:
 
     with pytest.raises(ValueError, match=r"execution_mode.*subagent_group"):
         agent = OrchestratorAgent(provider=MockProvider(), control=_control(service), workflow=workflow)
-        await agent.start_session()
+        await agent.start_session(orchestration=SessionOrchestration.DECLARED)
 
     assert await store.all_ids() == []
 
@@ -1106,7 +1108,7 @@ async def test_subagent_tool_call_records_child_origin(tmp_path) -> None:
         emitter=Emitter([observer]),
     )
 
-    session = await agent.start_session(input_payload={"task": "write child output"})
+    session = await agent.start_session(input_payload={"task": "write child output"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     parent_attempt = stored.nodes["delegate"].latest_attempt()
@@ -1188,7 +1190,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
         emitter=Emitter([observer]),
     )
 
-    session = await agent.start_session(input_payload={"topic": "native MAS"})
+    session = await agent.start_session(input_payload={"topic": "native MAS"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     output = stored.nodes["collaborate"].latest_attempt().output
@@ -1256,7 +1258,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
 async def test_run_returns_complete_when_already_done() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content="{}"), ScriptedTurn(content="{}")])
     agent, _service = _wire(provider=backend)
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     first = await agent.run_session(session.id)
     assert first.kind is RuntimeDecisionKind.COMPLETE
     again = await agent.run_session(session.id)
@@ -1280,7 +1282,7 @@ async def test_subagent_path_stamps_speaker_name_and_threads_context() -> None:
             ),
         ),
     )
-    session = await agent.start_session(input_payload={"task": "review"})
+    session = await agent.start_session(input_payload={"task": "review"}, orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
 
     invocation = provider.invocations[-1]
@@ -1326,7 +1328,7 @@ async def test_run_session_loop_invokes_expired_turn_lease_recovery() -> None:
         workflow=_linear_blueprint(),
     )
 
-    session = await agent.start_session(input_payload={"topic": "abstractions"})
+    session = await agent.start_session(input_payload={"topic": "abstractions"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -1356,7 +1358,7 @@ async def test_expired_turn_lease_becomes_resumable_through_run_session() -> Non
     plane = ControlPlane(service)
     agent = OrchestratorAgent(provider=backend, control=plane, workflow=_linear_blueprint())
 
-    session = await agent.start_session(input_payload={"topic": "X"})
+    session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
     interaction_id = durable_interaction_id(session.id, "plan")
     # WP4d (G-02): the interaction kind is the admitted node's — ``plan`` is a
     # plain node, so the prior attempt's interaction is a sub-agent one; lease

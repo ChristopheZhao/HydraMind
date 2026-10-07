@@ -106,14 +106,14 @@ def build_goal_runtime_bundle(
     memory_store_path: str | Path | None = None,
     memory_retriever: MemoryContextRetriever | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
 ) -> GoalRuntimeBundle:
     if env_file is not None:
         load_env_file(env_file)
     if memory_store is None and memory_store_kind is None and memory_store_path is not None:
         raise ValueError("--memory-store-path requires --memory-store")
     resolved_max_tool_rounds = max_tool_rounds if max_tool_rounds is not None else 4
-    resolved_max_auto_repairs = max_auto_repairs if max_auto_repairs is not None else 1
     resolved_memory_store_kind = memory_store_kind
     if (
         memory_store is None
@@ -131,7 +131,8 @@ def build_goal_runtime_bundle(
             str(Path(memory_store_path)) if memory_store_path is not None else None
         ),
         max_tool_rounds=resolved_max_tool_rounds,
-        max_auto_repairs=resolved_max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
     memory_runtime = build_goal_memory_runtime(
         emitter=emitter,
@@ -173,7 +174,6 @@ def build_goal_runtime_bundle(
         tool_provider=tool_runtime.tools,
         tool_runner=tool_runtime.tools,
         verifier_runner=verifier_runner,
-        max_repair_attempts=resolved_max_auto_repairs,
         emitter=memory_runtime.emitter,
         memory_retriever=memory_runtime.memory_retriever,
         max_tool_rounds=resolved_max_tool_rounds,

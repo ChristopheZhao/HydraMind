@@ -29,7 +29,12 @@ from hydramind.control.models import (
     RuntimeSession,
     WorkflowBlueprint,
 )
-from hydramind.control.states import ExecutionLeaseMode, NodeStatus, SessionStatus
+from hydramind.control.states import (
+    ExecutionLeaseMode,
+    NodeStatus,
+    SessionOrchestration,
+    SessionStatus,
+)
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.harness.base import ModelHint
 from hydramind.harness.provider import ModelProvider
@@ -215,11 +220,13 @@ class OrchestratorAgent:
     async def start_session(
         self,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeSession:
         return await self._control.service.create_session(
             self._workflow,
+            orchestration=orchestration,
             input_payload=input_payload,
             metadata=metadata,
             effective_execution_profile=self._effective_execution_profile,
@@ -289,12 +296,16 @@ class OrchestratorAgent:
                 session = await self._get_execution_session(session_id)
 
             ready = self._graph.ready_nodes(session)
+            if not ready and session.orchestration is SessionOrchestration.AUTONOMOUS:
+                # ADR-0014 D5(a): an autonomous session never completes
+                # mechanically; the caller invokes the orchestrator.
+                return self._ready_set_empty(session)
             if not ready:
                 # DAG exhausted while RUNNING (no pending gate, no failure): the
                 # orchestrator DECIDES no work remains and RECORDS session
                 # completion via control (ADR-0008). DAG readiness is a declared
                 # structural recipe (config), not a control-made decision.
-                proposal = self._session_completion_proposal(session)
+                proposal = self.session_completion_proposal(session)
                 return await self._control.consume_session_transition_proposal(
                     session_id,
                     proposal,
@@ -384,6 +395,10 @@ class OrchestratorAgent:
             )
             if last_decision.kind is not RuntimeDecisionKind.CONTINUE:
                 return last_decision
+            if _decision_budget_near(session):
+                # ADR-0014 D5(c): yield after the node return so the caller
+                # invokes the orchestrator while rounds remain.
+                return last_decision
 
         raise RuntimeError(
             f"orchestrator hit max_steps={self._max_steps} without completing session {session_id}"
@@ -402,6 +417,25 @@ class OrchestratorAgent:
         return await self.run_session(session_id)
 
     # ---- internal ----------------------------------------------------------
+
+    @staticmethod
+    def _ready_set_empty(session: RuntimeSession) -> RuntimeDecision:
+        in_flight = [
+            node.key
+            for node in session.nodes.values()
+            if node.status in {NodeStatus.RUNNING, NodeStatus.PENDING_GATE}
+        ]
+        if in_flight:
+            raise RuntimeError(
+                f"session {session.id} has no ready node but in-flight nodes {in_flight}"
+            )
+        last = max(session.nodes.values(), key=lambda node: node.updated_at, default=None)
+        return RuntimeDecision(
+            kind=RuntimeDecisionKind.READY_SET_EMPTY,
+            session_id=session.id,
+            node_key=last.key if last is not None else "",
+            node_status=last.status if last is not None else NodeStatus.QUEUED,
+        )
 
     async def _get_execution_session(self, session_id: str) -> RuntimeSession:
         session = await self._control.service.get_session(session_id)
@@ -466,7 +500,7 @@ class OrchestratorAgent:
         return dict(attempt.output)
 
     @classmethod
-    def _session_completion_proposal(
+    def session_completion_proposal(
         cls,
         session: RuntimeSession,
     ) -> SessionTransitionProposal:
@@ -537,3 +571,10 @@ class OrchestratorAgent:
         )
         outcome = await self._execution_harness.run_episode(request)
         return outcome
+
+
+def _decision_budget_near(session: RuntimeSession) -> bool:
+    remaining = session.decision_rounds_remaining
+    profile = session.effective_execution_profile
+    threshold = profile.decision_rounds_threshold if profile is not None else None
+    return remaining is not None and threshold is not None and remaining <= threshold

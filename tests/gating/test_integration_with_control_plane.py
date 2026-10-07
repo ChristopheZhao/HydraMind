@@ -30,6 +30,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import (
     GateContract,
     GateRegistry,
@@ -122,7 +123,7 @@ async def test_schema_pass_then_human_review_uses_one_bound_profile() -> None:
         profile_ref="test.schema-and-review",
     )
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint(_policy(registry)))
+    session = await service.create_session(_blueprint(_policy(registry)), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
 
     draft = await _consume(
@@ -165,7 +166,7 @@ async def test_schema_failure_persists_typed_feedback_then_revises() -> None:
         profile_ref="test.schema",
     )
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_blueprint(_policy(registry)))
+    session = await service.create_session(_blueprint(_policy(registry)), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
 
     bad = await _consume(plane, session.id, node_key="draft", output={})
@@ -241,7 +242,8 @@ async def test_coordinator_arbitration_is_gate_authorized(
                     gate_policy=_policy(registry),
                 ),
             ),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
 

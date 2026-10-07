@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -42,7 +42,11 @@ from hydramind.control.states import (
     EffectRequestStatus,
     ExecutionLeaseMode,
     GateOutcome,
+    NodeResolution,
     NodeStatus,
+    OrchestratorDecisionKind,
+    OrchestratorDecisionTrigger,
+    SessionOrchestration,
     SessionStatus,
     ToolExecutionStatus,
 )
@@ -98,13 +102,31 @@ class EffectiveExecutionProfile(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
 
+    # v2 (ADR-0014 M1): max_auto_repairs replaced by the decision-round budget.
+    # Persisted v1 profiles carry max_auto_repairs and fail validation (closed).
+    identity_version: Literal["2"] = "2"
     external_prompt_identity: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     enable_episodic_memory: bool | None = None
     enable_agent_memory: bool | None = None
     memory_store_kind: str | None = None
     memory_store_path: str | None = None
     max_tool_rounds: int | None = Field(default=None, ge=1)
-    max_auto_repairs: int | None = Field(default=None, ge=0)
+    max_decision_rounds: int | None = Field(default=None, ge=1)
+    decision_rounds_threshold: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_decision_budget(self) -> EffectiveExecutionProfile:
+        if (self.max_decision_rounds is None) != (self.decision_rounds_threshold is None):
+            raise ValueError(
+                "max_decision_rounds and decision_rounds_threshold are set together"
+            )
+        if (
+            self.max_decision_rounds is not None
+            and self.decision_rounds_threshold is not None
+            and self.decision_rounds_threshold >= self.max_decision_rounds
+        ):
+            raise ValueError("decision_rounds_threshold must be below max_decision_rounds")
+        return self
 
     @property
     def canonical_identity(self) -> str:
@@ -479,10 +501,33 @@ class IdempotencyRecord(BaseModel):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
+class OrchestratorDecisionFact(BaseModel):
+    """Durable session-level record of one admitted orchestrator decision.
+
+    Written by Control in the same put as the blueprint change, gate
+    resolution or session transition it records (ADR-0014 D3a).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    actor: str = Field(min_length=1)
+    kind: OrchestratorDecisionKind
+    round: int = Field(ge=1)
+    trigger: OrchestratorDecisionTrigger
+    delta_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    base_workflow_digest: str | None = None
+    result_workflow_digest: str
+    node_key: str | None = None
+    resolution: NodeResolution | None = None
+    gate_decision_id: str | None = None
+    decided_at: datetime = Field(default_factory=_utc_now)
+
+
 class RuntimeSession(BaseModel):
     """Session-level Source of Truth. Mutated only by SessionService."""
 
     id: str = Field(default_factory=lambda: _new_id("sess"))
+    orchestration: SessionOrchestration
     workflow_name: str
     workflow_version: str = "1"
     workflow_blueprint: WorkflowBlueprint
@@ -499,14 +544,20 @@ class RuntimeSession(BaseModel):
     created_at: datetime = Field(default_factory=_utc_now)
     updated_at: datetime = Field(default_factory=_utc_now)
     metadata: dict[str, Any] = Field(default_factory=dict)
-    auto_repair_attempts_used: int = Field(
+    decision_rounds_used: int = Field(
         default=0,
         ge=0,
         description=(
-            "Durable, control-owned count of auto-repair attempts consumed for "
-            "this session. Caps runtime repair behavior across worker restarts; "
-            "kept separate from planner JSON diagnostics. Only SessionService "
-            "mutates this (S4b)."
+            "Durable, control-owned count of orchestrator decision rounds "
+            "reserved for this session, admitted or refused (ADR-0014 D7). "
+            "Only SessionService mutates this."
+        ),
+    )
+    orchestrator_decisions: list[OrchestratorDecisionFact] = Field(
+        default_factory=list,
+        description=(
+            "Admitted orchestrator decision facts, one per admitted round. "
+            "Only SessionService appends, in the same put as the change it records."
         ),
     )
     processed_idempotency_keys: dict[str, IdempotencyRecord] = Field(
@@ -537,6 +588,13 @@ class RuntimeSession(BaseModel):
         ),
     )
     committed_session_transition: SessionTransitionCommit | None = None
+
+    @property
+    def decision_rounds_remaining(self) -> int | None:
+        profile = self.effective_execution_profile
+        if profile is None or profile.max_decision_rounds is None:
+            return None
+        return max(0, profile.max_decision_rounds - self.decision_rounds_used)
 
 
 class GateDecisionInput(BaseModel):
@@ -579,13 +637,24 @@ class GoalWorkflowProposal(BaseModel):
     plan_annotations: dict[str, Any] = Field(default_factory=dict)
 
 
-class GoalWorkflowRevision(BaseModel):
-    """Atomic revision of a goal-backed session's authoritative workflow."""
+class OrchestratorDecision(BaseModel):
+    """Typed orchestrator output for one reserved round, applied by Control.
 
-    model_config = ConfigDict(frozen=True)
+    Control applies exactly this content in one put with its decision fact;
+    it never synthesizes a requeue, replan or completion (ADR-0014 D6).
+    """
 
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    round: int = Field(ge=1)
+    trigger: OrchestratorDecisionTrigger
     expected_base_digest: str
-    proposal: GoalWorkflowProposal
+    delta_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    revision: GoalWorkflowProposal | None = None
+    complete: SessionTransitionProposal | None = None
+    gate_id: str | None = None
+    resolution: NodeResolution | None = None
+    human_decision: GateDecisionInput | None = None
     reason: str = ""
     feedback_refs: tuple[str, ...] = ()
 

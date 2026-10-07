@@ -10,7 +10,7 @@ from hydramind.control.models import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.states import NodeStatus, SessionStatus
+from hydramind.control.states import NodeStatus, SessionOrchestration, SessionStatus
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import GraphCycleError, WorkflowGraph
 
@@ -85,6 +85,7 @@ def test_ready_nodes_respects_requires() -> None:
             "r": NodeState(key="r", status=NodeStatus.QUEUED),
             "merge": NodeState(key="merge", status=NodeStatus.QUEUED),
         },
+        orchestration=SessionOrchestration.DECLARED,
     )
     assert g.ready_nodes(session) == ["l", "r"]
 
@@ -102,6 +103,7 @@ def test_ready_nodes_returns_merge_when_both_branches_done() -> None:
             "r": NodeState(key="r", status=NodeStatus.COMPLETED),
             "merge": NodeState(key="merge", status=NodeStatus.QUEUED),
         },
+        orchestration=SessionOrchestration.DECLARED,
     )
     assert g.ready_nodes(session) == ["merge"]
 
@@ -118,5 +120,6 @@ def test_ready_nodes_empty_when_all_done() -> None:
             "b": NodeState(key="b", status=NodeStatus.COMPLETED),
             "c": NodeState(key="c", status=NodeStatus.COMPLETED),
         },
+        orchestration=SessionOrchestration.DECLARED,
     )
     assert g.ready_nodes(session) == []

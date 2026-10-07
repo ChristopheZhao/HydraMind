@@ -138,10 +138,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="override per-node tool-call drain budget (default: 4 — raise for complex single-task goals)",
     )
     goal.add_argument(
-        "--max-auto-repairs",
+        "--max-decision-rounds",
         type=int,
         default=None,
-        help="override per-session bounded verifier-feedback auto-repair budget (default: 1)",
+        help="required orchestrator decision-round budget for the autonomous session",
+    )
+    goal.add_argument(
+        "--decision-rounds-threshold",
+        type=int,
+        default=None,
+        help="required k: re-invoke the orchestrator after each node once rounds left <= k",
     )
     goal.add_argument(
         "--trace-path",
@@ -459,11 +465,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     goal_once.add_argument(
-        "--max-auto-repairs",
+        "--max-decision-rounds",
         type=int,
         default=None,
         help=(
-            "assert the admitted verifier-feedback auto-repair budget; omission "
+            "assert the admitted orchestrator decision-round budget; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_once.add_argument(
+        "--decision-rounds-threshold",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted decision-round threshold k; omission "
             "uses the admitted value"
         ),
     )
@@ -562,11 +577,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     goal_loop.add_argument(
-        "--max-auto-repairs",
+        "--max-decision-rounds",
         type=int,
         default=None,
         help=(
-            "assert the admitted verifier-feedback auto-repair budget; omission "
+            "assert the admitted orchestrator decision-round budget; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_loop.add_argument(
+        "--decision-rounds-threshold",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted decision-round threshold k; omission "
             "uses the admitted value"
         ),
     )
@@ -684,11 +708,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     goal_daemon.add_argument(
-        "--max-auto-repairs",
+        "--max-decision-rounds",
         type=int,
         default=None,
         help=(
-            "assert the admitted verifier-feedback auto-repair budget; omission "
+            "assert the admitted orchestrator decision-round budget; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_daemon.add_argument(
+        "--decision-rounds-threshold",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted decision-round threshold k; omission "
             "uses the admitted value"
         ),
     )

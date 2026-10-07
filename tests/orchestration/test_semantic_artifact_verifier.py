@@ -23,7 +23,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.states import DecisionAction
+from hydramind.control.states import DecisionAction, SessionOrchestration
 from hydramind.control.verifier_contracts import (
     expected_verifier_profile,
     persisted_contract_provenance,
@@ -129,6 +129,7 @@ def _session(contract: TaskContract) -> RuntimeSession:
         workflow_name="semantic-judge",
         workflow_blueprint=blueprint,
         workflow_digest=workflow_blueprint_digest(blueprint),
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

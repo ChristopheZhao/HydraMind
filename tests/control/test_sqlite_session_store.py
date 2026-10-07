@@ -25,6 +25,7 @@ from hydramind.control import (
     durable_interaction_id,
 )
 from hydramind.control.interaction_state import TurnStatus
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 
 
@@ -73,7 +74,7 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
     store = SqliteSessionStore(db_path)
     service = SessionService(store)
 
-    created = await service.create_session(_team_blueprint(), input_payload={"topic": "x"})
+    created = await service.create_session(_team_blueprint(), input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(created.id)
     plane = ControlPlane(service)
     interaction_id = durable_interaction_id(created.id, "plan")
@@ -115,7 +116,7 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
 async def test_sqlite_session_store_rejects_stale_session_versions(tmp_path) -> None:
     store = SqliteSessionStore(tmp_path / "sessions.sqlite")
     service = SessionService(store)
-    created = await service.create_session(_blueprint())
+    created = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     first = await store.get(created.id)
     second = await store.get(created.id)
     assert first is not None
@@ -139,7 +140,7 @@ async def test_sqlite_session_store_rejects_stale_session_versions(tmp_path) -> 
 async def test_sqlite_session_store_delete_and_missing(tmp_path) -> None:
     store = SqliteSessionStore(tmp_path / "sessions.sqlite")
     service = SessionService(store)
-    created = await service.create_session(_blueprint())
+    created = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
 
     await store.delete(created.id)
 
@@ -151,7 +152,7 @@ async def test_sqlite_session_store_supports_memory_database() -> None:
     store = SqliteSessionStore(":memory:")
     service = SessionService(store)
 
-    created = await service.create_session(_blueprint())
+    created = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     reloaded = await store.get(created.id)
 
     assert reloaded is not None
@@ -161,7 +162,7 @@ async def test_sqlite_session_store_supports_memory_database() -> None:
 async def test_sqlite_round_trip_preserves_gate_result_identity(tmp_path) -> None:
     db_path = tmp_path / "gate-results.sqlite"
     service = SessionService(SqliteSessionStore(db_path))
-    session = await service.create_session(_halt_blueprint())
+    session = await service.create_session(_halt_blueprint(), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service)
     execution = await plane.open_node_execution(
         session.id,
@@ -220,7 +221,8 @@ async def test_sqlite_round_trip_preserves_session_transition_evidence(
                     gate_policy=BUILTIN_NO_GATE_POLICY,
                 ),
             ),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     registry = GateRegistry(
         profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,

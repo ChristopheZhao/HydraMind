@@ -15,7 +15,9 @@ from hydramind.control import (
     GateDecisionInput,
     GateVerdict,
     InMemorySessionStore,
+    NodeResolution,
     NodeStatus,
+    OrchestratorDecisionTrigger,
     RuntimeDecisionKind,
     SessionService,
     SessionStatus,
@@ -23,6 +25,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
 from hydramind.harness import ToolCall
 from hydramind.harness.base import StopReason
@@ -42,7 +45,7 @@ from hydramind.orchestration import (
     StoreMemoryContextRetriever,
     TaskContractVerifierRunner,
 )
-from hydramind.orchestration.goal_repair import ReplanNodeFacts
+from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.planning_contracts import (
     recover_goal_execution_plan,
     with_goal_expected_artifacts,
@@ -51,7 +54,19 @@ from hydramind.orchestration.planning_contracts import (
 from hydramind.orchestration.planning_payloads import plan_name
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import ToolContext, build_default_tool_registry
-from tests.goal_control import goal_execution_profile, goal_session_service
+from tests.goal_control import (
+    GOAL_DECISION_ROUNDS_THRESHOLD,
+    GOAL_MAX_DECISION_ROUNDS,
+    goal_execution_profile,
+    goal_session_service,
+    human_review_gate_fn,
+)
+
+# Test-supplied decision budget (ADR-0014 D7); src has no default.
+BUDGET = {
+    "max_decision_rounds": GOAL_MAX_DECISION_ROUNDS,
+    "decision_rounds_threshold": GOAL_DECISION_ROUNDS_THRESHOLD,
+}
 
 
 def _verifier_gate_fn():
@@ -91,12 +106,29 @@ class StubGoalPlanner:
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan
+        del goal, current_plan, node_facts
+        return self._settle(decision, feedback)
+
+    @staticmethod
+    def _settle(
+        decision: DecisionRequest | None,
+        feedback: tuple[str, ...],
+    ) -> PlanDelta:
+        """Complete on an empty ready set; fail the session on a failed check."""
+
+        trigger = decision.trigger if decision is not None else None
         return PlanDelta(
-            rationale="stub planner does not mutate the plan",
+            rationale="stub orchestrator does not mutate the plan",
             feedback_refs=feedback,
+            complete=trigger is OrchestratorDecisionTrigger.READY_SET_EMPTY,
+            resolution=(
+                NodeResolution.FAIL_SESSION
+                if trigger is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
+                else None
+            ),
         )
 
     @staticmethod
@@ -136,9 +168,12 @@ class FeedbackReplanPlanner(StubGoalPlanner):
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
         del goal, current_plan
+        if decision is None or decision.trigger is not OrchestratorDecisionTrigger.HUMAN_REPLAN:
+            return self._settle(decision, feedback)
         self.feedback_seen = feedback
         return PlanDelta(
             add_tasks=(
@@ -160,9 +195,12 @@ class UpdateResearchPlanner(StubGoalPlanner):
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
         del goal, current_plan
+        if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
+            return self._settle(decision, feedback)
         return PlanDelta(
             update_tasks=(
                 PlanTaskSpec(
@@ -173,6 +211,7 @@ class UpdateResearchPlanner(StubGoalPlanner):
             ),
             rationale="revise research task",
             feedback_refs=feedback,
+            resolution=NodeResolution.REDO,
         )
 
 
@@ -186,11 +225,15 @@ class ArtifactRepairPlanner(StubGoalPlanner):
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
         del goal, current_plan
+        if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
+            return self._settle(decision, feedback)
         self.feedback_seen = feedback
         return PlanDelta(
+            resolution=NodeResolution.REDO,
             update_tasks=(
                 PlanTaskSpec(
                     key="work",
@@ -231,7 +274,8 @@ class RequiredToolRoutingPlanner(StubGoalPlanner):
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
         self.feedback_seen = feedback
         # Deterministic routing: when feedback names a missing required tool that
@@ -267,9 +311,72 @@ class RequiredToolRoutingPlanner(StubGoalPlanner):
                     ),
                     feedback_refs=feedback,
                 )
+        return self._settle(decision, feedback)
+
+
+class NoResolutionPlanner(StubGoalPlanner):
+    """Answers every round with an empty delta and no resolution."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def revise_plan(
+        self,
+        goal: GoalSpec,
+        current_plan: ExecutionPlan,
+        feedback: tuple[str, ...] = (),
+        *,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
+    ) -> PlanDelta:
+        del goal, current_plan, node_facts, decision
+        self.calls += 1
+        return PlanDelta(rationale="no resolution", feedback_refs=feedback)
+
+
+class AddWriterPlanner(StubGoalPlanner):
+    """Adds a writer the first time the ready set is empty, then completes."""
+
+    async def revise_plan(
+        self,
+        goal: GoalSpec,
+        current_plan: ExecutionPlan,
+        feedback: tuple[str, ...] = (),
+        *,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
+    ) -> PlanDelta:
+        del goal, node_facts
+        if any(task.key == "write" for task in current_plan.tasks):
+            return self._settle(decision, feedback)
         return PlanDelta(
-            rationale="stub planner does not mutate the plan",
-            feedback_refs=feedback,
+            add_tasks=(
+                PlanTaskSpec(key="write", role="writer", requires=("research",)),
+            ),
+            rationale="writer added after research returned",
+        )
+
+
+class ReplaceResearchPlanner(StubGoalPlanner):
+    """Replaces a research task whose delivery check failed."""
+
+    async def revise_plan(
+        self,
+        goal: GoalSpec,
+        current_plan: ExecutionPlan,
+        feedback: tuple[str, ...] = (),
+        *,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
+    ) -> PlanDelta:
+        del goal, current_plan, node_facts
+        if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
+            return self._settle(decision, feedback)
+        return PlanDelta(
+            remove_task_keys=("research",),
+            update_tasks=(PlanTaskSpec(key="write", role="writer"),),
+            rationale="research no longer required",
+            resolution=NodeResolution.REPLACE,
         )
 
 
@@ -295,6 +402,7 @@ async def test_goal_driven_run_completes_without_workflow_yaml() -> None:
     service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
@@ -324,6 +432,7 @@ async def test_goal_driven_executor_receives_opted_in_memory_context() -> None:
     service = goal_session_service()
     backend = MockProvider(scripted=[ScriptedTurn(content='{"done": true}')])
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
@@ -371,6 +480,7 @@ async def test_goal_without_available_tools_exposes_no_default_tools(tmp_path) -
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
     )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
@@ -407,6 +517,7 @@ async def test_goal_tools_are_limited_to_declared_task_scope(tmp_path) -> None:
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
     )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
@@ -452,6 +563,7 @@ async def test_goal_verifier_runner_passes_expected_artifact(tmp_path) -> None:
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
     )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(
             service,
@@ -494,6 +606,7 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
     )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(
             service,
@@ -522,10 +635,16 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
 
     gate = session.nodes["work"].latest_gate()
     output = session.nodes["work"].latest_attempt().output
-    assert session.status is SessionStatus.WAITING_GATE
+    # ADR-0014 D5(b)/D6: the failed delivery check goes to the orchestrator,
+    # whose typed resolution (stub: fail_session) Control applies.
+    assert session.status is SessionStatus.FAILED
     assert gate is not None
     assert gate.name == "verifier_feedback"
     assert gate.result.verdict is GateVerdict.REQUIRES_DECISION
+    assert gate.decision is not None
+    assert gate.decision.action is DecisionAction.REJECT
+    assert gate.decision.actor == "orchestrator"
+    assert gate.decision.payload["resolution"] == "fail_session"
     assert output["_verifier_results"][0]["proof_status"] == "failed"
     assert output["_feedback"][0]["suggested_action"] == "revise"
 
@@ -534,20 +653,22 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
 async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
     service = goal_session_service()
     planner = FeedbackReplanPlanner()
+    write_turn = ScriptedTurn(
+        content="",
+        tool_calls=(
+            ToolCall(
+                id="tool-1",
+                name="artifact.write_text",
+                arguments={"path": "reports/done.txt", "content": "ok"},
+            ),
+        ),
+        stop_reason=StopReason.TOOL_USE,
+    )
     backend = MockProvider(
         scripted=[
+            write_turn,
             ScriptedTurn(content='{"draft": "v1"}'),
-            ScriptedTurn(
-                content="",
-                tool_calls=(
-                    ToolCall(
-                        id="tool-1",
-                        name="artifact.write_text",
-                        arguments={"path": "reports/done.txt", "content": "ok"},
-                    ),
-                ),
-                stop_reason=StopReason.TOOL_USE,
-            ),
+            write_turn,
             ScriptedTurn(content='{"done": true}'),
             ScriptedTurn(content='{"reviewed": true}'),
         ]
@@ -557,17 +678,14 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
     )
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
-        control=ControlPlane(
-            service,
-            gate_fn=_verifier_gate_fn(),
-        ),
+        # A human-review gate on "work" (REQUIRES_DECISION, no delivery check)
+        # is surfaced to the operator; the operator's REPLAN is a human round.
+        control=ControlPlane(service, gate_fn=human_review_gate_fn("work")),
         planner=planner,
         tool_provider=tools,
         tool_runner=tools,
         verifier_runner=TaskContractVerifierRunner(tmp_path),
-        # Exercise the MANUAL external-decision REPLAN path: disable the
-        # agent-driven auto-repair loop so the gate is surfaced to the operator.
-        max_repair_attempts=0,
+        **BUDGET,
     )
     session = await agent.start_goal(
         GoalSpec(
@@ -595,6 +713,7 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
         GateDecisionInput(
             gate_id=halted.gate.id,
             action=DecisionAction.REPLAN,
+            actor="operator",
             payload={"feedback": "operator requested a review step"},
         ),
     )
@@ -606,7 +725,11 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
     assert stored.nodes["review"].latest_attempt().output == {"reviewed": True}
     assert recover_goal_execution_plan(stored).tasks[1].key == "review"
     assert "operator requested a review step" in planner.feedback_seen
-    assert any("missing expected artifact" in item for item in planner.feedback_seen)
+    assert "human_review: human review required" in planner.feedback_seen
+    replan_fact = stored.orchestrator_decisions[1]
+    assert replan_fact.trigger is OrchestratorDecisionTrigger.HUMAN_REPLAN
+    assert replan_fact.actor == "operator"
+    assert stored.nodes["work"].gates[0].decision.action is DecisionAction.REPLAN
 
 
 @pytest.mark.asyncio
@@ -643,7 +766,7 @@ async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
         tool_provider=tools,
         tool_runner=tools,
         verifier_runner=TaskContractVerifierRunner(tmp_path),
-        max_repair_attempts=1,
+        **BUDGET,
     )
 
     session = await agent.run_goal(
@@ -667,8 +790,9 @@ async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
     assert session.status is SessionStatus.COMPLETED
     assert len(work.attempts) == 2
     assert first_gate.decision is not None
-    assert first_gate.decision.action is DecisionAction.REPLAN
+    assert first_gate.decision.action is DecisionAction.REVISE
     assert first_gate.decision.actor == "orchestrator"
+    assert first_gate.decision.payload["resolution"] == "redo"
     assert "missing expected artifact" in planner.feedback_seen[0]
     assert (tmp_path / "reports" / "done.txt").exists()
     assert (
@@ -704,29 +828,24 @@ async def test_goal_admission_rejects_required_tools_until_typed_contract() -> N
         await service.create_goal_session(
             proposal,
             effective_execution_profile=goal_execution_profile(),
+            orchestration=SessionOrchestration.AUTONOMOUS,
         )
 
 
 @pytest.mark.asyncio
-async def test_agent_declines_repair_surfaces_gate(tmp_path) -> None:
-    # When the planner AGENT returns an empty delta, it has decided NOT to
-    # repair: the verifier-failure gate is surfaced for an external/human
-    # decision instead of looping (ADR-0008: the decision is the agent's).
+async def test_decision_without_resolution_is_refused_and_exhausts_budget(tmp_path) -> None:
+    # ADR-0014 D6: an orchestrator output without a resolution for the failed
+    # node is refused with zero writes and still consumes its reserved round;
+    # exhaustion ends in FAILED, never AWAIT_GATE and never complete.
     service = goal_session_service()
-    backend = MockProvider(
-        scripted=[
-            ScriptedTurn(content='{"done": false}'),
-        ]
-    )
+    planner = NoResolutionPlanner()
+    backend = MockProvider(scripted=[ScriptedTurn(content='{"done": false}')])
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
-        control=ControlPlane(
-            service,
-            gate_fn=_verifier_gate_fn(),
-        ),
-        planner=StubGoalPlanner(),
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
+        planner=planner,
         verifier_runner=TaskContractVerifierRunner(tmp_path),
-        max_repair_attempts=1,
     )
 
     session = await agent.run_goal(
@@ -745,17 +864,21 @@ async def test_agent_declines_repair_surfaces_gate(tmp_path) -> None:
     )
 
     work = session.nodes["work"]
-    assert session.status is SessionStatus.WAITING_GATE
-    # The empty-delta decision surfaces the gate without an extra attempt.
+    assert session.status is SessionStatus.FAILED
+    assert "decision budget exhausted" in (session.error_message or "")
+    assert planner.calls == GOAL_MAX_DECISION_ROUNDS - 1
+    assert session.decision_rounds_used == GOAL_MAX_DECISION_ROUNDS
+    # Only the initial plan was admitted; the refused rounds wrote no fact,
+    # no gate decision and no extra attempt.
+    assert [fact.round for fact in session.orchestrator_decisions] == [1]
     assert len(work.attempts) == 1
-    assert len(work.gates) == 1
     assert work.gates[0].decision is None
 
 
 @pytest.mark.asyncio
-async def test_repair_disabled_when_max_attempts_zero(tmp_path) -> None:
-    # max_repair_attempts=0 disables the agent-repair safety loop entirely:
-    # a verifier-failure gate is surfaced and no revise_plan is attempted.
+async def test_budget_exhausted_before_invocation_fails_session(tmp_path) -> None:
+    # With one round (the initial plan) the failed delivery check finds no
+    # round left: FAILED with a reason and the orchestrator is not invoked.
     service = goal_session_service()
     planner = ArtifactRepairPlanner()
     backend = MockProvider(
@@ -771,7 +894,8 @@ async def test_repair_disabled_when_max_attempts_zero(tmp_path) -> None:
         ),
         planner=planner,
         verifier_runner=TaskContractVerifierRunner(tmp_path),
-        max_repair_attempts=0,
+        max_decision_rounds=1,
+        decision_rounds_threshold=0,
     )
 
     session = await agent.run_goal(
@@ -790,10 +914,10 @@ async def test_repair_disabled_when_max_attempts_zero(tmp_path) -> None:
     )
 
     work = session.nodes["work"]
-    assert session.status is SessionStatus.WAITING_GATE
+    assert session.status is SessionStatus.FAILED
+    assert session.error_message == "orchestrator decision budget exhausted: 1 rounds used"
     assert len(work.attempts) == 1
     assert work.gates[0].decision is None
-    # The planner agent was never asked to revise (no repair decision sought).
     assert planner.feedback_seen == ()
 
 
@@ -819,6 +943,7 @@ async def test_undeclared_tool_call_fails_goal_node(tmp_path) -> None:
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
     )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=StubGoalPlanner(),
@@ -885,6 +1010,7 @@ async def test_custom_planner_tool_scope_is_rejected_before_session_persistence(
     store = InMemorySessionStore()
     service = goal_session_service(store)
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=MockProvider(),
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=HostileToolPlanner(),
@@ -907,6 +1033,7 @@ async def test_restarted_goal_agent_rejects_corrupted_authoritative_digest() -> 
     service = goal_session_service(store)
     control = ControlPlane(service, gate_fn=_verifier_gate_fn())
     creator = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=MockProvider(),
         control=control,
         planner=StubGoalPlanner(),
@@ -919,6 +1046,7 @@ async def test_restarted_goal_agent_rejects_corrupted_authoritative_digest() -> 
     )
     await store.put(corrupted)
     restarted = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=MockProvider(),
         control=control,
         planner=StubGoalPlanner(),
@@ -938,9 +1066,10 @@ async def test_goal_session_applies_plan_delta_and_runs_added_task() -> None:
         ]
     )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
-        planner=StubGoalPlanner(),
+        planner=AddWriterPlanner(),
     )
 
     session = await agent.start_goal(
@@ -951,64 +1080,59 @@ async def test_goal_session_applies_plan_delta_and_runs_added_task() -> None:
             ),
         )
     )
-    updated = await agent.apply_plan_delta(
-        session.id,
-        PlanDelta(
-            add_tasks=(
-                PlanTaskSpec(
-                    key="write",
-                    role="writer",
-                    requires=("research",),
-                ),
-            ),
-            rationale="writer added after initial plan",
-        ),
-    )
     decision = await agent.run_goal_session(session.id)
     stored = await service.get_session(session.id)
 
-    assert [task.key for task in updated.tasks] == ["research", "write"]
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert set(stored.nodes) == {"research", "write"}
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
     assert recover_goal_execution_plan(stored).tasks[1].key == "write"
+    assert [(fact.kind.value, fact.trigger.value) for fact in stored.orchestrator_decisions] == [
+        ("plan", "initial"),
+        ("revise", "ready_set_empty"),
+        ("complete", "ready_set_empty"),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_goal_plan_delta_removes_task_without_losing_node_history() -> None:
+async def test_goal_plan_delta_removes_task_without_losing_node_history(tmp_path) -> None:
     service = goal_session_service()
-    backend = MockProvider(scripted=[ScriptedTurn(content='{"report": "done"}')])
+    backend = MockProvider(
+        scripted=[
+            ScriptedTurn(content='{"research": "no proof"}'),
+            ScriptedTurn(content='{"report": "done"}'),
+        ]
+    )
     agent = GoalDrivenOrchestratorAgent(
+        **BUDGET,
         provider=backend,
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
-        planner=StubGoalPlanner(),
+        planner=ReplaceResearchPlanner(),
+        verifier_runner=TaskContractVerifierRunner(tmp_path),
     )
     session = await agent.start_goal(
         GoalSpec(
             objective="Write directly",
             suggested_tasks=(
-                PlanTaskSpec(key="research", role="researcher"),
+                PlanTaskSpec(
+                    key="research",
+                    role="researcher",
+                    contract=TaskContract(expected_artifacts=("research.txt",)),
+                ),
                 PlanTaskSpec(key="write", role="writer", requires=("research",)),
             ),
         )
     )
 
-    updated = await agent.apply_plan_delta(
-        session.id,
-        PlanDelta(
-            remove_task_keys=("research",),
-            update_tasks=(PlanTaskSpec(key="write", role="writer"),),
-            rationale="research no longer required",
-        ),
-    )
     decision = await agent.run_goal_session(session.id)
     stored = await service.get_session(session.id)
 
-    assert [task.key for task in updated.tasks] == ["write"]
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert stored.nodes["research"].status is NodeStatus.STALE
+    assert len(stored.nodes["research"].attempts) == 1
+    assert stored.nodes["research"].gates[0].decision.payload["resolution"] == "replace"
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
-    assert recover_goal_execution_plan(stored).tasks[0].key == "write"
+    assert [task.key for task in recover_goal_execution_plan(stored).tasks] == ["write"]
     assert stored.metadata["workflow_revisions"][-1]["removed_node_keys"] == [
         "research"
     ]
@@ -1029,7 +1153,7 @@ async def test_goal_plan_delta_update_requeues_changed_node_after_gate(tmp_path)
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
         planner=UpdateResearchPlanner(),
         verifier_runner=TaskContractVerifierRunner(tmp_path),
-        max_repair_attempts=0,
+        **BUDGET,
     )
     session = await agent.start_goal(
         GoalSpec(
@@ -1047,21 +1171,13 @@ async def test_goal_plan_delta_update_requeues_changed_node_after_gate(tmp_path)
         )
     )
 
-    halted = await agent.run_goal_session(session.id)
-    assert halted.kind is RuntimeDecisionKind.AWAIT_GATE
-    assert halted.gate is not None
-
-    decision = await agent.resume_goal_session(
-        session.id,
-        GateDecisionInput(
-            gate_id=halted.gate.id,
-            action=DecisionAction.REPLAN,
-            payload={"feedback": "redo research with narrower scope"},
-        ),
-    )
+    # The failed delivery check on research is resolved by the orchestrator
+    # (redo with an updated task); no human decision is needed.
+    decision = await agent.run_goal_session(session.id)
     stored = await service.get_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
+    assert stored.nodes["research"].gates[0].decision.payload["resolution"] == "redo"
     assert [
         attempt.output["research"] for attempt in stored.nodes["research"].attempts
     ] == ["v1", "v2"]
@@ -1112,7 +1228,7 @@ async def test_downstream_prompt_receives_upstream_context() -> None:
         ),
     )
 
-    session = await agent.start_session(input_payload={"topic": "X"})
+    session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -1141,7 +1257,7 @@ async def test_subagent_execution_mode_reports_through_control() -> None:
         ),
     )
 
-    session = await agent.start_session(input_payload={"topic": "HydraMind"})
+    session = await agent.start_session(input_payload={"topic": "HydraMind"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
 

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from hydramind.control import (
     GoalArtifactQualityContract,
     GoalWorkflowProposal,
+    NodeResolution,
     RuntimeSession,
     TaskContract,
     WorkflowBlueprint,
@@ -24,7 +25,7 @@ from hydramind.control.workflow_contract import (
     NodeExecutionMode as NodeExecutionMode,
 )
 from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
-from hydramind.orchestration.goal_repair import ReplanNodeFacts
+from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContextPolicy
 
 
@@ -337,10 +338,10 @@ def validate_goal_workflow_proposal(proposal: GoalWorkflowProposal) -> None:
 
 
 class PlanDelta(BaseModel):
-    """A proposed runtime plan change.
+    """One orchestrator revise decision: a plan change, ``complete``, or neither.
 
-    P0 stores the shape and validates it in tests. Later control slices can
-    authorize and persist these deltas as graph patches.
+    ``resolution`` answers an acceptance failure; Control applies it as given.
+    An empty delta is a no-change decision, never completion (ADR-0014 D1).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -350,7 +351,13 @@ class PlanDelta(BaseModel):
     update_tasks: tuple[PlanTaskSpec, ...] = ()
     rationale: str = ""
     feedback_refs: tuple[str, ...] = ()
+    complete: bool = False
+    resolution: NodeResolution | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.add_tasks or self.update_tasks or self.remove_task_keys)
 
 
 class PlannerProvider(Protocol):
@@ -364,7 +371,8 @@ class PlannerProvider(Protocol):
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta: ...
 
 

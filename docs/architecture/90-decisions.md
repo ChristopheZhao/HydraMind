@@ -182,7 +182,7 @@ its derived plan.
 
 ## ADR-0007 — Agent-native actor/message kernel; the scheduled unit is the agent interaction
 
-**Status:** Accepted (PLAN-20260604-001 / S90) · **Amended by [ADR-0013 (Centralized MAS)](#adr-0013--centralized-mas-one-orchestrator-hub-two-orchestration-modes) (2026-09-27)**
+**Status:** Accepted (PLAN-20260604-001 / S90) · **Amended by [ADR-0013 (Centralized MAS)](#adr-0013--centralized-mas-one-orchestrator-hub-two-orchestration-modes) (2026-09-27)** · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)**
 
 > Amendment note (PLAN-20260809-001 WP4a/WP4b): durability lives ONLY in
 > Control's `Durable*` models (`control/interaction_state.py`); the in-memory
@@ -251,7 +251,7 @@ control layer.
 
 ## ADR-0008 — Decision authority is the orchestrator agent; cross-cutting guarantees are layer responsibilities, not a state machine
 
-**Status:** Accepted (PLAN-20260604-001, clarifies ADR-0007)
+**Status:** Accepted (PLAN-20260604-001, clarifies ADR-0007) · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)**
 
 **Context.** While sequencing the agent-native rewrite (S91→S92) the question arose: if
 HydraMind is native multi-agent, why keep a *state machine* at all? The term conflates two
@@ -522,7 +522,7 @@ broad single-agent-envelope reading in `RESEARCH-20260619-replaceable-harness.md
 §0.4 / PLAN-20260619-001: it narrows the harness on ONE point — subagent
 spawn/instantiation — and adopts `96-agent-layering-and-harness-synthesis.md` as
 the authoritative layering synthesis (supersedes `95-execution-harness-correction.md`
-where they conflict).
+where they conflict). · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)**
 
 **Context.** Two project layering docs diverged on how broad the harness is. The
 broad reading (Harness-Bench 2605.27922, AHE 2604.25850) has the harness OWN
@@ -620,7 +620,7 @@ familiarity; integrations with loop-spawn SDKs need an adapter layer.
 
 ## ADR-0013 — Centralized MAS: one orchestrator hub, two orchestration modes
 
-**Status:** Accepted (PLAN-20260809-001 WP4b, 2026-09-27; text and contract accepted by the owner 2026-09-20).
+**Status:** Accepted (PLAN-20260809-001 WP4b, 2026-09-27; text and contract accepted by the owner 2026-09-20). · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)**
 
 **Context.** PLAN-20260809-001 made the interaction-level trajectory Agent-driven, but it
 did so by giving a *team member* (`TeamSpec.coordinator_id`) the assign/conclude authority.
@@ -690,3 +690,25 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
   `builtin_prompts/orchestrator.py`, and `CoordinatorOutcome` carries the summary only. The leaf
   rule is `SessionService.admit_child_execution` (a child attempt id can never be the requesting
   parent). Control reads the mode from the admitted `mas_team` only; no durable label restates it.
+
+---
+
+## ADR-0014 — One loop, one substrate: the orchestrator's plan is the assignment stream
+
+**Status:** Accepted (PLAN-20261002-001, 2026-10-05; direction confirmed by the owner 2026-10-04, text revised after multi-agent review). Amends ADR-0013 ("Two orchestration modes", "Mode is declared … a node or team states its mode", "Declared: the orchestrator executes them", the "kept unchanged" clause for the PLAN-001 WP2 decision fact, and the Consequences "One coordination substrate" and "Realized field names"), ADR-0007 (the amendment note that the scheduled unit stays the team interaction), ADR-0012 (spawn recorded via durable interaction + turn-lease) and the ADR-0008 addendum (hub-only return timing). Each decision states when it takes effect.
+
+**Context.** After ADR-0013 two decision loops and two substrates remained: the session loop (plan once, pick the first ready node, node gate, revise only after a gate failure; RuntimeSession node attempts) and the in-node team loop (orchestrator turn assign/conclude; DurableInteraction). They coupled only through the parent node report, the orchestrator's plan/revise ran as a bare provider call with no decision fact, and a fixed REPLAN gate decision (`repair_decision_for_delta`) redid the failed node regardless of what the orchestrator proposed. ADR-0007's single-member interaction and ADR-0013's single coordination substrate were not yet realized.
+
+**Decision.**
+1. **One loop** (effective M2). In an autonomous session the orchestrator's plan is the assignment stream: a node is one assignment to one sub-agent, plan edges are ordering decisions the orchestrator already made, a revise is the next decision, and completion is an admitted `complete` mapped to the existing SessionTransitionProposal COMPLETE. An empty or no-change delta is not completion. Declared sessions keep mechanical completion.
+2. **One substrate** (effective M3). Decision facts, readiness, return edges and resume live on session-level node attempts; each node execution is a single-member interaction (ADR-0007 fulfilled; multi-member team interactions retire). DurableInteraction (both branches) retires at M3, and not before named parity tests pass on the session path: decision-fact fields, zero-write refusal, decision-only admission, crash/resume, lease/recovery, and emitted event kinds including failed plan/revise.
+3. **Decision facts and episodes.** (a) Effective M1: each plan/revise yields a session-level decision fact (actor, kind ∈ {plan, revise, no_change, complete}, round, trigger, PlanDelta digest, base/result workflow digest) written in the same Control write as the blueprint change or session transition; revise admission reads it. (b) Effective after WP2 and before M2: every agent decision turn (orchestrator plan/revise and any reviewer sub-agent) runs as an ExecutionHarness episode before any legacy path is deleted; the orchestrator receives only session-declared tools, none by default.
+4. **Mode per session** (field effective M1, per-node retirement M2). The mode is an admitted session field `orchestration ∈ {declared, autonomous}` set from an explicit declaration; a missing or mismatched value is refused with zero writes; it is never derived from the entry point or a caller label. In a declared session Orchestration advances the admitted DAG as config and Control records; no agent makes routing decisions. Per-node `CollaborationProtocol.orchestration` retires at M2. Inside an autonomous plan a declared sub-DAG is the pure expansion of a user-declared recipe; the orchestrator only chooses whether and where to instantiate it. A revise MUST NOT add, remove, update or requeue any node inside it or change its internal edges; it MAY add edges into its entry nodes or out of its exit nodes and MAY cancel the whole sub-DAG as one unit. A PlanDelta violating this is refused with zero writes and consumes one decision round.
+5. **When the orchestrator decides** (effective M1). Orchestration's loop re-invokes the orchestrator (mechanism; it never chooses the output) only when: (a) an autonomous session has no ready and no in-flight node; (b) a node's declared deterministic delivery check fails; (c) `decision_rounds_remaining <= k`, k admitted config. Integrity failure goes to FAILED via Control/Gate. REQUIRES_DECISION goes to AWAIT_GATE for a human. The order among independent ready nodes is mechanism; ordering that matters is an edge. The orchestrator controls its own granularity through the shape of its plan.
+6. **Resolution of a failed node** (effective M1). On trigger (b) the orchestrator's output MUST carry a typed resolution for the failed node: `redo | replace | accept | fail_session`. Control applies exactly that resolution in the same atomic write as the decision fact and revision. Control never synthesizes REPLAN, requeue or `complete`. A missing or malformed resolution is refused with zero writes and consumes a round. Budget exhaustion goes to FAILED with a recorded reason, never AWAIT_GATE. A human REPLAN records the human as the actor.
+7. **Budget** (effective M1). A decision round is one admitted or refused orchestrator episode, counted durably by Control (reserved before invoke). `max_decision_rounds` is a required EffectiveExecutionProfile field for autonomous sessions and None for declared sessions; it replaces `max_auto_repairs`. No hardcoded default.
+8. **Three rule classes.** Class I: user-declared recipe rules. Class II: system legality as in ADR-0007/0008 (harness boundary, sandbox, artifact root, schema, capability, queue/DLQ, admission legality). Class III: declared deterministic delivery checks. Quality is judged by agents, never by a content rule and never inside the Gate: an LLM artifact reviewer exists only as an MAS role — a sub-agent the orchestrator assigns (a review node whose output returns to the orchestrator) or the orchestrator itself at its decision points. The Gate holds integrity and declared deterministic checks only. A pass/fail never triggers retry or repair by itself — the orchestrator's resolution does. (Owner ruling 2026-10-05; the existing in-gate semantic verifier is removed by a dedicated work package.)
+
+**Stop-rules.** Nodes enter the blueprint only via the initial plan or an admitted PlanDelta (autonomous) or the admitted workflow (declared). Control remains the only RuntimeSession mutator. The expanded sub-DAG digest equals that of the equivalent hand-written YAML, and the expander adds nothing not declared. No new trigger, rule class or decision kind without a new ADR.
+
+**Consequences.** Upstream outputs inside a plan are consumed downstream without orchestrator review unless the orchestrator plans a checkpoint; this is the price of decision-time granularity. Vocabulary is orchestrator, sub-agent, node, plan; code names `planner` and the planner model route persist until M3. Migration order lives in PLAN-20261002-001: M0 → M1 → WP2 → node-level acceptance → M2 → M3. Not in scope: decentralized coordination, Debate, recursion, Vote.

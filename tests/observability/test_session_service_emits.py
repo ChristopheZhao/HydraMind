@@ -26,6 +26,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
 from hydramind.observability import Emitter, ListObserver
 
@@ -176,7 +177,7 @@ def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
 @pytest.mark.asyncio
 async def test_create_session_emits_session_created() -> None:
     service, obs = _wired()
-    s = await service.create_session(_bp())
+    s = await service.create_session(_bp(), orchestration=SessionOrchestration.DECLARED)
     assert obs.kinds() == ["session_created"]
     assert obs.events[0].session_id == s.id
     assert obs.events[0].detail["workflow_name"] == "t"
@@ -185,7 +186,7 @@ async def test_create_session_emits_session_created() -> None:
 @pytest.mark.asyncio
 async def test_happy_path_emits_full_lifecycle() -> None:
     service, obs = _wired()
-    s = await service.create_session(_single_bp())
+    s = await service.create_session(_single_bp(), orchestration=SessionOrchestration.DECLARED)
     plane = _no_gate_plane(service)
     await _consume_node(plane, s.id, trace_id="trace-a", output={"x": 1})
     await _commit_session_complete(
@@ -211,7 +212,7 @@ async def test_happy_path_emits_full_lifecycle() -> None:
 @pytest.mark.asyncio
 async def test_control_events_carry_execution_correlation() -> None:
     service, obs = _wired()
-    s = await service.create_session(_single_bp())
+    s = await service.create_session(_single_bp(), orchestration=SessionOrchestration.DECLARED)
     plane = _no_gate_plane(service)
     execution, _decision = await _consume_node(
         plane,
@@ -246,7 +247,7 @@ async def test_control_events_carry_execution_correlation() -> None:
 @pytest.mark.asyncio
 async def test_execution_lease_events_carry_correlation() -> None:
     service, obs = _wired()
-    s = await service.create_session(_bp())
+    s = await service.create_session(_bp(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(s.id)
     await service.start_node(s.id, "a")
     execution = await service.start_node_execution(
@@ -294,7 +295,7 @@ async def test_execution_lease_events_carry_correlation() -> None:
 @pytest.mark.asyncio
 async def test_fail_node_emits_failure_events() -> None:
     service, obs = _wired()
-    s = await service.create_session(_single_bp())
+    s = await service.create_session(_single_bp(), orchestration=SessionOrchestration.DECLARED)
     plane = _no_gate_plane(service)
     await _consume_node(plane, s.id, trace_id="trace-fail", error="boom")
     failures = [e for e in obs.events if e.kind.value in {"node_failed", "session_failed"}]
@@ -306,7 +307,7 @@ async def test_fail_node_emits_failure_events() -> None:
 async def test_gate_and_decision_emit_events() -> None:
     service, obs = _wired()
     registry = _manual_review_registry()
-    s = await service.create_session(_bp(_policy_for(registry)))
+    s = await service.create_session(_bp(_policy_for(registry)), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
     execution = await plane.open_node_execution(
         s.id,
@@ -361,7 +362,7 @@ async def test_gate_and_decision_emit_events() -> None:
 async def test_emitter_optional_keeps_service_silent() -> None:
     """When no emitter is provided, S2 backward-compat is preserved."""
     service = SessionService(InMemorySessionStore())  # no emitter
-    s = await service.create_session(_bp())
+    s = await service.create_session(_bp(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(s.id)
     s2 = await service.get_session(s.id)
     assert s2.status is SessionStatus.RUNNING  # works without telemetry

@@ -28,6 +28,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.gate_contracts import gate_profile_digest
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import GateContract, GateRegistry, GateSeverity
 
@@ -53,6 +54,7 @@ def _session(policy: NodeGatePolicy | None) -> RuntimeSession:
         workflow_digest=workflow_blueprint_digest(blueprint),
         nodes={"node": NodeState(key="node")},
         status=SessionStatus.RUNNING,
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

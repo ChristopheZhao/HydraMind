@@ -16,6 +16,7 @@ from hydramind.control import (
     durable_interaction_id,
 )
 from hydramind.control.interaction_state import TurnStatus
+from hydramind.control.states import SessionOrchestration
 
 NODE_KEY = "collaborate"
 INTERACTION_KIND = "team"
@@ -47,7 +48,7 @@ async def _control(
 ) -> tuple[ControlPlane, SessionService, str, str]:
     service = SessionService(store or InMemorySessionStore())
     control = ControlPlane(service)
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     parent = await control.open_node_execution(
         session.id,
         NODE_KEY,

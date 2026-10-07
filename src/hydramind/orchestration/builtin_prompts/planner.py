@@ -15,7 +15,7 @@ from hydramind.mas.capability import (
     EXECUTED_TOPOLOGIES,
 )
 from hydramind.mas.contracts import OrchestrationMode
-from hydramind.orchestration.goal_repair import ReplanNodeFacts
+from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContext
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
@@ -70,6 +70,11 @@ PLANNER_SYSTEM = (
     "and every team must state protocol.orchestration, mode, topology, aggregation "
     "and arbitration explicitly; omitted fields are not defaulted and make the plan "
     "unexecutable. "
+    "When revising, an empty delta means no change and never completes the session; "
+    "set complete=true only when every task is completed and nothing else is needed. "
+    "When decision.resolution_required_for names a failed task, set resolution to "
+    "redo (run it again, optionally updated), replace (remove it and add replacement "
+    "work), accept (keep its output as done) or fail_session. "
     f"Supported orchestration modes: {_ORCHESTRATION_MODES}. "
     f"Supported mode/topology pairs: {_SUPPORTED_PROTOCOL_PAIRS}."
 )
@@ -125,6 +130,11 @@ _PLAN_DELTA_RESPONSE_SHAPE: dict[str, Any] = {
     "add_tasks": [],
     "update_tasks": [],
     "remove_task_keys": [],
+    "complete": "boolean; true only when every task is done and no plan change is made",
+    "resolution": (
+        "redo|replace|accept|fail_session; required exactly when "
+        "decision.resolution_required_for names a failed task, omitted otherwise"
+    ),
 }
 
 
@@ -149,7 +159,8 @@ def render_revise_plan_prompt(
     feedback: tuple[str, ...],
     *,
     memory_context: MemoryContext | None = None,
-    node_facts: ReplanNodeFacts | None = None,
+    node_facts: tuple[ReplanNodeFacts, ...] = (),
+    decision: DecisionRequest | None = None,
 ) -> str:
     payload: dict[str, Any] = {
         "request": "revise_plan",
@@ -158,8 +169,10 @@ def render_revise_plan_prompt(
         "feedback": list(feedback),
         "required_response_shape": _PLAN_DELTA_RESPONSE_SHAPE,
     }
-    if node_facts is not None:
-        payload["node_facts"] = node_facts.model_dump(mode="json")
+    if node_facts:
+        payload["node_facts"] = [item.model_dump(mode="json") for item in node_facts]
+    if decision is not None:
+        payload["decision"] = decision.model_dump(mode="json")
     if memory_context is not None:
         payload["memory_context"] = memory_context.as_prompt_payload()
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)

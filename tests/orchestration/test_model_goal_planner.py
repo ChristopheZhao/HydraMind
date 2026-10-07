@@ -33,7 +33,7 @@ from hydramind.orchestration import (
 )
 from hydramind.orchestration.planning import ORCHESTRATOR_INVOCATION_KEY
 from hydramind.testing import MockProvider, ScriptedTurn
-from tests.goal_control import goal_session_service
+from tests.goal_control import goal_session_service, verifier_gate_fn
 
 
 def test_model_goal_planner_helpers_stay_on_internal_boundaries() -> None:
@@ -487,22 +487,24 @@ async def test_orchestrator_plan_and_revise_each_emit_one_countable_event() -> N
                 ),
                 usage=Usage(input_tokens=11, output_tokens=7),
             ),
+            ScriptedTurn(content='{"draft": "done"}'),
             ScriptedTurn(
-                content=json.dumps({"rationale": "no change", "add_tasks": []}),
+                content=json.dumps({"rationale": "all done", "complete": True}),
                 usage=Usage(input_tokens=5, output_tokens=3),
             ),
         ]
     )
     observer = ListObserver()
-    control = ControlPlane(goal_session_service())
+    control = ControlPlane(goal_session_service(), gate_fn=verifier_gate_fn())
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
         control=control,
         emitter=Emitter([observer]),
+        max_decision_rounds=3,
+        decision_rounds_threshold=0,
     )
 
-    session = await agent.start_goal(GoalSpec(objective="draft"))
-    await agent.revise_goal_session(session.id, ("tighten",))
+    session = await agent.run_goal(GoalSpec(objective="draft"))
 
     events = [
         event
@@ -512,6 +514,10 @@ async def test_orchestrator_plan_and_revise_each_emit_one_countable_event() -> N
     assert [event.detail["operation"] for event in events] == [
         "initial_plan",
         "revise_plan",
+    ]
+    assert [(event.detail["trigger"], event.detail["round"]) for event in events] == [
+        ("initial", 1),
+        ("ready_set_empty", 2),
     ]
     assert all(event.actor == "orchestrator" for event in events)
     assert all(event.session_id == session.id for event in events)

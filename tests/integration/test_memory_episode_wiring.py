@@ -22,6 +22,7 @@ from hydramind.memory import MemoryScope
 from hydramind.orchestration import GoalSpec
 from hydramind.runtime import build_goal_runtime_bundle
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.goal_control import GOAL_BUDGET, ORCHESTRATOR_COMPLETE_CONTENT
 
 
 def _plan_turn() -> ScriptedTurn:
@@ -36,11 +37,16 @@ def _plan_turn() -> ScriptedTurn:
 @pytest.mark.asyncio
 async def test_enable_episodic_memory_records_episode_on_completion() -> None:
     backend = MockProvider(
-        scripted=[_plan_turn(), ScriptedTurn(content='{"done": true}')]
+        scripted=[
+            _plan_turn(),
+            ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
+        ]
     )
     bundle = build_goal_runtime_bundle(
         provider=backend,
         env_file=None,
+        **GOAL_BUDGET,
         enable_episodic_memory=True,
     )
 
@@ -74,11 +80,16 @@ async def test_enable_agent_memory_attaches_agent_turn_observer() -> None:
     from hydramind.memory import AgentTurnMemoryObserver
 
     backend = MockProvider(
-        scripted=[_plan_turn(), ScriptedTurn(content='{"done": true}')]
+        scripted=[
+            _plan_turn(),
+            ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
+        ]
     )
     bundle = build_goal_runtime_bundle(
         provider=backend,
         env_file=None,
+        **GOAL_BUDGET,
         enable_agent_memory=True,
     )
 
@@ -93,9 +104,13 @@ async def test_enable_agent_memory_attaches_agent_turn_observer() -> None:
 @pytest.mark.asyncio
 async def test_episodic_memory_disabled_records_nothing() -> None:
     backend = MockProvider(
-        scripted=[_plan_turn(), ScriptedTurn(content='{"done": true}')]
+        scripted=[
+            _plan_turn(),
+            ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
+        ]
     )
-    bundle = build_goal_runtime_bundle(provider=backend, env_file=None)
+    bundle = build_goal_runtime_bundle(provider=backend, env_file=None, **GOAL_BUDGET)
 
     session = await bundle.agent.run_goal(
         GoalSpec(objective="Produce a concise status report")

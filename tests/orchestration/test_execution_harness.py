@@ -33,6 +33,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.models import VerifierResult
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.mas import AgentSpec, TeamSpec
@@ -374,7 +375,7 @@ def test_execution_helpers_are_not_public_api() -> None:
 async def test_run_episode_wraps_report_and_does_not_mutate_session() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"outline": "ok"}')])
     agent, service = _wire(backend)
-    session = await agent.start_session(input_payload={"topic": "x"})
+    session = await agent.start_session(input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
     session = await service.get_session(session.id)
 
     before = session.model_dump()
@@ -418,7 +419,7 @@ async def test_s3_red_orchestrator_preserves_complete_episode_outcome() -> None:
         execution_harness_factory=lambda _deps: _SingleShotHarness(),
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
 
     candidate = await agent._invoke_for_node(
         session=session,
@@ -456,7 +457,7 @@ async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
 
     backend = MockProvider(scripted=[ScriptedTurn(content='{"text": "draft body"}')])
     agent, service = _wire(backend)
-    session = await agent.start_session(input_payload={"topic": "x"})
+    session = await agent.start_session(input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
     session = await service.get_session(session.id)
 
     before = session.model_dump()
@@ -550,7 +551,7 @@ async def test_react_harness_conformance_multi_round_tools_and_done() -> None:
         verifier_runner=_PassingVerifier(),
         execution_harness_factory=_submit_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     execution = await control.open_node_execution(
         session.id,
         "work",
@@ -624,7 +625,7 @@ async def test_react_harness_accepts_submit_after_last_tool_round() -> None:
         verifier_runner=_PassingVerifier(),
         execution_harness_factory=_submit_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     execution = await control.open_node_execution(
         session.id,
         "work",
@@ -661,7 +662,8 @@ async def test_single_shot_fake_fails_harness_conformance() -> None:
         WorkflowBlueprint(
             name="fake-flow",
             nodes=(WorkflowNodeSpec(key="work", role="worker"),),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
 
     outcome = await _SingleShotHarness().run_episode(
@@ -696,7 +698,7 @@ async def test_react_harness_threads_verifier_failure_and_recovery_signal() -> N
         verifier_runner=_FailingVerifier(),
         execution_harness_factory=_submit_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     execution = await control.open_node_execution(
         session.id,
         "work",
@@ -776,7 +778,7 @@ async def test_react_team_mode_threads_verifier_failure_and_recovery_signal() ->
         verifier_runner=_FailingVerifier(),
         execution_harness_factory=_submit_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     execution = await control.open_node_execution(
         session.id,
         "collaborate",
@@ -877,7 +879,7 @@ async def test_both_harnesses_emit_the_same_admission_envelope_contract(
         tool_runner=tools,
         execution_harness_factory=harness_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     assert decision.kind is RuntimeDecisionKind.COMPLETE
 
@@ -992,7 +994,7 @@ async def test_both_harnesses_admit_all_team_member_tool_evidence(
         tool_runner=tools,
         execution_harness_factory=harness_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     assert decision.kind is RuntimeDecisionKind.COMPLETE
 
@@ -1045,7 +1047,7 @@ async def test_orchestrator_catch_all_admits_failure_fact_without_recovery_polic
         ),
         execution_harness_factory=_exploding_factory,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     assert decision.kind is RuntimeDecisionKind.FAIL
 
@@ -1081,7 +1083,7 @@ async def test_orchestrator_runs_full_session_through_harness_path() -> None:
         ]
     )
     agent, service = _wire(backend)
-    session = await agent.start_session(input_payload={"topic": "x"})
+    session = await agent.start_session(input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE

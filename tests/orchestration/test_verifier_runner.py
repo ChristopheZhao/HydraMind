@@ -12,7 +12,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.states import DecisionAction
+from hydramind.control.states import DecisionAction, SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import TaskContractVerifierRunner
 
@@ -32,6 +32,7 @@ def _session(contract: TaskContract) -> RuntimeSession:
         workflow_name="verify",
         workflow_blueprint=blueprint,
         workflow_digest=workflow_blueprint_digest(blueprint),
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

@@ -22,6 +22,7 @@ from hydramind.control.gate_contracts import (
     EXECUTION_INTEGRITY_CONTRACT,
     gate_profile_digest,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.runtime import load_workflow_blueprint
 from hydramind.runtime_control import (
     build_goal_control_runtime,
@@ -86,7 +87,7 @@ async def test_goal_control_runtime_uses_injected_store_and_fails_closed() -> No
             ),
         ),
     )
-    session = await runtime.service.create_session(blueprint)
+    session = await runtime.service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
 
     decision = await _consume(runtime, session.id, output={"draft": "v1"})
     stored = await runtime.service.get_session(session.id)
@@ -149,7 +150,7 @@ def build_gate_registry():
         store_path=None,
         emitter=None,
     )
-    session = await runtime.service.create_session(load_workflow_blueprint(workflow))
+    session = await runtime.service.create_session(load_workflow_blueprint(workflow), orchestration=SessionOrchestration.DECLARED)
 
     decision = await _consume(runtime, session.id, output={"draft": "v1"})
 
@@ -187,7 +188,7 @@ nodes:
         store_path=None,
         emitter=None,
     )
-    session = await runtime.service.create_session(load_workflow_blueprint(workflow))
+    session = await runtime.service.create_session(load_workflow_blueprint(workflow), orchestration=SessionOrchestration.DECLARED)
 
     decision = await _consume(runtime, session.id, output={"draft": "v1"})
 

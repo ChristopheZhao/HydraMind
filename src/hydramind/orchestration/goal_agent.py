@@ -6,11 +6,13 @@ from hydramind.control import (
     ControlPlane,
     EffectiveExecutionProfile,
     GateDecisionInput,
+    OrchestratorDecisionTrigger,
     RuntimeDecision,
     RuntimeSession,
+    SessionOrchestration,
 )
 from hydramind.harness import ModelProvider
-from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind
+from hydramind.observability import Emitter, ObservationEventKind
 from hydramind.orchestration.agent import (
     ReportBuilder,
     StaticExecutionBindingError,
@@ -21,17 +23,14 @@ from hydramind.orchestration.goal_agent_factory import (
     GoalAgentFactory,
     GoalSessionAgent,
 )
-from hydramind.orchestration.goal_repair import ReplanNodeFacts
-from hydramind.orchestration.goal_repair_runtime import GoalRepairRuntime
+from hydramind.orchestration.goal_repair import DecisionRequest
+from hydramind.orchestration.goal_repair_runtime import GoalDecisionRuntime
 from hydramind.orchestration.goal_session_state import GoalSessionState
 from hydramind.orchestration.memory_context import MemoryContextRetriever
 from hydramind.orchestration.planning import (
     ORCHESTRATOR_INVOCATION_KEY,
-    ORCHESTRATOR_ROLE,
-    ExecutionPlan,
     GoalSpec,
     ModelGoalPlanner,
-    PlanDelta,
     PlannerProvider,
 )
 from hydramind.orchestration.planning_contracts import admit_goal_plan
@@ -44,7 +43,7 @@ __all__ = [
 
 
 class GoalDrivenOrchestratorAgent:
-    """Starts runtime sessions from goals instead of static workflow files."""
+    """Starts autonomous runtime sessions from goals instead of static workflow files."""
 
     def __init__(
         self,
@@ -57,7 +56,8 @@ class GoalDrivenOrchestratorAgent:
         tool_runner: ToolRunner | None = None,
         report_builder: ReportBuilder | None = None,
         verifier_runner: VerifierRunner | None = None,
-        max_repair_attempts: int = 1,
+        max_decision_rounds: int | None = None,
+        decision_rounds_threshold: int | None = None,
         emitter: Emitter | None = None,
         max_tool_rounds: int = 4,
         max_steps: int = 100,
@@ -72,14 +72,18 @@ class GoalDrivenOrchestratorAgent:
             memory_store_kind=None,
             memory_store_path=None,
             max_tool_rounds=max_tool_rounds,
-            max_auto_repairs=max_repair_attempts,
+            max_decision_rounds=max_decision_rounds,
+            decision_rounds_threshold=decision_rounds_threshold,
         )
         if effective_profile.external_prompt_identity != effective_prompts.canonical_identity():
             raise ValueError("goal effective profile does not match the prompt library")
         if effective_profile.max_tool_rounds != max_tool_rounds:
             raise ValueError("goal effective profile does not match max_tool_rounds")
-        if effective_profile.max_auto_repairs != max_repair_attempts:
-            raise ValueError("goal effective profile does not match max_repair_attempts")
+        if max_decision_rounds is not None and (
+            effective_profile.max_decision_rounds != max_decision_rounds
+            or effective_profile.decision_rounds_threshold != decision_rounds_threshold
+        ):
+            raise ValueError("goal effective profile does not match the decision budget")
         if (
             effective_profile.enable_episodic_memory is None
             or effective_profile.enable_agent_memory is None
@@ -106,11 +110,13 @@ class GoalDrivenOrchestratorAgent:
         )
         self._planner = planner or ModelGoalPlanner(provider)
         self._agents: dict[tuple[str, str, str], GoalSessionAgent] = {}
-        self._repair_runtime = GoalRepairRuntime(
+        self._decisions = GoalDecisionRuntime(
             control=control,
-            revise_goal_session=self.revise_goal_session,
+            planner=self._planner,
+            session_state=self._session_state,
             agent_for_session=self._agent_for_session,
-            max_repair_attempts=max_repair_attempts,
+            validate_candidate=self._agent_factory.validate_proof_producers,
+            emitter=emitter,
         )
 
     async def start_goal(
@@ -120,12 +126,29 @@ class GoalDrivenOrchestratorAgent:
         input_payload: dict[str, object] | None = None,
         metadata: dict[str, object] | None = None,
     ) -> RuntimeSession:
-        planned = await self._planner.initial_plan(goal)
+        initial = DecisionRequest(
+            trigger=OrchestratorDecisionTrigger.INITIAL,
+            round=1,
+            rounds_remaining=max(
+                0, (self._effective_execution_profile.max_decision_rounds or 0) - 1
+            ),
+        )
+        try:
+            planned = await self._planner.initial_plan(goal)
+        except Exception as exc:
+            await self._decisions.emit(
+                ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED,
+                "",
+                initial,
+                None,
+                error=exc,
+            )
+            raise
         invocation = planned.metadata.get(ORCHESTRATOR_INVOCATION_KEY)
         if invocation is not None:
-            metadata = dict(planned.metadata)
-            del metadata[ORCHESTRATOR_INVOCATION_KEY]
-            planned = planned.model_copy(update={"metadata": metadata})
+            plan_metadata = dict(planned.metadata)
+            del plan_metadata[ORCHESTRATOR_INVOCATION_KEY]
+            planned = planned.model_copy(update={"metadata": plan_metadata})
         plan = admit_goal_plan(planned, expected_goal=goal)
         agent = self._agent_factory.build(plan)
         payload: dict[str, object] = {"goal": goal.objective}
@@ -133,18 +156,22 @@ class GoalDrivenOrchestratorAgent:
             payload.update(input_payload)
         session = await self._session_state.create_session(
             plan,
+            orchestration=SessionOrchestration.AUTONOMOUS,
             input_payload=payload,
             metadata=metadata,
             effective_execution_profile=self._effective_execution_profile,
         )
         self._agents[self._cache_key(session)] = agent
-        await self._emit_planning_completed(session.id, "initial_plan", invocation)
+        await self._decisions.emit(
+            ObservationEventKind.ORCHESTRATOR_PLANNING_COMPLETED,
+            session.id,
+            initial,
+            invocation,
+        )
         return session
 
     async def run_goal_session(self, session_id: str) -> RuntimeDecision:
-        agent = await self._agent_for_session(session_id)
-        decision = await agent.run_session(session_id)
-        return await self._repair_runtime.maybe_auto_repair(session_id, decision)
+        return await self.run_session(session_id)
 
     async def run_session(
         self,
@@ -156,63 +183,19 @@ class GoalDrivenOrchestratorAgent:
     ) -> RuntimeDecision:
         """Worker-compatible session runner for queued goal sessions."""
 
-        agent = await self._agent_for_session(session_id)
-        decision = await agent.run_session(
+        return await self._decisions.run(
             session_id,
             execution_owner=execution_owner,
             lease_ttl_seconds=lease_ttl_seconds,
             lease_heartbeat_interval_seconds=lease_heartbeat_interval_seconds,
         )
-        return await self._repair_runtime.maybe_auto_repair(session_id, decision)
 
     async def resume_goal_session(
         self,
         session_id: str,
         decision: GateDecisionInput,
     ) -> RuntimeDecision:
-        decision = await self._repair_runtime.prepare_gate_decision(
-            session_id,
-            decision,
-        )
-        agent = await self._agent_for_session(session_id)
-        return await agent.resume_session(session_id, decision)
-
-    async def apply_plan_delta(
-        self,
-        session_id: str,
-        delta: PlanDelta,
-    ) -> ExecutionPlan:
-        updated = await self._session_state.apply_plan_delta(
-            session_id, delta,
-            validate_candidate=self._agent_factory.validate_proof_producers,
-        )
-        self._drop_cached_agents(session_id)
-        return updated
-
-    async def revise_goal_session(
-        self,
-        session_id: str,
-        feedback: tuple[str, ...] = (),
-        *,
-        node_facts: ReplanNodeFacts | None = None,
-    ) -> PlanDelta:
-        await self._agent_for_session(session_id)
-        current = await self._session_state.plan_for_session(session_id)
-        delta = await self._planner.revise_plan(
-            current.goal,
-            current,
-            feedback,
-            node_facts=node_facts,
-        )
-        await self._emit_planning_completed(
-            session_id,
-            "revise_plan",
-            delta.metadata.get(ORCHESTRATOR_INVOCATION_KEY),
-            node_key=node_facts.node_key if node_facts is not None else None,
-        )
-        if delta.add_tasks or delta.update_tasks or delta.remove_task_keys:
-            await self.apply_plan_delta(session_id, delta)
-        return delta
+        return await self._decisions.resume(session_id, decision)
 
     async def run_goal(
         self,
@@ -253,33 +236,6 @@ class GoalDrivenOrchestratorAgent:
         self._drop_cached_agents(session_id)
         self._agents[cache_key] = agent
         return agent
-
-    async def _emit_planning_completed(
-        self,
-        session_id: str,
-        operation: str,
-        invocation: object,
-        *,
-        node_key: str | None = None,
-    ) -> None:
-        """One countable event per session-scope orchestrator plan/revise call."""
-
-        if self._emitter is None:
-            return
-        detail: dict[str, object] = {"role": ORCHESTRATOR_ROLE, "operation": operation}
-        if isinstance(invocation, dict):
-            detail.update(invocation)
-            detail["operation"] = operation
-        await self._emitter.emit(
-            ObservationEvent(
-                kind=ObservationEventKind.ORCHESTRATOR_PLANNING_COMPLETED,
-                session_id=session_id,
-                node_key=node_key,
-                actor=ORCHESTRATOR_ROLE,
-                source="orchestration",
-                detail=detail,
-            )
-        )
 
     @staticmethod
     def _cache_key(session: RuntimeSession) -> tuple[str, str, str]:

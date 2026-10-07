@@ -7,7 +7,7 @@ import re
 import uuid
 from typing import Any
 
-from hydramind.control import TaskContract
+from hydramind.control import NodeResolution, TaskContract
 from hydramind.control.workflow_contract import NodeExecutionMode
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration.planning_contracts import (
@@ -117,7 +117,27 @@ def plan_delta_from_payload(
             or "model planner delta"
         ),
         feedback_refs=feedback_refs,
+        complete=_optional_bool(payload.get("complete"), owner="planner delta complete"),
+        resolution=_resolution_from_payload(payload.get("resolution")),
     )
+
+
+def _optional_bool(raw: Any, *, owner: str) -> bool:
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise ValueError(f"{owner} must be a boolean")
+    return raw
+
+
+def _resolution_from_payload(raw: Any) -> NodeResolution | None:
+    if raw is None:
+        return None
+    try:
+        return NodeResolution(raw)
+    except ValueError as exc:
+        allowed = "|".join(item.value for item in NodeResolution)
+        raise ValueError(f"planner delta resolution must be one of {allowed}") from exc
 
 
 def task_list_from_payload(

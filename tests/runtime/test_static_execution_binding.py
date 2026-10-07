@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from hydramind.control import BUILTIN_NO_GATE_POLICY, SessionService, SqliteSessionStore
+from hydramind.control.states import SessionOrchestration
 from hydramind.runtime import (
     create_queued_session,
     load_workflow_blueprint,
@@ -75,7 +76,8 @@ async def test_static_queued_resume_rejects_missing_profile_without_pollution(
     _write_workflow(workflow)
     store = SqliteSessionStore(store_path)
     session = await SessionService(store).create_session(
-        load_workflow_blueprint(workflow)
+        load_workflow_blueprint(workflow),
+        orchestration=SessionOrchestration.DECLARED,
     )
     before = await store.get(session.id)
     assert before is not None

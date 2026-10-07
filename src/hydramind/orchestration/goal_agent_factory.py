@@ -9,6 +9,7 @@ from hydramind.control import (
     EffectiveExecutionProfile,
     GateDecisionInput,
     RuntimeDecision,
+    SessionOrchestration,
 )
 from hydramind.control.models import RuntimeSession
 from hydramind.harness import ModelProvider, ToolSpec
@@ -32,6 +33,7 @@ class GoalSessionAgent(Protocol):
     async def start_session(
         self,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, object] | None = None,
         metadata: dict[str, object] | None = None,
     ) -> RuntimeSession: ...

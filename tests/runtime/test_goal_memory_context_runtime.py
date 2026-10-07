@@ -22,6 +22,7 @@ from hydramind.runtime import (
     run_goal,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.goal_control import GOAL_BUDGET, ORCHESTRATOR_COMPLETE_CONTENT
 
 
 def _plan_turn() -> ScriptedTurn:
@@ -65,11 +66,13 @@ async def test_run_goal_wires_memory_store_to_planner_and_executor_prompts() -> 
         scripted=[
             _plan_turn(),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
 
     session = await run_goal(
         _memory_goal(),
+        **GOAL_BUDGET,
         provider=backend,
         env_file=None,
         planner_name="model",
@@ -112,11 +115,13 @@ async def test_run_goal_memory_context_requires_runtime_memory_store() -> None:
         scripted=[
             _plan_turn(),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
 
     await run_goal(
         _memory_goal(),
+        **GOAL_BUDGET,
         provider=backend,
         env_file=None,
         planner_name="model",
@@ -246,6 +251,7 @@ async def test_run_goal_uses_registered_custom_memory_store_context(tmp_path) ->
         scripted=[
             _plan_turn(),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
 
@@ -253,6 +259,7 @@ async def test_run_goal_uses_registered_custom_memory_store_context(tmp_path) ->
         register_memory_store("custom", build_custom)
         session = await run_goal(
             _memory_goal(),
+            **GOAL_BUDGET,
             provider=backend,
             env_file=None,
             planner_name="model",
@@ -289,11 +296,13 @@ async def test_run_goal_uses_sqlite_memory_store_context(tmp_path) -> None:
         scripted=[
             _plan_turn(),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
 
     session = await run_goal(
         _memory_goal(),
+        **GOAL_BUDGET,
         provider=backend,
         env_file=None,
         planner_name="model",
@@ -327,11 +336,13 @@ async def test_run_goal_uses_configured_sqlite_memory_store_context(tmp_path) ->
         scripted=[
             _plan_turn(),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
 
     session = await run_goal(
         _memory_goal(),
+        **GOAL_BUDGET,
         provider=backend,
         env_file=None,
         planner_name="model",

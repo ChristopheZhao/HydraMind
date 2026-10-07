@@ -26,6 +26,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import (
     ArtifactContainmentVerifierRunner,
@@ -52,6 +53,7 @@ def _session(contract: TaskContract) -> RuntimeSession:
         workflow_name="containment",
         workflow_blueprint=blueprint,
         workflow_digest=workflow_blueprint_digest(blueprint),
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

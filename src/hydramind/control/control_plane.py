@@ -37,9 +37,9 @@ from hydramind.control.models import (
     EffectRequestScope,
     GateDecisionInput,
     GoalWorkflowProposal,
-    GoalWorkflowRevision,
     InteractionLogRecord,
     NodeAttempt,
+    OrchestratorDecision,
     RuntimeSession,
     WorkflowRevision,
 )
@@ -47,6 +47,7 @@ from hydramind.control.session_service import SessionService
 from hydramind.control.states import (
     ExecutionLeaseMode,
     NodeStatus,
+    SessionOrchestration,
     SessionStatus,
 )
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome
@@ -99,14 +100,16 @@ class ControlPlane:
         self,
         proposal: GoalWorkflowProposal,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         effective_execution_profile: EffectiveExecutionProfile,
     ) -> RuntimeSession:
-        """Commit an admitted goal and authoritative workflow as one unit."""
+        """Commit an admitted goal, its workflow and the initial plan fact as one unit."""
 
         return await self._service.create_goal_session(
             proposal,
+            orchestration=orchestration,
             input_payload=input_payload,
             metadata=metadata,
             effective_execution_profile=effective_execution_profile,
@@ -482,25 +485,54 @@ class ControlPlane:
 
         return await self._service.recover_expired_turn_leases(session_id)
 
-    async def reserve_auto_repair_attempt(
-        self, session_id: str, *, max_attempts: int
-    ) -> bool:
-        """Reserve one durable, control-owned auto-repair attempt (S4b).
+    async def reserve_decision_round(self, session_id: str) -> RuntimeSession:
+        """Reserve one durable orchestrator decision round before invocation.
 
-        Delegates to ``SessionService`` so the repair-budget cap is enforced
-        from durable state and survives worker restart. Returns ``False`` when
-        the budget is exhausted (or ``max_attempts <= 0``) without mutating.
+        The returned session is FAILED when the admitted budget was exhausted.
         """
 
-        return await self._service.reserve_auto_repair_attempt(
-            session_id,
-            max_attempts=max_attempts,
+        return await self._service.reserve_decision_round(session_id)
+
+    async def consume_orchestrator_decision(
+        self,
+        session_id: str,
+        decision: OrchestratorDecision,
+    ) -> RuntimeDecision:
+        """Gate a proposed completion and commit the decision with its fact."""
+
+        session = await self._service.get_session(session_id)
+        completion_gate_result = (
+            evaluate_session_transition_gate(decision.complete)
+            if decision.complete is not None
+            else None
         )
-
-    async def auto_repair_attempts_used(self, session_id: str) -> int:
-        """Return the durable count of auto-repair attempts consumed (S4b)."""
-
-        return await self._service.auto_repair_attempts_used(session_id)
+        committed = await self._service.commit_orchestrator_decision(
+            session_id,
+            decision,
+            completion_gate_result=completion_gate_result,
+            expected_session_version=session.version,
+        )
+        if committed.status is SessionStatus.COMPLETED:
+            kind = RuntimeDecisionKind.COMPLETE
+        elif committed.status is SessionStatus.FAILED:
+            kind = RuntimeDecisionKind.FAIL
+        else:
+            kind = RuntimeDecisionKind.CONTINUE
+        fact = next(reversed(committed.orchestrator_decisions))
+        node = committed.nodes.get(fact.node_key) if fact.node_key else None
+        return RuntimeDecision(
+            kind=kind,
+            session_id=session_id,
+            node_key=node.key if node is not None else "",
+            node_status=(
+                node.status
+                if node is not None
+                else NodeStatus.COMPLETED
+                if kind is RuntimeDecisionKind.COMPLETE
+                else NodeStatus.QUEUED
+            ),
+            error=committed.error_message,
+        )
 
     async def consume_execution_outcome(
         self,
@@ -656,15 +688,3 @@ class ControlPlane:
         """Apply a dynamic workflow revision through the control layer."""
 
         return await self._service.apply_workflow_revision(session_id, revision)
-
-    async def apply_goal_workflow_revision(
-        self,
-        session_id: str,
-        revision: GoalWorkflowRevision,
-    ) -> RuntimeSession:
-        """Commit a goal-backed workflow revision through the single writer."""
-
-        return await self._service.apply_goal_workflow_revision(
-            session_id,
-            revision,
-        )

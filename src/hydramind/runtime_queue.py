@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from hydramind.control import (
     RuntimeDecision,
     RuntimeSession,
+    SessionOrchestration,
     SessionStore,
 )
 from hydramind.harness import ModelProvider
@@ -39,6 +40,7 @@ class _WorkflowAgent(Protocol):
     async def start_session(
         self,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, Any] | None = None,
     ) -> RuntimeSession: ...
 
@@ -90,7 +92,8 @@ async def create_queued_goal_session(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
 ) -> RuntimeSession:
     bundle = build_goal_runtime_bundle(
         provider=provider,
@@ -111,7 +114,8 @@ async def create_queued_goal_session(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
     return await bundle.agent.start_goal(
         goal,
@@ -142,7 +146,8 @@ async def run_queued_goal_session_once(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
 ) -> WorkerRunResult:
     orchestrator = build_goal_session_orchestrator(
         build_goal_runtime_bundle=build_goal_runtime_bundle,
@@ -164,7 +169,8 @@ async def run_queued_goal_session_once(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
     return await run_once_with_transient_queue(
         session_id,
@@ -198,7 +204,8 @@ async def run_queued_goal_session_loop(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
     max_iterations: int | None = None,
     max_idle_cycles: int | None = None,
     stop_requested: Callable[[], bool] | None = None,
@@ -223,7 +230,8 @@ async def run_queued_goal_session_loop(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
     if queue_adapter is not None:
         return await run_loop_with_queue_adapter(
@@ -271,7 +279,10 @@ async def create_queued_session(
         store_path=store_path,
         emitter=emitter,
     )
-    return await bundle.agent.start_session(input_payload=input_payload or {})
+    return await bundle.agent.start_session(
+        orchestration=SessionOrchestration.DECLARED,
+        input_payload=input_payload or {},
+    )
 
 
 async def run_queued_session_once(

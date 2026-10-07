@@ -16,6 +16,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     Message,
@@ -167,7 +168,7 @@ async def run_provider_episode(provider: OpenAICompatibleProvider) -> dict[str, 
         tool_provider=WorkflowToolProvider(workflow, registry),
         tool_runner=registry,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     node = stored.nodes["work"]

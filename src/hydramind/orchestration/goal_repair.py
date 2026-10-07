@@ -17,7 +17,9 @@ from pydantic import BaseModel, ConfigDict
 from hydramind.control import (
     EpisodeGateSubject,
     Gate,
+    GateResult,
     NodeAttempt,
+    OrchestratorDecisionTrigger,
     RuntimeSession,
     VerifierProofStatus,
     durable_interaction_id,
@@ -80,12 +82,57 @@ def feedback_for_replan(
     return _dedupe(feedback)
 
 
+class DecisionRequest(BaseModel):
+    """Typed orchestrator input naming why and for which round it is invoked."""
+
+    model_config = ConfigDict(frozen=True)
+
+    trigger: OrchestratorDecisionTrigger
+    round: int
+    rounds_remaining: int
+    resolution_required_for: str | None = None
+
+
 def node_facts_for_replan(session: RuntimeSession, gate: Gate) -> ReplanNodeFacts:
     """Assemble the gate node's replan facts from durable Control state only."""
 
-    node_key = gate.node_key
+    return _node_facts(session, gate.node_key, _gate_attempt(session, gate), gate.result)
+
+
+def returned_node_facts(session: RuntimeSession) -> tuple[ReplanNodeFacts, ...]:
+    """Facts for every node that returned since the last admitted decision."""
+
+    last = next(reversed(session.orchestrator_decisions), None)
+    since = last.decided_at if last is not None else None
+    facts: list[ReplanNodeFacts] = []
+    for node in session.nodes.values():
+        attempt = next(
+            (
+                item
+                for item in reversed(node.attempts)
+                if item.committed_gate_result is not None
+            ),
+            None,
+        )
+        if attempt is None or attempt.committed_gate_result is None:
+            continue
+        returned_at = attempt.finished_at or node.updated_at
+        if since is not None and returned_at <= since:
+            continue
+        facts.append(
+            _node_facts(session, node.key, attempt, attempt.committed_gate_result)
+        )
+    return tuple(facts)
+
+
+def _node_facts(
+    session: RuntimeSession,
+    node_key: str,
+    attempt: NodeAttempt | None,
+    result: GateResult,
+) -> ReplanNodeFacts:
     output_summary, output_truncated = _bounded(
-        _output_text(_gate_attempt(session, gate)),
+        _output_text(attempt),
         NODE_OUTPUT_SUMMARY_MAX_CHARS,
     )
     coordinator_summary: str | None = None
@@ -119,12 +166,12 @@ def node_facts_for_replan(session: RuntimeSession, gate: Gate) -> ReplanNodeFact
         )
     return ReplanNodeFacts(
         node_key=node_key,
-        gate_id=gate.id,
-        gate_name=gate.name,
-        gate_verdict=gate.result.verdict.value,
+        gate_id=result.id,
+        gate_name=_result_name(result),
+        gate_verdict=result.verdict.value,
         failed_verifiers=tuple(
             evidence.evaluator_ref
-            for evidence in gate.result.consumed_verifier_evidence
+            for evidence in result.consumed_verifier_evidence
             if evidence.proof_status is VerifierProofStatus.FAILED
         ),
         output_summary=output_summary,
@@ -136,11 +183,12 @@ def node_facts_for_replan(session: RuntimeSession, gate: Gate) -> ReplanNodeFact
     )
 
 
-def gate_has_failed_verifiers(gate: Gate) -> bool:
-    return any(
-        evidence.proof_status is VerifierProofStatus.FAILED
-        for evidence in gate.result.consumed_verifier_evidence
+def _result_name(result: GateResult) -> str:
+    halted = next(
+        (item for item in result.evaluator_results if item.verdict is result.verdict),
+        result.evaluator_results[-1],
     )
+    return halted.evaluator_ref
 
 
 def _gate_attempt(session: RuntimeSession, gate: Gate) -> NodeAttempt | None:

@@ -72,6 +72,7 @@ from hydramind.control import (
     SessionStatus,
 )
 from hydramind.control.interaction_state import InteractionStatus, TurnStatus, durable_message_id
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import validate_workflow_blueprint
 from hydramind.mas import (
     CollaborationMode,
@@ -651,7 +652,7 @@ async def test_r09_debate_broadcast_is_omitted_from_capability_surface() -> None
             rejections[label] = None
     session_admission: str | None = None
     try:
-        await SessionService(InMemorySessionStore()).create_session(blueprint(team))
+        await SessionService(InMemorySessionStore()).create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
     except ValueError as exc:
         session_admission = str(exc)
     advertised_pair = "debate/broadcast" in planner_prompts.PLANNER_SYSTEM
@@ -921,7 +922,7 @@ async def test_r11c_vote_is_omitted_from_capability_surface() -> None:
             rejections[label] = None
     session_admission: str | None = None
     try:
-        await SessionService(InMemorySessionStore()).create_session(blueprint(team))
+        await SessionService(InMemorySessionStore()).create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
     except ValueError as exc:
         session_admission = str(exc)
     shape = planner_prompts._INITIAL_PLAN_RESPONSE_SHAPE["tasks"][0]["team"]["protocol"]

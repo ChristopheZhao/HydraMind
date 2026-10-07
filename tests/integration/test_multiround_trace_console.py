@@ -23,6 +23,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.observability import Emitter, ListObserver
@@ -139,7 +140,7 @@ async def test_multiround_tool_drain_trace_and_console(tmp_path) -> None:
         emitter=emitter,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -181,7 +182,7 @@ async def test_multiround_gate_revision_trace_and_console(tmp_path) -> None:
         emitter=emitter,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     halted = await agent.run_session(session.id)
     assert halted.kind is RuntimeDecisionKind.AWAIT_GATE
     assert halted.gate is not None

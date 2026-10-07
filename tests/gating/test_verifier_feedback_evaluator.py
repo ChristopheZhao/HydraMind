@@ -26,6 +26,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import (
     expected_verifier_profile,
     persisted_contract_provenance,
@@ -53,6 +54,7 @@ def _session(contract: TaskContract) -> RuntimeSession:
         workflow_digest=workflow_blueprint_digest(blueprint),
         nodes={"write": NodeState(key="write")},
         status=SessionStatus.RUNNING,
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

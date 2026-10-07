@@ -2,17 +2,43 @@
 
 from __future__ import annotations
 
+import json
+
 from hydramind.control import (
+    BUILTIN_REQUIRED_GATE_POLICY,
     EffectiveExecutionProfile,
+    ExecutionEpisodeOutcome,
+    FeedbackRecord,
+    GateEvaluatorResult,
+    GateVerdict,
     InMemorySessionStore,
+    NodeState,
+    RuntimeSession,
     SessionService,
     SessionStore,
 )
+from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
 from hydramind.observability import Emitter
 from hydramind.orchestration.planning_contracts import (
     validate_goal_workflow_proposal,
 )
 from hydramind.orchestration.prompts import PromptLibrary
+
+# Test-supplied decision budget (ADR-0014 D7: src carries no default).
+GOAL_MAX_DECISION_ROUNDS = 4
+GOAL_DECISION_ROUNDS_THRESHOLD = 0
+GOAL_BUDGET = {
+    "max_decision_rounds": GOAL_MAX_DECISION_ROUNDS,
+    "decision_rounds_threshold": GOAL_DECISION_ROUNDS_THRESHOLD,
+}
+GOAL_BUDGET_CLI_ARGS = [
+    "--max-decision-rounds",
+    str(GOAL_MAX_DECISION_ROUNDS),
+    "--decision-rounds-threshold",
+    str(GOAL_DECISION_ROUNDS_THRESHOLD),
+]
+# The orchestrator's explicit completion once every task returned (ADR-0014 D1).
+ORCHESTRATOR_COMPLETE_CONTENT = json.dumps({"rationale": "all tasks done", "complete": True})
 
 
 def goal_execution_profile() -> EffectiveExecutionProfile:
@@ -23,7 +49,8 @@ def goal_execution_profile() -> EffectiveExecutionProfile:
         memory_store_kind=None,
         memory_store_path=None,
         max_tool_rounds=4,
-        max_auto_repairs=1,
+        max_decision_rounds=GOAL_MAX_DECISION_ROUNDS,
+        decision_rounds_threshold=GOAL_DECISION_ROUNDS_THRESHOLD,
     )
 
 
@@ -39,4 +66,71 @@ def goal_session_service(
     )
 
 
-__all__ = ["goal_execution_profile", "goal_session_service"]
+class FirstAttemptHumanReviewEvaluator(VerifierFeedbackEvaluator):
+    """Builtin verifier-feedback slot that also asks a human on a first attempt.
+
+    The REQUIRES_DECISION it adds carries no failed delivery check, so ADR-0014
+    D5 routes it to AWAIT_GATE for a human rather than to the orchestrator.
+    """
+
+    def __init__(self, node_key: str) -> None:
+        super().__init__()
+        self._node_key = node_key
+
+    async def evaluate(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        outcome: ExecutionEpisodeOutcome,
+    ) -> GateEvaluatorResult | None:
+        result = await super().evaluate(session, node, outcome)
+        if (
+            result is None
+            or result.verdict is not GateVerdict.PASS
+            or node.key != self._node_key
+            or len(node.attempts) > 1
+        ):
+            return result
+        return result.model_copy(
+            update={
+                "verdict": GateVerdict.REQUIRES_DECISION,
+                "reason_code": "human_review_required",
+                "feedback": (
+                    FeedbackRecord(
+                        source="human_review",
+                        message="human review required",
+                        target_node_key=node.key,
+                    ),
+                ),
+            }
+        )
+
+
+def verifier_gate_fn():  # type: ignore[no-untyped-def]
+    return GateRegistry(
+        [VerifierFeedbackEvaluator()],
+        profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+    ).to_gate_fn()
+
+
+def human_review_gate_fn(node_key: str):  # type: ignore[no-untyped-def]
+    return GateRegistry(
+        [FirstAttemptHumanReviewEvaluator(node_key)],
+        profile_ref=BUILTIN_REQUIRED_GATE_POLICY.profile_ref,
+        profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
+    ).to_gate_fn()
+
+
+__all__ = [
+    "GOAL_BUDGET",
+    "GOAL_BUDGET_CLI_ARGS",
+    "GOAL_DECISION_ROUNDS_THRESHOLD",
+    "GOAL_MAX_DECISION_ROUNDS",
+    "ORCHESTRATOR_COMPLETE_CONTENT",
+    "FirstAttemptHumanReviewEvaluator",
+    "goal_execution_profile",
+    "goal_session_service",
+    "human_review_gate_fn",
+    "verifier_gate_fn",
+]

@@ -144,7 +144,8 @@ def handle_goal(args: argparse.Namespace) -> int:
         quality_contract=quality_contract,
     )
     max_tool_rounds_override = getattr(args, "max_tool_rounds", None)
-    max_auto_repairs_override = getattr(args, "max_auto_repairs", None)
+    max_decision_rounds_override = getattr(args, "max_decision_rounds", None)
+    decision_rounds_threshold_override = getattr(args, "decision_rounds_threshold", None)
     queue_error = enqueue_queue_error(args)
     if queue_error is not None:
         print(json.dumps(queue_error, ensure_ascii=False, default=str))
@@ -172,7 +173,8 @@ def handle_goal(args: argparse.Namespace) -> int:
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=max_tool_rounds_override,
-                max_auto_repairs=max_auto_repairs_override,
+                max_decision_rounds=max_decision_rounds_override,
+                decision_rounds_threshold=decision_rounds_threshold_override,
             )
         )
         queue_publish = asyncio.run(_enqueue_session_to_cli_queue(args, session.id))
@@ -198,7 +200,8 @@ def handle_goal(args: argparse.Namespace) -> int:
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=max_tool_rounds_override,
-                max_auto_repairs=max_auto_repairs_override,
+                max_decision_rounds=max_decision_rounds_override,
+                decision_rounds_threshold=decision_rounds_threshold_override,
             )
         )
     plan = recover_goal_execution_plan(session)
@@ -376,7 +379,8 @@ def handle_worker(args: argparse.Namespace) -> int:
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=getattr(args, "max_tool_rounds", None),
-                max_auto_repairs=getattr(args, "max_auto_repairs", None),
+                max_decision_rounds=getattr(args, "max_decision_rounds", None),
+                decision_rounds_threshold=getattr(args, "decision_rounds_threshold", None),
             )
         )
         print(result.model_dump_json())

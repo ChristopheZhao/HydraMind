@@ -55,6 +55,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     WorkflowRevision,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import expected_verifier_profile
 from hydramind.gating import (
     GateContract,
@@ -147,7 +148,7 @@ def _session_completion_proposal(
 @pytest.fixture
 async def setup() -> tuple[SessionService, RuntimeSession]:
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_single_node_blueprint())
+    session = await service.create_session(_single_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     return service, session
 
 
@@ -355,7 +356,8 @@ async def _gated_setup(
         profile_ref=f"test.gate-profile.{name}",
     )
     session = await service.create_session(
-        _single_node_blueprint(_policy_for(registry))
+        _single_node_blueprint(_policy_for(registry)),
+        orchestration=SessionOrchestration.DECLARED,
     )
     return service, session, ControlPlane(service, gate_fn=registry.to_gate_fn())
 
@@ -380,7 +382,8 @@ async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() 
                     },
                 ),
             ),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     plane = ControlPlane(
         service,
@@ -579,8 +582,8 @@ async def test_gate_evaluation_is_bound_to_exact_session_version(
 @pytest.mark.asyncio
 async def test_cross_occurrence_gate_result_is_zero_pollution() -> None:
     service = SessionService(InMemorySessionStore())
-    first = await service.create_session(_single_node_blueprint())
-    second = await service.create_session(_single_node_blueprint())
+    first = await service.create_session(_single_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
+    second = await service.create_session(_single_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=_no_gate_fn())
     first_outcome = await _episode_for_report(
         plane,
@@ -1122,7 +1125,7 @@ async def test_agent_error_fails_session(
 @pytest.mark.asyncio
 async def test_multi_node_session_waits_for_all_nodes() -> None:
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_two_node_blueprint())
+    session = await service.create_session(_two_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=_no_gate_fn())
 
     first = await _consume_report(
@@ -1214,7 +1217,7 @@ async def test_agent_report_persists_verifier_feedback(
 async def test_control_plane_applies_workflow_revision() -> None:
     service = SessionService(InMemorySessionStore())
     current = _two_node_blueprint()
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=_no_gate_fn())
 
     await _consume_report(

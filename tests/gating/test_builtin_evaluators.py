@@ -20,7 +20,7 @@ from hydramind.control import (
     SessionStatus,
     WorkflowBlueprint,
 )
-from hydramind.control.states import AttemptStatus
+from hydramind.control.states import AttemptStatus, SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import (
     GateContract,
@@ -38,6 +38,7 @@ def _session() -> RuntimeSession:
         workflow_blueprint=blueprint,
         workflow_digest=workflow_blueprint_digest(blueprint),
         status=SessionStatus.RUNNING,
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

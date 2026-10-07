@@ -8,7 +8,7 @@ from hydramind.harness import ModelHint, ModelProvider
 from hydramind.orchestration import planning_diagnostics as _diagnostics
 from hydramind.orchestration import planning_invocation as _planning_invocation
 from hydramind.orchestration.builtin_prompts import planner as _planner_prompts
-from hydramind.orchestration.goal_repair import ReplanNodeFacts
+from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import (
     MemoryContext,
     MemoryContextRequest,
@@ -156,7 +156,8 @@ class ModelGoalPlanner:
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
         *,
-        node_facts: ReplanNodeFacts | None = None,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
         diagnostics = _diagnostics.planner_diagnostics(
             operation="revise_plan",
@@ -177,6 +178,7 @@ class ModelGoalPlanner:
             feedback,
             memory_context=memory_context,
             node_facts=node_facts,
+            decision=decision,
         )
         payload = await self._invoker.invoke_planner_json(
             prompt,

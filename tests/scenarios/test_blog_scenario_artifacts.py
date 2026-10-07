@@ -43,6 +43,7 @@ from hydramind.control import (
 from hydramind.control.states import (
     AttemptStatus,
     NodeStatus,
+    SessionOrchestration,
     SessionStatus,
     ToolExecutionStatus,
 )
@@ -242,6 +243,7 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
                 "last_plan_delta_diagnostics": None,
             },
         },
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

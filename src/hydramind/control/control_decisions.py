@@ -23,6 +23,7 @@ class RuntimeDecisionKind(StrEnum):
     AWAIT_GATE = "await_gate"  # paused on gate; caller must apply decision
     COMPLETE = "complete"  # session recorded terminal by the orchestrator
     FAIL = "fail"  # session failed
+    READY_SET_EMPTY = "ready_set_empty"  # autonomous: no ready, no in-flight node
 
 
 class RuntimeDecision(BaseModel):

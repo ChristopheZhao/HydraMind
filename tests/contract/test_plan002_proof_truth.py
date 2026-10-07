@@ -12,6 +12,9 @@ from hydramind.control import (
     ControlPlane,
     GoalArtifactQualityContract,
     InMemorySessionStore,
+    OrchestratorDecision,
+    OrchestratorDecisionRefusedError,
+    OrchestratorDecisionTrigger,
     SemanticRubric,
     SemanticRubricCheck,
     SessionService,
@@ -23,8 +26,10 @@ from hydramind.control.gate_contracts import (
     BUILTIN_REQUIRED_PROFILE_REF,
     BUILTIN_REQUIRED_PROFILE_VERSION,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import gate_policy_for_task_contract
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
+from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
     GoalDrivenOrchestratorAgent,
     GoalSpec,
@@ -35,6 +40,15 @@ from hydramind.orchestration.planning_contracts import validate_goal_workflow_pr
 from hydramind.runtime import create_queued_goal_session, run_workflow_file
 from hydramind.runtime_verification import build_default_goal_verifier_runner
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.goal_control import GOAL_DECISION_ROUNDS_THRESHOLD, GOAL_MAX_DECISION_ROUNDS
+
+# Test-supplied decision budget (ADR-0014 D7); src has no default.
+BUDGET: dict[str, Any] = {
+    "max_decision_rounds": GOAL_MAX_DECISION_ROUNDS,
+    "decision_rounds_threshold": GOAL_DECISION_ROUNDS_THRESHOLD,
+}
+# One round for the initial plan, one for the revise under test.
+REVISE_ONCE: dict[str, Any] = {"max_decision_rounds": 2, "decision_rounds_threshold": 0}
 
 RUBRIC = SemanticRubric(checks=(SemanticRubricCheck(name="clarity", description="clear answer"),))
 UNSUPPORTED = {
@@ -149,7 +163,7 @@ async def test_unsupported_obligation_rejected_before_task_effect(
                     artifact_root=tmp_path, provider=provider
                 ),
             )
-            admitted = await agent.start_session()
+            admitted = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
             await agent.run_session(admitted.id)
     except ValueError as exc:
         error = exc
@@ -175,29 +189,39 @@ async def test_revision_rejects_unsupported_proof_without_session_mutation(
     provider = MockProvider(
         scripted=[
             ScriptedTurn(content=plan_payload()),
+            ScriptedTurn(content='{"done": true}'),
             ScriptedTurn(content=plan_payload(contract_for(case), delta=True)),
         ]
     )
     control, service = control_pair()
+    observer = ListObserver()
     agent = GoalDrivenOrchestratorAgent(
+        **REVISE_ONCE,
         provider=provider,
         control=control,
         planner=ModelGoalPlanner(provider, max_json_repairs=0),
+        emitter=Emitter([observer]),
         verifier_runner=build_default_goal_verifier_runner(
             artifact_root=tmp_path, provider=provider
         ),
     )
     session = await agent.start_goal(GoalSpec(objective="deliver artifact"))
-    before = (await service.get_session(session.id)).model_dump(mode="json")
-    error = None
-    try:
-        await agent.revise_goal_session(session.id, ("add explicit requirement",))
-    except ValueError as exc:
-        error = exc
-    assert error is not None, {"case": case, "calls": len(provider.invocations)}
-    assert (await service.get_session(session.id)).model_dump(mode="json") == before
-    assert len(provider.invocations) == 2
-    assert all(item["role"] == "planner" for item in provider.invocations)
+    await agent.run_goal_session(session.id)
+    stored = await service.get_session(session.id)
+    refused = [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+    # The unproducible revision is refused with zero writes (blueprint and
+    # facts unchanged); its round stays consumed and the budget ends the session.
+    assert len(refused) == 1, {"case": case, "calls": len(provider.invocations)}
+    error = str(refused[0].detail["error"]).lower()
+    assert "unsupported" in error or "producer" in error
+    assert stored.workflow_blueprint == session.workflow_blueprint
+    assert [fact.round for fact in stored.orchestrator_decisions] == [1]
+    assert stored.status.value == "failed"
+    assert len(provider.invocations) == 3
 
 
 @pytest.mark.asyncio
@@ -215,7 +239,7 @@ async def test_direct_api_without_runner_cannot_admit_obligation(
     error = None
     try:
         agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=None)
-        await agent.start_session()
+        await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     except ValueError as exc:
         error = exc
     assert error is not None, {"semantic": semantic, "provider_calls": len(provider.invocations)}
@@ -232,7 +256,7 @@ async def test_inert_quality_container_does_not_invent_a_proof_obligation(disabl
     control, service = control_pair()
     provider = MockProvider(scripted=[ScriptedTurn(content="done")])
     agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=None)
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status.value == "completed", stored.nodes["work"].latest_attempt()
@@ -276,7 +300,7 @@ async def test_supported_configured_producers_can_finish(kind: str, explicit_ref
             artifact_root=tmp_path, provider=provider
         ),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status.value == "completed"
@@ -327,7 +351,7 @@ async def test_unclosable_proof_shape_is_rejected_before_task_effect(kind: str, 
     error = None
     try:
         agent = OrchestratorAgent(provider, control, blueprint(contract), verifier_runner=runner)
-        session = await agent.start_session()
+        session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
         await agent.run_session(session.id)
     except ValueError as exc:
         error = exc
@@ -351,7 +375,7 @@ def goal_proposal(contract: TaskContract) -> Any:
 ])
 @pytest.mark.parametrize("entry", ["static-create", "static-revision", "goal-create", "goal-revision"])
 async def test_storage_only_public_admission_rejects_unproducible_obligations(case: str, entry: str) -> None:
-    from hydramind.control import GoalWorkflowRevision, WorkflowRevision
+    from hydramind.control import WorkflowRevision
     from tests.goal_control import goal_execution_profile
 
     extras = {
@@ -369,23 +393,30 @@ async def test_storage_only_public_admission_rejects_unproducible_obligations(ca
     before = None
     if entry.endswith("revision"):
         session = (
-            await service.create_goal_session(goal_proposal(TaskContract()), effective_execution_profile=goal_execution_profile())
+            await service.create_goal_session(goal_proposal(TaskContract()), effective_execution_profile=goal_execution_profile(), orchestration=SessionOrchestration.AUTONOMOUS)
             if entry.startswith("goal")
-            else await service.create_session(blueprint(TaskContract()))
+            else await service.create_session(blueprint(TaskContract()), orchestration=SessionOrchestration.DECLARED)
         )
+        if entry.startswith("goal"):
+            await service.mark_session_running(session.id)
+            session = await service.reserve_decision_round(session.id)
         before = (await service.get_session(session.id)).model_dump(mode="json")
     with pytest.raises(ValueError, match=r"unsupported|producer"):
         if entry == "static-create":
-            await service.create_session(blueprint(contract))
+            await service.create_session(blueprint(contract), orchestration=SessionOrchestration.DECLARED)
         elif entry == "goal-create":
-            await service.create_goal_session(goal_proposal(contract), effective_execution_profile=goal_execution_profile())
+            await service.create_goal_session(goal_proposal(contract), effective_execution_profile=goal_execution_profile(), orchestration=SessionOrchestration.AUTONOMOUS)
         elif entry == "static-revision":
             await service.apply_workflow_revision(session.id, WorkflowRevision(
                 expected_base_digest=session.workflow_digest, revised_blueprint=blueprint(contract),
             ))
         else:
-            await service.apply_goal_workflow_revision(session.id, GoalWorkflowRevision(
-                expected_base_digest=session.workflow_digest, proposal=goal_proposal(contract),
+            await service.commit_orchestrator_decision(session.id, OrchestratorDecision(
+                round=session.decision_rounds_used,
+                trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY,
+                expected_base_digest=session.workflow_digest,
+                delta_digest="sha256:" + "d" * 64,
+                revision=goal_proposal(contract),
             ))
     if session is None:
         assert await store.all_ids() == []
@@ -412,7 +443,7 @@ async def test_actual_runner_coverage_is_required_at_each_execution_entry(
         assert provider.invocations == []
         return
     if entry == "direct-resume":
-        stored = await service.create_session(blueprint(contract))
+        stored = await service.create_session(blueprint(contract), orchestration=SessionOrchestration.DECLARED)
         before = (await service.get_session(stored.id)).model_dump(mode="json")
         # Constructor workflow is harmless; the persisted resumed workflow is not.
         agent = OrchestratorAgent(provider, control, blueprint(TaskContract()), verifier_runner=runner)
@@ -422,33 +453,50 @@ async def test_actual_runner_coverage_is_required_at_each_execution_entry(
         assert provider.invocations == []
         return
     if entry == "goal-initial":
-        agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=runner)
+        agent = GoalDrivenOrchestratorAgent(**BUDGET, provider=provider, control=control, verifier_runner=runner)
         with pytest.raises(ValueError, match="producer"):
             await agent.start_goal(GoalSpec(objective="deliver artifact", quality_contract=contract.quality_contract))
         assert len(provider.invocations) == 1 and provider.invocations[0]["role"] == "planner"
         return
     if entry == "goal-revision":
-        provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload())])
-        agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=runner)
+        provider = MockProvider(scripted=[
+            ScriptedTurn(content=plan_payload()),
+            ScriptedTurn(content='{"done": true}'),
+        ])
+        model_planner = ModelGoalPlanner(provider)
+
+        class DeltaPlanner:
+            initial_plan = model_planner.initial_plan
+
+            async def revise_plan(self, *args: Any, **kwargs: Any) -> PlanDelta:
+                del args, kwargs
+                return PlanDelta(update_tasks=(
+                    PlanTaskSpec(key="work", role="executor", execution_mode="direct", contract=contract),
+                ))
+
+        observer = ListObserver()
+        agent = GoalDrivenOrchestratorAgent(**REVISE_ONCE, provider=provider, control=control,
+            planner=DeltaPlanner(), verifier_runner=runner, emitter=Emitter([observer]))
         stored = await agent.start_goal(GoalSpec(objective="deliver artifact"))
-        before = (await service.get_session(stored.id)).model_dump(mode="json")
-        with pytest.raises(ValueError, match="producer"):
-            await agent.apply_plan_delta(stored.id, PlanDelta(update_tasks=(
-                PlanTaskSpec(key="work", role="executor", execution_mode="direct", contract=contract),
-            )))
-        assert (await service.get_session(stored.id)).model_dump(mode="json") == before
-        assert len(provider.invocations) == 1
+        await agent.run_goal_session(stored.id)
+        after = await service.get_session(stored.id)
+        refused = [event for event in observer.events
+            if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED]
+        assert len(refused) == 1 and "producer" in str(refused[0].detail["error"])
+        assert after.workflow_blueprint == stored.workflow_blueprint
+        assert [fact.round for fact in after.orchestrator_decisions] == [1]
+        assert len(provider.invocations) == 2
         return
     path = tmp_path / "resume.sqlite"
     service = SessionService(SqliteSessionStore(path), goal_workflow_admission=validate_goal_workflow_proposal)
     control = ControlPlane(service, gate_fn=control._gate_fn)
-    ready = GoalDrivenOrchestratorAgent(provider=provider, control=control,
+    ready = GoalDrivenOrchestratorAgent(**BUDGET, provider=provider, control=control,
         verifier_runner=build_default_goal_verifier_runner(artifact_root=tmp_path, provider=provider))
     stored = await ready.start_goal(GoalSpec(objective="deliver artifact", quality_contract=contract.quality_contract))
     before = (await service.get_session(stored.id)).model_dump(mode="json")
     reopened = SessionService(SqliteSessionStore(path), goal_workflow_admission=validate_goal_workflow_proposal)
     fresh_provider = MockProvider()
-    resumed = GoalDrivenOrchestratorAgent(provider=fresh_provider, control=ControlPlane(reopened),
+    resumed = GoalDrivenOrchestratorAgent(**BUDGET, provider=fresh_provider, control=ControlPlane(reopened),
         verifier_runner=runner)
     with pytest.raises(ValueError, match="producer"):
         await resumed.run_goal_session(stored.id)
@@ -476,7 +524,7 @@ async def test_capability_declaration_is_not_gate_proof(tmp_path: Path) -> None:
     agent = OrchestratorAgent(provider, control, blueprint(TaskContract(expected_artifacts=("out.txt",))),
         verifier_runner=runner)
     assert runner.calls == 0
-    stored = await agent.start_session()
+    stored = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(stored.id)
     session = await service.get_session(stored.id)
     attempt = session.nodes["work"].latest_attempt()
@@ -492,7 +540,7 @@ async def test_goal_constraints_and_success_criteria_remain_agent_inputs() -> No
         success_criteria=("clear explanation",))
     provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload())])
     control, service = control_pair()
-    agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=None)
+    agent = GoalDrivenOrchestratorAgent(**BUDGET, provider=provider, control=control, verifier_runner=None)
     stored = await agent.start_goal(goal)
     session = await service.get_session(stored.id)
     assert session.goal["constraints"] == list(goal.constraints)
@@ -513,7 +561,7 @@ async def test_explicit_required_gate_is_not_downgraded_for_inert_contract() -> 
     provider = MockProvider(scripted=[ScriptedTurn(content="done")])
     control, service = control_pair()
     agent = OrchestratorAgent(provider, control, workflow, verifier_runner=None)
-    stored = await agent.start_session()
+    stored = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(stored.id)
     session = await service.get_session(stored.id)
     assert session.workflow_blueprint.nodes[0].gate_policy == BUILTIN_REQUIRED_GATE_POLICY
@@ -525,8 +573,8 @@ async def test_explicit_required_gate_is_not_downgraded_for_inert_contract() -> 
 async def test_goal_revision_validates_exact_snapshot_candidate_and_retains_stale_base_guard(
     race: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hydramind.control import GoalWorkflowProposal, GoalWorkflowRevision
-    from hydramind.orchestration import PlanDelta, PlanTaskSpec, TaskContractVerifierRunner
+    from hydramind.control import GoalWorkflowProposal
+    from hydramind.orchestration import TaskContractVerifierRunner
 
     class RecordingRunner:
         def __init__(self) -> None:
@@ -540,51 +588,70 @@ async def test_goal_revision_validates_exact_snapshot_candidate_and_retains_stal
         async def verify(self, **kwargs: Any) -> Any:
             return await self.delegate.verify(**kwargs)
 
-    runner = RecordingRunner()
-    provider = MockProvider(scripted=[ScriptedTurn(content=plan_payload())])
-    control, service = control_pair()
-    agent = GoalDrivenOrchestratorAgent(provider=provider, control=control, verifier_runner=runner)
-    original = await agent.start_goal(GoalSpec(objective="deliver artifact"))
-    committed = control.apply_goal_workflow_revision
-    submitted: list[Any] = []
-    concurrent_snapshot = None
+    class StopError(Exception):
+        pass
 
-    async def intercept(session_id: str, revision: Any) -> Any:
+    contract = TaskContract(expected_artifacts=("out.txt",))
+    runner = RecordingRunner()
+    provider = MockProvider(scripted=[
+        ScriptedTurn(content=plan_payload()),
+        ScriptedTurn(content='{"done": true}'),
+        ScriptedTurn(content=plan_payload(contract, delta=True)),
+    ])
+    control, service = control_pair()
+    agent = GoalDrivenOrchestratorAgent(**BUDGET, provider=provider, control=control, verifier_runner=runner)
+    original = await agent.start_goal(GoalSpec(objective="deliver artifact"))
+    committed = control.consume_orchestrator_decision
+    submitted: list[OrchestratorDecision] = []
+    concurrent_snapshot = None
+    refusal: list[Exception] = []
+
+    async def intercept(session_id: str, decision: OrchestratorDecision) -> Any:
         nonlocal concurrent_snapshot
-        submitted.append(revision)
+        submitted.append(decision)
+        assert decision.revision is not None
         candidate_contract = TaskContract.model_validate(
-            revision.proposal.blueprint.nodes[0].config["task_contract"]
+            decision.revision.blueprint.nodes[0].config["task_contract"]
         )
         assert runner.validated == [candidate_contract]
-        assert revision.expected_base_digest == original.workflow_digest
+        assert decision.expected_base_digest == original.workflow_digest
         if race:
+            # A concurrent owner commits its own admitted round first.
+            reserved = await service.reserve_decision_round(session_id)
             old_node = original.workflow_blueprint.nodes[0]
             concurrent_blueprint = original.workflow_blueprint.model_copy(update={
                 "nodes": (old_node.model_copy(update={"description": "concurrent owner update"}),),
             })
-            await committed(session_id, GoalWorkflowRevision(
+            await service.commit_orchestrator_decision(session_id, OrchestratorDecision(
+                round=reserved.decision_rounds_used,
+                trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY,
                 expected_base_digest=original.workflow_digest,
-                proposal=GoalWorkflowProposal(goal=original.goal, blueprint=concurrent_blueprint,
+                delta_digest="sha256:" + "c" * 64,
+                revision=GoalWorkflowProposal(goal=original.goal, blueprint=concurrent_blueprint,
                     plan_annotations=original.goal_plan_annotations),
             ))
             concurrent_snapshot = (await service.get_session(session_id)).model_dump(mode="json")
-        return await committed(session_id, revision)
+            try:
+                await committed(session_id, decision)
+            except OrchestratorDecisionRefusedError as exc:
+                refusal.append(exc)
+            raise StopError
+        await committed(session_id, decision)
+        raise StopError
 
-    monkeypatch.setattr(control, "apply_goal_workflow_revision", intercept)
-    contract = TaskContract(expected_artifacts=("out.txt",))
-    delta = PlanDelta(update_tasks=(
-        PlanTaskSpec(key="work", role="executor", execution_mode="direct", contract=contract),
-    ))
+    monkeypatch.setattr(control, "consume_orchestrator_decision", intercept)
+    with pytest.raises(StopError):
+        await agent.run_goal_session(original.id)
+    stored = await service.get_session(original.id)
     if race:
-        with pytest.raises(ValueError, match="stale"):
-            await agent.apply_plan_delta(original.id, delta)
-        assert (await service.get_session(original.id)).model_dump(mode="json") == concurrent_snapshot
+        assert len(refusal) == 1
+        assert stored.model_dump(mode="json") == concurrent_snapshot
     else:
-        updated = await agent.apply_plan_delta(original.id, delta)
-        stored = await service.get_session(original.id)
-        assert stored.workflow_blueprint == updated.to_blueprint() == submitted[0].proposal.blueprint
+        assert submitted[0].revision is not None
+        assert stored.workflow_blueprint == submitted[0].revision.blueprint
+        assert stored.workflow_blueprint.nodes[0].config["task_contract"] == contract.model_dump(mode="json")
     assert len(submitted) == 1 and runner.validated == [contract]
-    assert len(provider.invocations) == 1
+    assert len(provider.invocations) == 3
 
 
 @pytest.mark.asyncio
@@ -602,5 +669,5 @@ async def test_actual_obligations_remain_forbidden_on_no_gate_nodes(kind: str) -
     )})
     store = InMemorySessionStore()
     with pytest.raises(ValueError, match="NO_GATE_REQUIRED"):
-        await SessionService(store).create_session(workflow)
+        await SessionService(store).create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     assert await store.all_ids() == []
