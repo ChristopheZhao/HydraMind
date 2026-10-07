@@ -15,7 +15,7 @@ HydraMind takes four positions that distinguish it from existing MAS frameworks 
 1. **Harness ≠ Framework, and provider ≠ harness.** The MAS framework orchestrates **on top of** a replaceable agent execution shell (context/memory policy, tool loop, permissions, trace/evidence, budget/recovery, subagent strategy). That shell is `ExecutionHarness`, and it is distinct from *model/provider selection* (`LLMProvider`/`ModelProvider`). Provider switching proves routing flexibility; harness replacement is proven by swapping `HydraMindExecutionHarness` with `ExplicitSubmitExecutionHarness` while holding provider, tools, control, gates, and orchestration fixed. External Agent SDK adapters (Claude SDK, OpenAI Agents SDK) are not a near-term core direction.
 2. **Goal-driven, workflow-compatible.** The primary user input is a `GoalSpec`, which a planner turns into an `ExecutionPlan`. YAML workflows remain useful recipes and test fixtures, but they are no longer the conceptual source of planning truth.
 3. **Agent–Queue Decoupling.** Runtime state is a typed SoT (`RuntimeSession`) owned by the control layer. The queue (`QueueAdapter`) only handles eligibility scheduling — no business logic, no orchestration state in the worker pool.
-4. **Gating and Feedback as First-Class Contracts.** Quality gates, policy gates, HITL gates, timeout gates, verifier results, and task feedback are typed artifacts. They are not optional callbacks bolted onto a workflow — they are how state transitions and repair/replan decisions are authorized.
+4. **Gating as a First-Class Contract; decisions stay with agents and humans.** Gates run deterministic legality and delivery checks and emit typed check facts (category, passed/failed/unverifiable, reason code, bound evidence) plus one authorize/not-authorize conclusion. They are not optional callbacks bolted onto a workflow, and they never route or decide: Control routes a non-authorized result by a fixed table (ADR-0015), and repair/replan/accept are decision facts produced by the orchestrator or a human. HITL is a declared decision point, timeouts are runtime facts, and LLM review is an MAS role — none of them is a gate.
 
 ## 2. Four-Layer Harness Architecture
 
@@ -47,7 +47,7 @@ them and Control re-checks the same functions over the same admitted facts
 | Model invocation | Provider layer (`ModelProvider`) | Orchestration & Control never `import anthropic` |
 | Agent execution episode | Harness layer (`ExecutionHarness`) | Multi-turn loop, tools, trace/evidence, recovery strategy |
 | Workflow eligibility | Queue layer (read-only on SoT) | Queue may check, never mutate |
-| Policy enforcement | Gating layer | Other layers consume `GateResult` |
+| Check facts and authorization | Gating layer | Emits facts + authorize/not-authorize; Control routes by a fixed table (ADR-0015) |
 | Protocol semantics | `hydramind.mas` (pure) | Enablement, reply edge, completion, outcome source; imports no layer, holds no state; Orchestration and Control only call it |
 | Detailed trajectory | Observability/Governance | Runtime and orchestration emit events; trace is evidence, not SoT |
 | Episodic summaries | Memory projector | Derived from trace; stores summaries plus `trace_id` / `execution_id` references |

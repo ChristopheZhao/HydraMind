@@ -101,7 +101,7 @@ it never inlines persona text.
 
 ## ADR-0004 — Gating is a first-class typed contract
 
-**Status:** Accepted (P0-S3)
+**Status:** Accepted (P0-S3) · **Amended by [ADR-0015](#adr-0015--gates-report-check-facts-control-routes-by-a-fixed-table-decisions-are-session-facts) (PLAN-20261002-001 G0)**: the second and third Decision sentences are superseded (gates report check facts only; routing is Control's fixed table; HITL, timeouts and LLM review are not gates).
 
 **Context.** In the reference project, quality/policy/HITL checks were optional callbacks
 bolted onto the workflow. Whether a transition was authorized depended on whether someone
@@ -251,7 +251,7 @@ control layer.
 
 ## ADR-0008 — Decision authority is the orchestrator agent; cross-cutting guarantees are layer responsibilities, not a state machine
 
-**Status:** Accepted (PLAN-20260604-001, clarifies ADR-0007) · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)**
+**Status:** Accepted (PLAN-20260604-001, clarifies ADR-0007) · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)** · **Amended by [ADR-0015](#adr-0015--gates-report-check-facts-control-routes-by-a-fixed-table-decisions-are-session-facts) (PLAN-20261002-001 G0)**: the gating layer reports check facts and authorize / not authorize only, and expresses no routing.
 
 **Context.** While sequencing the agent-native rewrite (S91→S92) the question arose: if
 HydraMind is native multi-agent, why keep a *state machine* at all? The term conflates two
@@ -695,7 +695,7 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 
 ## ADR-0014 — One loop, one substrate: the orchestrator's plan is the assignment stream
 
-**Status:** Accepted (PLAN-20261002-001, 2026-10-05; direction confirmed by the owner 2026-10-04, text revised after multi-agent review). Amends ADR-0013 ("Two orchestration modes", "Mode is declared … a node or team states its mode", "Declared: the orchestrator executes them", the "kept unchanged" clause for the PLAN-001 WP2 decision fact, and the Consequences "One coordination substrate" and "Realized field names"), ADR-0007 (the amendment note that the scheduled unit stays the team interaction), ADR-0012 (spawn recorded via durable interaction + turn-lease) and the ADR-0008 addendum (hub-only return timing). Each decision states when it takes effect.
+**Status:** Accepted (PLAN-20261002-001, 2026-10-05; direction confirmed by the owner 2026-10-04, text revised after multi-agent review). Amends ADR-0013 ("Two orchestration modes", "Mode is declared … a node or team states its mode", "Declared: the orchestrator executes them", the "kept unchanged" clause for the PLAN-001 WP2 decision fact, and the Consequences "One coordination substrate" and "Realized field names"), ADR-0007 (the amendment note that the scheduled unit stays the team interaction), ADR-0012 (spawn recorded via durable interaction + turn-lease) and the ADR-0008 addendum (hub-only return timing). Each decision states when it takes effect. **Amended by [ADR-0015](#adr-0015--gates-report-check-facts-control-routes-by-a-fixed-table-decisions-are-session-facts)**: the D5 sentences on integrity failure and REQUIRES_DECISION become route-table rows R1/R2.
 
 **Context.** After ADR-0013 two decision loops and two substrates remained: the session loop (plan once, pick the first ready node, node gate, revise only after a gate failure; RuntimeSession node attempts) and the in-node team loop (orchestrator turn assign/conclude; DurableInteraction). They coupled only through the parent node report, the orchestrator's plan/revise ran as a bare provider call with no decision fact, and a fixed REPLAN gate decision (`repair_decision_for_delta`) redid the failed node regardless of what the orchestrator proposed. ADR-0007's single-member interaction and ADR-0013's single coordination substrate were not yet realized.
 
@@ -712,3 +712,51 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 **Stop-rules.** Nodes enter the blueprint only via the initial plan or an admitted PlanDelta (autonomous) or the admitted workflow (declared). Control remains the only RuntimeSession mutator. The expanded sub-DAG digest equals that of the equivalent hand-written YAML, and the expander adds nothing not declared. No new trigger, rule class or decision kind without a new ADR.
 
 **Consequences.** Upstream outputs inside a plan are consumed downstream without orchestrator review unless the orchestrator plans a checkpoint; this is the price of decision-time granularity. Vocabulary is orchestrator, sub-agent, node, plan; code names `planner` and the planner model route persist until M3. Migration order lives in PLAN-20261002-001: M0 → M1 → WP2 → node-level acceptance → M2 → M3. Not in scope: decentralized coordination, Debate, recursion, Vote.
+
+---
+
+## ADR-0015 — Gates report check facts; Control routes by a fixed table; decisions are session facts
+
+**Status:** Accepted (PLAN-20261002-001 G0, 2026-10-07; principles and text approved by the owner 2026-10-07). Amends ADR-0004 (Decision, second and third sentences), ADR-0008 (the Decision "gating layer" item and the first Consequences item) and ADR-0014 (D5, third and fourth sentences); see Amends. Each decision states when it takes effect.
+
+**Context.**
+- The gate currently carries both checking and deciding: among the five `GateVerdict` values `REQUIRES_DECISION` says *who acts next*, `GateContract.severity` decides whether a check may BLOCK, `HumanInLoopEvaluator` expresses human approval as a gate, `TimeoutEvaluator` expresses a runtime timeout as a gate, and `SemanticArtifactVerifierRunner` makes an LLM judgment required gate evidence. An evaluator exception becomes NOT_PROVEN (`gating/base.py:308`), so a runtime error is swallowed into a check conclusion. M1 can only infer "a delivery check failed" from a whitelist of verifier profiles (`session_decisions.delivery_check_failed`).
+- External survey (PLAN-20261002-001 gate-vs-decision survey, §2): human approval as its own layer is the consensus of every surveyed framework; "checks only report, routing lives elsewhere" is done strictly only by Temporal and LangGraph core, which are exactly the durable, auditable, single-writer systems; checks that trigger repair directly exist only in CrewAI (already rejected by ADR-0014 D8); putting LLM review in the check step is the majority practice (CrewAI, OpenAI, ADK, LangChain); a human overriding a failed check has essentially no precedent; Claude/CrewAI/ADK let checks rewrite results, which breaks the evidence chain.
+- The owner ruled on 2026-10-05 that LLM review can only be an MAS role, and on 2026-10-07 approved the three-layer split, the route table, the extension rule and the error principle (PLAN-20261002-001 §6 ①–⑥).
+
+**Decision.**
+1. **Gates report check facts only** (effective G1). Each check yields one fact: category ∈ {legality, delivery}; status ∈ {passed, failed, unverifiable}; a `reason_code`; and evidence references bound to this execution and contract. The gate's overall conclusion is only authorize / not authorize: it authorizes the original proposal only when every fact passed. A gate never expresses who acts next, whether to retry, or a severity, and never rewrites an execution result or report.
+2. **Control routes by a fixed table** (effective G1; rows are added only by ADR). Rows are evaluated top-down; the first match wins:
+
+   | # | Condition | Route | Allowed dispositions |
+   |---|---|---|---|
+   | R1 | any legality check failed | node and session FAILED | none; not overridable (by a human or the orchestrator) |
+   | R2 | any check unverifiable | node suspended for a human | redo / fail only; the orchestrator is not involved |
+   | R3 | any delivery check failed (autonomous session) | the orchestrator (ADR-0014 D5(b), implemented in M1) | redo / replace / accept / fail_session |
+   | R4 | any delivery check failed (declared session) | node suspended for a human (recipe-defined dispositions deferred to M2) | redo / fail / accept |
+   | R5 | all passed | execute the original proposal | — |
+
+   An accept must name the failed checks it accepts (by check-fact identity), and this is recorded in the decision fact; only delivery failures can be accepted, never a legality failure or an unverifiable result. A timeout is a runtime fact (WP2) that Control routes by this table; it is not a gate check.
+3. **Decisions are session-level facts** (effective G2). Human and orchestrator decisions become one kind of session-level decision fact (the actor may be a human); `GateDecision` / `Gate.decision` retire and the authorization source changes from GATE_DECISION to DECISION. Control provides one submission entry that limits the allowed dispositions by the route row the stop belongs to; after a decision is written the session is re-enqueued. No new FSM state is added.
+4. **HITL is a declared decision point** (positioning effective G1, submission entry G2). "A human decides here" is declared by the recipe or plan, not by a gate evaluator; the entry through which a human submits a decision, and re-enqueueing after it, are implemented in G2.
+5. **Extension rule.** A gate can be extended in only two ways: a new deterministic check (which only emits facts), or a new row in the route table (which needs a new ADR). Anything that needs judgment goes to an MAS role (a reviewer sub-agent assigned by the orchestrator, or the orchestrator itself) or to a declared human decision point. An LLM judgment (including a safe/unsafe judgment) may enter the route table only as an evidence-bound fact; the gate checks only that the evidence exists and is bound to this execution and contract, and never uses the judgment's content as an authorization condition.
+6. **Error principle.** A rule constraint is never implemented as a forced error (an unmet rule is a fact plus a route, not an exception); a runtime error is always raised, never swallowed or rewritten into a check conclusion.
+7. **LLM review never enters the gate** (a deliberate divergence from most frameworks). In an MAS, review is budgeted, auditable, redoable agent work and exists as a role; placing it inside the gate would let judgment pose as mechanism and bypass the budget and the decision facts.
+
+**Consequences.**
+- Gate output is decoupled from routing: adding a check never changes a route, and a route changes only by changing the table (by ADR). M1's profile whitelist is replaced by "delivery category + failed status".
+- Removed: `GateVerdict.REQUIRES_DECISION`, `GateContract.severity` / `GateSeverity`, `GateContract.timeout_seconds`, `HumanInLoopEvaluator`, `TimeoutEvaluator`, `SemanticArtifactVerifierRunner` and the `artifact.semantic.*` evidence; `SchemaCheckEvaluator` reports delivery facts only. A task contract that declares a semantic rubric is refused at admission (handled like numeric thresholds, never silently dropped).
+- Review capability stays in the MAS layer: the orchestrator can plan review nodes; a declarative "must be reviewed" recipe expression is deferred to WP2/M2.
+- An evaluator exception fails the current gate evaluation and propagates; the runtime handles it as a runtime error (queue nack / retry). There is no longer an `evaluator_error` NOT_PROVEN.
+- Between G1 and G2, declarative human approval is unavailable (`HumanInLoopEvaluator` is removed and the HITL entry is not yet built); human decisions for R2/R4 keep using the existing `GateDecision` path.
+- **Known limitation (until G2):** in queue mode, once a node enters AWAIT_GATE its message has already been acknowledged unconditionally (`runtime_worker.py:184`), so a submitted decision is not re-enqueued; a human decision can only be resumed manually in the same process.
+
+**Amends.**
+- **ADR-0004**, two sentences of the Decision are superseded:
+  - "Quality gates, policy gates, HITL gates, timeout gates, and verifier results are all expressed this way." → A gate expresses only deterministic checks (legality, delivery), presented as check facts; HITL is a declared decision point, a timeout is a runtime fact, and LLM review is an MAS role (ADR-0015 D1/D4/D7).
+  - "state transitions and repair/replan decisions are *authorized by* gate results, not by ad-hoc inline checks." → A state transition is authorized or not authorized by the gate; where a non-authorized result goes is decided by Control's fixed route table; repair/replan is decided by orchestrator or human decision facts, never by a gate result (ADR-0015 D2/D3).
+  - Context, Consequences and the remaining Decision sentences are unchanged.
+- **ADR-0008**:
+  - Decision "gating layer → safety/boundary authorization (`GateResult`)" → "gating layer → check facts and authorize / not authorize (`GateResult`); where a non-authorized result goes is decided by Control's fixed route table".
+  - Consequences "ADR-0004 gates continue as **safety/governance authorization**, not a decision engine." → append "A gate does not express routing either; routing is Control's fixed table (ADR-0015)."
+- **ADR-0014 D5**, third and fourth sentences "Integrity failure goes to FAILED via Control/Gate. REQUIRES_DECISION goes to AWAIT_GATE for a human." → "A failed legality check goes to FAILED (Control route table R1). An unverifiable check (NOT_PROVEN) suspends the node for a human decision (R2, redo/fail only)." The rest of D5, D6 and D8 are unchanged (D8 already agrees with this ADR).

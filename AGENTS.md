@@ -19,7 +19,7 @@ This file is the contract for any AI agent (Claude Code, Codex, Cursor, etc.) op
 - **Single ownership**: only the control layer mutates `RuntimeSession`. Orchestrator decides; never writes runtime state directly.
 - **No harness leakage**: never `import anthropic` (or any other LLM SDK) outside `src/hydramind/harness/`. Cross-layer model access goes through `ModelProvider`; the execution episode goes through `ExecutionHarness`.
 - **Prompts are config, not code**: never hardcode role prompts in `.py` files outside `src/hydramind/orchestration/builtin_prompts/`. User workflows supply prompts via YAML.
-- **Gates are first-class**: state transitions are authorized by `GateResult`. Don't bypass with `if`-statements.
+- **Gates report facts; Control routes; agents and humans decide**: state transitions are authorized only by `GateResult` (authorize / not authorize over typed check facts). Never bypass with `if`-statements, never let a gate express who acts next or whether to retry, and never put LLM judgment inside a gate. A non-authorized result is routed by the fixed Control table (ADR-0015); a new route needs an ADR. Rule violations are facts, not raised errors; runtime errors are raised, never swallowed.
 
 ## 4. Reference Project
 - Heritage source: `/mnt/d/code/agent/Opensource/vertical_application/short-video-maker`

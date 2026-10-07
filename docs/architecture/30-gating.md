@@ -1,6 +1,6 @@
 # 30 — Gating as a First-Class Contract
 
-> Differentiation Anchor #2. In most MAS frameworks, "checkpoints" are callback hooks bolted onto a workflow. In HydraMind, gates are typed contracts evaluated by named evaluators, and they are the only authorized way to advance the state machine through a checkpoint.
+> Differentiation Anchor #2. In most MAS frameworks, "checkpoints" are callback hooks bolted onto a workflow. In HydraMind, gates are typed contracts evaluated by named evaluators. A gate reports check facts and authorizes or does not authorize one proposal; it is the only way a proposal is authorized, and it never decides what happens to a proposal it does not authorize (ADR-0015).
 
 ## 1. Why Gating Deserves Its Own Layer
 
@@ -27,7 +27,7 @@ HydraMind separates them:
 | Trigger authority | persisted `NodeGatePolicy` + immutable `GateProfile` |
 | Applicability | `GateContract.triggers` + `applies_to_nodes` |
 | Outcome | proposal-bound immutable `GateResult` |
-| Transition decision | stable external `GateDecisionInput`, bound by Control |
+| Routing of a non-authorized result | fixed Control route table (ADR-0015 D2) |
 | Task evidence | `VerifierResult` / `FeedbackRecord` on `AgentReport` |
 
 The control plane accepts a single `GateFn`. Gating provides
@@ -73,27 +73,31 @@ class GateEvaluator(Protocol):
 ```
 
 The registry determines applicability before invoking an evaluator. An
-applicable evaluator must return a typed result; `None`, an exception, contract
-identity drift, or an unknown evidence reference becomes `NOT_PROVEN`.
+applicable evaluator returns check facts. Contract identity drift or an unknown
+evidence reference is an `unverifiable` fact; `None` is an `unverifiable` fact. An
+evaluator exception is a runtime error and propagates — it is never turned into a fact.
 
 Evaluators should prefer typed `VerifierResult` / `FeedbackRecord` evidence
 when they need to explain task delivery status or repair guidance. A `GateResult`
 answers whether the state machine may advance; verifier feedback answers why a
 task is or is not acceptable.
 
-`GateRegistry.to_gate_fn` retains every applicable evaluator result and applies
-**halt-wins** aggregation:
+Each fact has a category (`legality` | `delivery`), a status
+(`passed` | `failed` | `unverifiable`), a `reason_code`, and evidence bound to this
+execution and contract. The gate authorizes the original proposal only when every
+fact passed (or the persisted built-in no-gate policy applies and the integrity check
+passed). Otherwise it does not authorize, and Control routes by the fixed table:
 
-- `BLOCK` (only allowed from `BLOCKING`-severity evaluators) → highest priority.
-- `REQUIRES_DECISION` → halt pending an external decision.
-- `NOT_PROVEN` → halt because the required proof is absent or inconsistent.
-- `PASS` → authorize only when no evaluator halts the run.
-- `NO_GATE_REQUIRED` → authorize only when the exact persisted built-in no-gate
-  policy is present.
+| Facts | Route | Allowed |
+|---|---|---|
+| any legality failed | FAILED | nothing; not overridable |
+| any unverifiable | node suspended for a human | redo / fail |
+| any delivery failed, autonomous | orchestrator | redo / replace / accept / fail_session |
+| any delivery failed, declared | node suspended for a human | redo / fail / accept |
+| all passed | execute original proposal | — |
 
-This means a "schema OK" evaluator does not preempt a downstream "human review
-required" evaluator. Order still matters only among evaluators that produce the
-same outcome class.
+Accept names the delivery facts it accepts. A new row needs an ADR. Facts and
+this table take effect in G1 (ADR-0015 D1/D2).
 
 ## 4. Built-in Evaluators (P0)
 
@@ -179,8 +183,9 @@ proposal-bound `GateResult`.
 This union is not a policy language. Node episodes use the persisted node
 policy/profile; DAG exhaustion uses one built-in session-transition integrity
 contract. A `PASS` authorizes only the proposal whose digest is bound into the
-result. A halt cannot become success without a stable external decision, and
-`APPROVE` still executes the original proposal kind.
+result. A non-authorized result cannot become success except through the route table:
+an orchestrator or human decision fact that accepts the named delivery facts. Legality
+failures and unverifiable results can never be accepted.
 
 ## 6. Ownership Invariants
 
@@ -197,7 +202,7 @@ result. A halt cannot become success without a stable external decision, and
 
 ## 7. What's Out of P0
 
-- **LLM-as-judge verifier runner** — requires harness backend wired through; lands in a later verifier slice. `VerifierFeedbackEvaluator` only consumes typed results.
+- **LLM-as-judge in the gate** — deliberately never (ADR-0015 D7). LLM review is an MAS role; its verdict may enter the route table only as an evidence-bound fact whose presence and binding, not content, the gate checks.
 - **Distributed evaluator workers** — evaluators are local async calls; remote evaluators come in P2.
 - **Gate DSL/parser** — this slice defines no policy language and no dynamic
   evaluator loading path.
