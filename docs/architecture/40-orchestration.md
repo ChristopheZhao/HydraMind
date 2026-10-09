@@ -86,8 +86,11 @@ loop step 1..max_steps:
 The loop is intentionally simple: ready-node scheduling, one harness episode per
 node, one control commit per episode. DAG exhaustion is an Orchestrator decision,
 but not a direct state write: the typed session proposal crosses the same gate
-authorization and atomic Control boundary. Replanning, branching, and parallel
-execution are P1+ — they extend this loop without changing its shape.
+authorization and atomic Control boundary. Branching and parallel
+execution are P1+ — they extend this loop without changing its shape. In an
+autonomous session the orchestrator replans at its ADR-0014 D5 decision points
+(no ready and no in-flight node, a declared delivery check failed, decision
+rounds near budget); see §7.1.
 
 ## 4. Topological Scheduling
 
@@ -161,7 +164,7 @@ snapshot as its expected_base_digest before Control mutation, retaining stale-ba
 rejection. Storage-only Control/SessionService admission validates implemented proof
 contracts without constructing runners. The configured-runner precondition belongs to
 these public runtime entries; it is not a new capability platform for arbitrary bare
-provider or ExplicitSubmitExecutionHarness calls. Recursive child execution retains
+provider or ExplicitSubmitExecutionHarness calls. Child execution inside a team node retains
 the admitted parent's configuration and existing Gate evidence boundary.
 
 Mandatory numeric/content thresholds and TaskContract acceptance_criteria/negative_cases
@@ -285,15 +288,16 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 There is one orchestrator identity (actor `orchestrator`; plan/revise calls still
 use the `planner` model route) with two entry points today: **session scope** — `ModelGoalPlanner.initial_plan` / `revise_plan`,
 each emitting one `orchestrator_planning_completed` event with usage; and **node
-scope** — the team turn of §7.1. A `revise_plan` triggered by a gate (auto-repair
-or external REPLAN) receives typed, bounded `ReplanNodeFacts`
+scope** — the team turn of §7.1. A `revise_plan` triggered at a decision point (an orchestrator
+decision or a human REPLAN) receives typed, bounded `ReplanNodeFacts`
 (`orchestration/goal_repair.py`) read only from Control durable state: the gate's
 check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
 node-output summary that excludes the team wire payload, the durable
 `CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED trigger
 reads Control's route row (`RuntimeDecision.gate_route`, R3) and never re-derives it;
-an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying both scopes into one decision loop is the direction of
-ADR-0014 (draft, PLAN-20261002-001); it is not implemented yet.
+an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying both scopes into one decision loop is ADR-0014 D1/D2
+(Accepted); it lands at M2 (node scope retires) and M3 (one substrate). Until M2 the
+node-scope turns of §7.1 do not consume session decision rounds.
 
 ## 8. Ownership Invariants
 
@@ -309,7 +313,6 @@ ADR-0014 (draft, PLAN-20261002-001); it is not implemented yet.
 ## 9. What's Out of P0
 
 - **Parallel node execution** — workflow nodes are scheduled one at a time in P0; concurrency is P1.
-- **Replanning** — orchestrator does not re-derive the blueprint; that's P2.
 - **Full protocol engine** — S53a/S53b establish typed native MAS specs and a
   collaboration executor bridge. Debate and arbitrated routing are not executed
   (DP-20260815-001); VOTE left the envelope as a mode (ADR-0013, WP4c).

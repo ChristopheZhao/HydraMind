@@ -12,7 +12,7 @@
 
 ## ADR-0001 — Harness is a replaceable backend, not a bundled runtime
 
-**Status:** Accepted (P0-S1) · **Corrected by [ADR-0010](#adr-0010--execution-harness-correction-provider--harness--replay-are-distinct) (2026-06-18)**
+**Status:** Accepted (P0-S1) · **Corrected by [ADR-0010](#adr-0010--execution-harness-correction-provider-harness-and-replay-are-distinct) (2026-06-18)**
 
 > Correction note: the no-vendor-SDK boundary in this ADR still holds. What is a
 > known deviation is the reading that the current `HarnessBackend` *is* the
@@ -328,7 +328,7 @@ root cause under this ADR's split of decision vs. recording:
 
 ## ADR-0009 — The agent-native kernel rewrite is complete (S92–S102)
 
-**Status:** Accepted (PLAN-20260604-001, S92–S102 closed 2026-06-06) · **Corrected by [ADR-0010](#adr-0010--execution-harness-correction-provider--harness--replay-are-distinct) (2026-06-18)** · **Amended by [ADR-0013 (Centralized MAS)](#adr-0013--centralized-mas-one-orchestrator-hub-two-orchestration-modes) (2026-09-27)**
+**Status:** Accepted (PLAN-20260604-001, S92–S102 closed 2026-06-06) · **Corrected by [ADR-0010](#adr-0010--execution-harness-correction-provider-harness-and-replay-are-distinct) (2026-06-18)** · **Amended by [ADR-0013 (Centralized MAS)](#adr-0013--centralized-mas-one-orchestrator-hub-two-orchestration-modes) (2026-09-27)**
 
 > Amendment note (PLAN-20260809-001 WP4a/WP4b): the executed envelope
 > (`hydramind.mas.capability.EXECUTED_*`) is the SINGLE source of what runs;

@@ -225,7 +225,10 @@ class Emitter:
 ```
 
 The emitter dispatches to **all** subscribed observers concurrently and
-collects errors — one failing observer never blocks the others.
+collects errors — one failing observer never stops the others from receiving
+the event. Failures of ordinary observers are logged. If an observer marked
+critical fails, `emit` raises `CriticalObserverError` after every observer has
+run, so a required sink cannot fail silently.
 
 ### Built-in Observers (P0)
 

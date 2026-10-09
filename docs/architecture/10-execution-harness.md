@@ -55,10 +55,13 @@ The harness owns execution policy:
 - memory retrieval/injection policy;
 - model invocation through the supplied `ModelProvider`;
 - tool-loop strategy and termination;
-- subagent/team execution strategy;
 - in-loop verifier integration;
 - trace/evidence emission;
-- timeout, budget, retry, and recovery strategy.
+- in-episode timeout and budget enforcement.
+
+Spawning sub-agents and team composition belong to Orchestration; sub-agents are
+leaves (ADR-0012, ADR-0013). A pass/fail never triggers a retry or repair by
+itself (ADR-0014 D8): the orchestrator's resolution or a human decision does.
 
 The harness does not own durable authority:
 
