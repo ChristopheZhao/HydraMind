@@ -37,6 +37,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.episode_admission import validate_episode_outcome
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 
 
@@ -69,7 +70,8 @@ async def _runtime(
                     gate_policy=(BUILTIN_NO_GATE_POLICY if explicit_no_gate else None),
                 ),
             ),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     execution = await plane.open_node_execution(
         session.id,

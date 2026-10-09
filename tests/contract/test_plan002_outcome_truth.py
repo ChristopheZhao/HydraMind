@@ -18,6 +18,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.interaction_state import MessageRole
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import GateRegistry
 from hydramind.mas import (
@@ -104,7 +105,7 @@ async def gated_team(
             ),
         ),
     )
-    session = await service.create_session(blueprint)
+    session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, NODE_KEY)
     parent = await service.start_node_execution(
@@ -319,7 +320,7 @@ async def test_real_team_episode_sqlite_restart_does_not_reinvoke_agents(
     provider = MockProvider(scripted=[ScriptedTurn(content=text) for text in scripted])
     service = SessionService(SqliteSessionStore(path))
     agent = OrchestratorAgent(provider, ControlPlane(service, gate_fn=gate_fn()), blueprint)
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status.value == "completed"

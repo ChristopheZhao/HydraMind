@@ -21,6 +21,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.governance import (
     AcceptanceClass,
@@ -136,6 +137,7 @@ def _request() -> ExecutionEpisodeRequest:
             workflow_blueprint=blueprint,
             workflow_digest=workflow_blueprint_digest(blueprint),
             nodes={"fixed-task-1": NodeState(key="fixed-task-1")},
+            orchestration=SessionOrchestration.DECLARED,
         ),
         node_key="fixed-task-1",
         agent_role="executor",

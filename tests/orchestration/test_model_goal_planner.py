@@ -11,9 +11,19 @@ import hydramind.orchestration.builtin_prompts.planner as planner_prompts
 import hydramind.orchestration.planning as planning_module
 import hydramind.orchestration.planning_diagnostics as planning_diagnostics
 import hydramind.orchestration.planning_invocation as planning_invocation
-from hydramind.harness import ProviderFailure, ProviderFailureKind, ProviderInvocationError
+from hydramind.control import ControlPlane
+from hydramind.harness import (
+    ModelRouter,
+    ProviderFailure,
+    ProviderFailureKind,
+    ProviderInvocationError,
+    RouteRole,
+    Usage,
+)
 from hydramind.memory import InMemoryMemoryStore, MemoryScope
+from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
+    GoalDrivenOrchestratorAgent,
     GoalSpec,
     MemoryContextPolicy,
     MemoryContextQuery,
@@ -21,7 +31,10 @@ from hydramind.orchestration import (
     PlanDelta,
     StoreMemoryContextRetriever,
 )
+from hydramind.orchestration.planning import ORCHESTRATOR_INVOCATION_KEY
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.goal_control import goal_session_service, verifier_gate_fn
 
 
 def test_model_goal_planner_helpers_stay_on_internal_boundaries() -> None:
@@ -394,7 +407,7 @@ async def test_model_goal_planner_rejects_undeclared_tools() -> None:
         ]
     )
 
-    with pytest.raises(ValueError, match="undeclared tool"):
+    with pytest.raises(PlannerOutputError, match="undeclared tool"):
         await ModelGoalPlanner(backend).initial_plan(
             GoalSpec(objective="do work", available_tools=("search.web",))
         )
@@ -409,7 +422,7 @@ async def test_model_goal_planner_reports_repair_failure() -> None:
         ]
     )
 
-    with pytest.raises(ValueError, match="planner JSON repair failed"):
+    with pytest.raises(PlannerOutputError, match="planner JSON repair failed"):
         await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
 
 
@@ -459,3 +472,85 @@ async def test_model_goal_planner_builds_plan_delta_from_feedback() -> None:
     assert updated.metadata["last_plan_delta_diagnostics"] == delta.metadata[
         "planner_diagnostics"
     ]
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_plan_and_revise_each_emit_one_countable_event() -> None:
+    backend = MockProvider(
+        [
+            ScriptedTurn(
+                content=json.dumps(
+                    {
+                        "tasks": [
+                            {"key": "draft", "role": "writer", "execution_mode": "direct"}
+                        ]
+                    }
+                ),
+                usage=Usage(input_tokens=11, output_tokens=7),
+            ),
+            ScriptedTurn(content='{"draft": "done"}'),
+            ScriptedTurn(
+                content=json.dumps({"rationale": "all done", "complete": True}),
+                usage=Usage(input_tokens=5, output_tokens=3),
+            ),
+        ]
+    )
+    observer = ListObserver()
+    control = ControlPlane(goal_session_service(), gate_fn=verifier_gate_fn())
+    agent = GoalDrivenOrchestratorAgent(
+        provider=backend,
+        control=control,
+        emitter=Emitter([observer]),
+        max_decision_rounds=3,
+        decision_rounds_threshold=0,
+    )
+
+    session = await agent.run_goal(GoalSpec(objective="draft"))
+
+    events = [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_COMPLETED
+    ]
+    assert [event.detail["operation"] for event in events] == [
+        "initial_plan",
+        "revise_plan",
+    ]
+    assert [(event.detail["trigger"], event.detail["round"]) for event in events] == [
+        ("initial", 1),
+        ("ready_set_empty", 2),
+    ]
+    assert all(event.actor == "orchestrator" for event in events)
+    assert all(event.session_id == session.id for event in events)
+    assert [event.detail["usage"]["input_tokens"] for event in events] == [11, 5]
+    assert [event.detail["usage"]["output_tokens"] for event in events] == [7, 3]
+    assert [event.detail["invoke_attempts"] for event in events] == [1, 1]
+    assert all(event.detail["route_role"] == "planner" for event in events)
+    assert "session orchestrator" in str(backend.invocations[0]["system"])
+    stored = await control.service.get_session(session.id)
+    assert ORCHESTRATOR_INVOCATION_KEY not in stored.goal_plan_annotations["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_identity_keeps_the_planner_model_route() -> None:
+    """Identity is orchestrator; routing unification is deferred to the owner."""
+
+    backend = MockProvider(
+        [
+            ScriptedTurn(
+                content=json.dumps(
+                    {
+                        "tasks": [
+                            {"key": "draft", "role": "writer", "execution_mode": "direct"}
+                        ]
+                    }
+                )
+            )
+        ]
+    )
+    plan = await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="draft"))
+
+    route_role = backend.invocations[0]["role"]
+    assert route_role == "planner"
+    assert ModelRouter.from_env({}).resolve(route_role).role is RouteRole.PLANNER
+    assert plan.metadata[ORCHESTRATOR_INVOCATION_KEY]["actor"] == "orchestrator"

@@ -36,6 +36,7 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     ControlPlane,
     EffectRequestStatus,
+    GoalWorkflowProposal,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
@@ -46,6 +47,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import InvocationResult
 from hydramind.harness.base import StopReason, ToolCall
@@ -73,6 +75,7 @@ from hydramind.tools import (
     ToolRegistry,
     ToolRiskClass,
 )
+from tests.goal_control import goal_execution_profile
 
 pytestmark = pytest.mark.asyncio
 
@@ -167,7 +170,7 @@ async def test_duplicate_session_delivery_does_not_rerun_completed_node(
         tool_provider=tools,
         tool_runner=tools,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     # Enqueue the SAME session id twice (duplicate delivery).
     await queue.enqueue(session.id)
@@ -268,7 +271,7 @@ async def test_new_tool_call_after_crash_is_a_new_effect_request(tmp_path) -> No
         tool_provider=tools,
         tool_runner=tools,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
 
     # Attempt 1: runs the tool (side effect commits), then crashes hard
     # (BaseException bypasses run_session's except Exception, mimicking a worker
@@ -392,18 +395,28 @@ async def test_episode_memory_write_idempotent_under_replay() -> None:
 
 
 async def test_repair_counter_not_double_counted_under_duplicate_reserve() -> None:
-    """The durable repair budget caps total reservations across re-deliveries."""
+    """The durable decision budget caps total reservations across re-deliveries."""
 
-    service = SessionService(InMemorySessionStore())
-    blueprint = _single_node_workflow()
-    session = await service.create_session(blueprint)
+    service = SessionService(
+        InMemorySessionStore(), goal_workflow_admission=lambda _proposal: None
+    )
+    budgeted = await service.create_goal_session(
+        GoalWorkflowProposal(goal={"objective": "budget"}, blueprint=_single_node_workflow()),
+        orchestration=SessionOrchestration.AUTONOMOUS,
+        effective_execution_profile=goal_execution_profile().model_copy(
+            update={"max_decision_rounds": 2}
+        ),
+    )
+    await service.mark_session_running(budgeted.id)
 
-    # First reservation succeeds.
-    assert await service.reserve_auto_repair_attempt(session.id, max_attempts=1)
-    # A duplicate delivery that replays the repair cannot exceed the cap.
-    assert not await service.reserve_auto_repair_attempt(session.id, max_attempts=1)
+    # First reservation succeeds (round 1 was the initial plan).
+    assert (await service.reserve_decision_round(budgeted.id)).decision_rounds_used == 2
+    # A duplicate delivery that replays the reservation cannot exceed the cap;
+    # exhaustion fails the session instead of granting another round.
+    replayed = await service.reserve_decision_round(budgeted.id)
 
-    assert await service.auto_repair_attempts_used(session.id) == 1
+    assert replayed.decision_rounds_used == 2
+    assert replayed.status is SessionStatus.FAILED
 
 
 # --------------------------------------------------------------------------- #
@@ -415,7 +428,7 @@ async def test_interaction_turn_idempotent_under_duplicate_delivery() -> None:
     """Replaying the same interaction event does not double-append the turn."""
 
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_single_node_workflow())
+    session = await service.create_session(_single_node_workflow(), orchestration=SessionOrchestration.DECLARED)
 
     def _record(record_id: str) -> InteractionLogRecord:
         # Distinct random ``id`` per call, but identical LOGICAL identity, to
@@ -480,7 +493,7 @@ async def test_worker_duplicate_delivery_with_listobserver_records_once(
         tool_provider=tools,
         tool_runner=tools,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(session.id)
     await queue.enqueue(session.id)

@@ -26,10 +26,18 @@ from hydramind.harness import (
 )
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.orchestration import GoalSpec
-from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
+from hydramind.orchestration.planning_contracts import (
+    PlannerOutputError,
+    recover_goal_execution_plan,
+)
 from hydramind.queue import QueueMessage, RedisStreamQueueAdapter
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import external_tools
+from tests.goal_control import (
+    GOAL_BUDGET,
+    GOAL_BUDGET_CLI_ARGS,
+    ORCHESTRATOR_COMPLETE_CONTENT,
+)
 from tests.queue.fake_redis_streams import FakeRedisStreams
 
 
@@ -47,6 +55,14 @@ def _plan_turn(*tasks: dict[str, object]) -> ScriptedTurn:
         for task in (list(tasks) or [{"key": "work", "role": "executor"}])
     ]
     return ScriptedTurn(content=json.dumps({"tasks": payload}))
+
+
+def _fail_session_turn() -> ScriptedTurn:
+    return ScriptedTurn(
+        content=json.dumps(
+            {"rationale": "expected artifact missing", "resolution": "fail_session"}
+        )
+    )
 
 
 class AutoModelPlannerProvider(ModelProvider):
@@ -72,8 +88,18 @@ class AutoModelPlannerProvider(ModelProvider):
         model_hint: ModelHint = ModelHint.BALANCED,
         max_tokens: int | None = None,
     ) -> InvocationResult:
-        del messages, tools, system, model_hint, max_tokens
+        del tools, system, model_hint, max_tokens
         self.invocation_roles.append(role)
+        if role == "planner" and any(
+            '"revise_plan"' in str(message.content) for message in messages
+        ):
+            # The orchestrator completes once its single task has returned.
+            return InvocationResult(
+                provider_id=self.name,
+                content=ORCHESTRATOR_COMPLETE_CONTENT,
+                stop_reason=StopReason.END_TURN,
+                model_id="planner-model",
+            )
         if role == "planner":
             if self._planner_failures:
                 self._planner_failures -= 1
@@ -255,6 +281,7 @@ def test_cli_goal_enqueue_only_then_worker_goal_once_with_sqlite_store(
         scripted=[
             _plan_turn({"key": "work", "role": "writer", "tools": ["artifact.write_text"]}),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -262,6 +289,7 @@ def test_cli_goal_enqueue_only_then_worker_goal_once_with_sqlite_store(
     create_rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Draft queued goal note",
             "--provider",
             "scripted",
@@ -798,7 +826,9 @@ def test_cli_goal_enqueue_only_then_worker_goal_loop_inherits_memory_store(
             _plan_turn({"key": "first", "role": "writer"}),
             _plan_turn({"key": "second", "role": "writer"}),
             ScriptedTurn(content='{"goal": 1}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
             ScriptedTurn(content='{"goal": 2}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -808,6 +838,7 @@ def test_cli_goal_enqueue_only_then_worker_goal_loop_inherits_memory_store(
         create_rc = cli.main(
             [
                 "goal",
+                *GOAL_BUDGET_CLI_ARGS,
                 objective,
                 "--provider",
                 "scripted",
@@ -901,6 +932,7 @@ def test_cli_goal_redis_queue_goal_loop_inherits_memory_store(
     create_rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Loop goal via Redis",
             "--provider",
             "scripted",
@@ -1002,6 +1034,7 @@ def test_cli_goal_redis_queue_goal_daemon_inherits_memory_store(
     create_rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Daemon goal via Redis",
             "--provider",
             "scripted",
@@ -1363,6 +1396,7 @@ def test_cli_goal_enqueue_only_rejects_required_tools_without_effect_contract(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Queue required tool goal",
             "--provider",
             "scripted",
@@ -1410,6 +1444,7 @@ def test_cli_goal_enqueue_only_persists_expected_artifacts(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Queue expected artifact goal",
             "--provider",
             "scripted",
@@ -1455,6 +1490,7 @@ def test_cli_goal_runs_goal_driven_task_with_mock_backend(capsys, monkeypatch) -
                 }
             ),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1462,6 +1498,7 @@ def test_cli_goal_runs_goal_driven_task_with_mock_backend(capsys, monkeypatch) -
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Draft a research note",
             "--provider",
             "scripted",
@@ -1511,6 +1548,7 @@ def test_cli_goal_rejects_required_tools_without_effect_contract(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Check required time",
             "--provider",
             "scripted",
@@ -1561,6 +1599,7 @@ def test_cli_goal_completes_when_expected_artifact_written(
                 stop_reason=StopReason.TOOL_USE,
             ),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1568,6 +1607,7 @@ def test_cli_goal_completes_when_expected_artifact_written(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Write expected artifact",
             "--provider",
             "scripted",
@@ -1589,7 +1629,7 @@ def test_cli_goal_completes_when_expected_artifact_written(
     assert (artifact_root / "reports" / "delivery.md").exists()
 
 
-def test_cli_goal_waits_gate_when_expected_artifact_missing(
+def test_cli_goal_fails_when_orchestrator_resolves_missing_artifact(
     tmp_path,
     capsys,
     monkeypatch,
@@ -1607,9 +1647,9 @@ def test_cli_goal_waits_gate_when_expected_artifact_missing(
                 }
             ),
             ScriptedTurn(content='{"done": false}'),
-            # Auto-repair triggers one agent revise that proposes no change.
-            ScriptedTurn(content=json.dumps({"rationale": "no actionable change"})),
-            ScriptedTurn(content='{"done": false}'),
+            # The failed delivery check is trigger (b); the orchestrator
+            # resolves it (ADR-0014 D6) instead of parking it for a human.
+            _fail_session_turn(),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1617,6 +1657,7 @@ def test_cli_goal_waits_gate_when_expected_artifact_missing(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Forget expected artifact",
             "--provider",
             "scripted",
@@ -1633,7 +1674,7 @@ def test_cli_goal_waits_gate_when_expected_artifact_missing(
 
     payload = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert payload["status"] == "waiting_gate", payload
+    assert payload["status"] == "failed", payload
     assert payload["expected_artifacts"] == ["reports/missing.md"]
     assert not (artifact_root / "reports" / "missing.md").exists()
 
@@ -1654,6 +1695,7 @@ def test_cli_worker_goal_once_trace_path_writes_jsonl(
     create_rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Queue trace goal",
             "--provider",
             "scripted",
@@ -1736,6 +1778,7 @@ def test_cli_goal_runs_approved_process_for_expected_artifact(
                 stop_reason=StopReason.TOOL_USE,
             ),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1743,6 +1786,7 @@ def test_cli_goal_runs_approved_process_for_expected_artifact(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Run approved process artifact",
             "--provider",
             "scripted",
@@ -1812,6 +1856,7 @@ def test_cli_worker_goal_once_runs_approved_process_for_expected_artifact(
                 stop_reason=StopReason.TOOL_USE,
             ),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1819,6 +1864,7 @@ def test_cli_worker_goal_once_runs_approved_process_for_expected_artifact(
     create_rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Queue approved process artifact",
             "--provider",
             "scripted",
@@ -1879,6 +1925,7 @@ def test_cli_goal_rejects_required_tool_not_available(capsys, monkeypatch) -> No
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Reject missing required tool",
             "--provider",
             "scripted",
@@ -1920,6 +1967,7 @@ def test_cli_goal_supports_model_planner_with_mock_backend(capsys, monkeypatch) 
                 """
             ),
             ScriptedTurn(content='{"note": "done"}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1927,6 +1975,7 @@ def test_cli_goal_supports_model_planner_with_mock_backend(capsys, monkeypatch) 
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Write a model-planned note",
             "--provider",
             "mock",
@@ -1955,6 +2004,7 @@ def test_runtime_goal_auto_planner_uses_model_for_non_mock_backend() -> None:
                 objective="Write with auto planner",
                 available_tools=(),
             ),
+            **GOAL_BUDGET,
             provider=provider,
             env_file=None,
         )
@@ -1963,7 +2013,7 @@ def test_runtime_goal_auto_planner_uses_model_for_non_mock_backend() -> None:
     assert session.status is SessionStatus.COMPLETED
     assert session.workflow_name == "auto-model-plan"
     assert list(session.nodes) == ["write"]
-    assert provider.invocation_roles == ["planner", "writer"]
+    assert provider.invocation_roles == ["planner", "writer", "planner"]
 
 
 def test_runtime_goal_auto_planner_raises_when_model_plan_invalid() -> None:
@@ -1972,13 +2022,14 @@ def test_runtime_goal_auto_planner_raises_when_model_plan_invalid() -> None:
     # substituting a deterministic plan (ADR-0008).
     provider = AutoModelPlannerProvider(planner_content='{"rationale": "no tasks"}')
 
-    with pytest.raises(ValueError, match="non-empty tasks list"):
+    with pytest.raises(PlannerOutputError, match="non-empty tasks list"):
         asyncio.run(
             runtime_module.run_goal(
                 GoalSpec(
                     objective="Write with agent planner",
                     available_tools=(),
                 ),
+                **GOAL_BUDGET,
                 provider=provider,
                 env_file=None,
             )
@@ -1994,6 +2045,7 @@ def test_runtime_goal_auto_planner_retries_transient_model_failure() -> None:
                 objective="Write after transient planner failure",
                 available_tools=(),
             ),
+            **GOAL_BUDGET,
             provider=provider,
             env_file=None,
         )
@@ -2006,7 +2058,7 @@ def test_runtime_goal_auto_planner_retries_transient_model_failure() -> None:
     diagnostics = plan.metadata["planner_diagnostics"]
     assert diagnostics["invoke_attempts"] == 2
     assert diagnostics["retry_count"] == 1
-    assert provider.invocation_roles == ["planner", "planner", "writer"]
+    assert provider.invocation_roles == ["planner", "planner", "writer", "planner"]
 
 
 def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
@@ -2021,6 +2073,7 @@ def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
                     objective="Write after exhausted planner failure",
                     available_tools=(),
                 ),
+                **GOAL_BUDGET,
                 provider=provider,
                 env_file=None,
             )
@@ -2028,7 +2081,7 @@ def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
     assert provider.invocation_roles == ["planner", "planner"]
 
 
-def test_runtime_goal_uses_verifier_feedback_gate_for_missing_artifact() -> None:
+def test_runtime_goal_missing_artifact_is_resolved_by_orchestrator() -> None:
     provider = MockProvider(
         scripted=[
             _plan_turn(
@@ -2040,9 +2093,7 @@ def test_runtime_goal_uses_verifier_feedback_gate_for_missing_artifact() -> None
                 }
             ),
             ScriptedTurn(content='{"done": true}'),
-            # Auto-repair triggers one agent revise that proposes no change.
-            ScriptedTurn(content=json.dumps({"rationale": "no actionable change"})),
-            ScriptedTurn(content='{"done": true}'),
+            _fail_session_turn(),
         ]
     )
     session = asyncio.run(
@@ -2051,15 +2102,18 @@ def test_runtime_goal_uses_verifier_feedback_gate_for_missing_artifact() -> None
                 objective="Verify missing artifact",
                 expected_artifacts=("__s18_missing__/report.txt",),
             ),
+            **GOAL_BUDGET,
             provider=provider,
             env_file=None,
         )
     )
 
-    assert session.status is SessionStatus.WAITING_GATE
+    assert session.status is SessionStatus.FAILED
     gate = session.nodes["work"].latest_gate()
     assert gate is not None
     assert gate.name == "verifier_feedback"
+    assert gate.decision is not None
+    assert gate.decision.payload["resolution"] == "fail_session"
 
 
 def test_cli_doctor_providers_with_mock_backend(capsys) -> None:
@@ -2519,9 +2573,7 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
     contract_path = tmp_path / "contract.json"
     contract_path.write_text(
         json.dumps(
-            {
-                "semantic_rubric": {"checks": [{"name": "clarity", "description": "Clear delivery"}]},
-            }
+            {"local_asset_refs_under_artifact_root": False},
         ),
         encoding="utf-8",
     )
@@ -2544,6 +2596,7 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Queue goal with quality contract",
             "--provider",
             "scripted",
@@ -2569,11 +2622,11 @@ def test_cli_goal_enqueue_only_persists_quality_contract(
 
     assert rc == 0
     assert created["queued_only"] is True
-    assert created["quality_contract"]["semantic_rubric"]["checks"][0]["name"] == "clarity"
+    assert created["quality_contract"]["local_asset_refs_under_artifact_root"] is False
     assert stored is not None
     plan = recover_goal_execution_plan(stored)
     plan_goal = plan.goal.model_dump(mode="json")
-    assert plan_goal["quality_contract"]["semantic_rubric"]["checks"][0]["name"] == "clarity"
+    assert plan_goal["quality_contract"]["local_asset_refs_under_artifact_root"] is False
     last_task_contract = plan.tasks[-1].contract.model_dump(mode="json")
     assert last_task_contract["quality_contract"] == plan_goal["quality_contract"]
 
@@ -2584,6 +2637,7 @@ def test_cli_goal_rejects_invalid_quality_contract_path(tmp_path, capsys) -> Non
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Reject missing quality contract",
             "--provider",
             "mock",
@@ -2603,6 +2657,41 @@ def test_cli_goal_rejects_invalid_quality_contract_path(tmp_path, capsys) -> Non
     assert "not found" in payload["error"]
 
 
+def test_cli_goal_refuses_semantic_rubric_quality_contract(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    # ADR-0015 D7: a rubric is not a proof obligation; it is refused, not dropped.
+    contract_path = tmp_path / "rubric.json"
+    contract_path.write_text(
+        json.dumps({"semantic_rubric": {"checks": [{"name": "clarity"}]}}),
+        encoding="utf-8",
+    )
+    provider = MockProvider()
+    monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
+
+    rc = cli.main(
+        [
+            "goal",
+            *GOAL_BUDGET_CLI_ARGS,
+            "Refuse rubric quality contract",
+            "--provider",
+            "scripted",
+            "--planner",
+            "model",
+            "--env-file",
+            "/tmp/hydramind-missing-env",
+            "--quality-contract",
+            str(contract_path),
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["reason"] == "quality_contract_invalid"
+    assert "semantic_rubric" in payload["error"]
+    assert provider.invocations == []
+
+
 def test_cli_goal_rejects_malformed_quality_contract(tmp_path, capsys) -> None:
     contract_path = tmp_path / "bad.json"
     contract_path.write_text(json.dumps({"min_length": "ten"}), encoding="utf-8")
@@ -2610,6 +2699,7 @@ def test_cli_goal_rejects_malformed_quality_contract(tmp_path, capsys) -> None:
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Reject malformed quality contract",
             "--provider",
             "mock",
@@ -2637,6 +2727,7 @@ def test_cli_goal_trace_path_writes_jsonl_observation_events(
         scripted=[
             _plan_turn({"key": "work", "role": "writer", "tools": ["artifact.write_text"]}),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -2644,6 +2735,7 @@ def test_cli_goal_trace_path_writes_jsonl_observation_events(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Trace path smoke",
             "--provider",
             "scripted",
@@ -2679,6 +2771,7 @@ def test_cli_goal_quality_contract_requires_expected_artifact(
     rc = cli.main(
         [
             "goal",
+            *GOAL_BUDGET_CLI_ARGS,
             "Quality contract without expected artifact",
             "--provider",
             "mock",
@@ -2701,13 +2794,13 @@ def test_cli_goal_quality_contract_requires_expected_artifact(
 
 
 def test_cli_goal_semantic_verifier_flag_is_removed() -> None:
-    # S97: the agent semantic verifier is the default verify-good-enough
-    # decision-maker; the opt-in --enable-semantic-verifier flag no longer
-    # exists. Passing it must be an argparse error (exit code 2).
+    # S97 removed the opt-in --enable-semantic-verifier flag; ADR-0015 D7 then
+    # removed the semantic verifier itself (review is an MAS role). Passing it must be an argparse error (exit code 2).
     with pytest.raises(SystemExit) as excinfo:
         cli.main(
             [
                 "goal",
+                *GOAL_BUDGET_CLI_ARGS,
                 "Goal with removed flag",
                 "--enable-semantic-verifier",
             ]

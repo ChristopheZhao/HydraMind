@@ -24,6 +24,7 @@ from hydramind.control import (
     ControlPlane,
     InMemorySessionStore,
     RuntimeSession,
+    SessionOrchestration,
     SessionService,
     WorkflowBlueprint,
     WorkflowNodeSpec,
@@ -476,6 +477,7 @@ async def _run_doctor_tool_loop(
     tool_name: str,
 ) -> RuntimeSession:
     session = await agent.start_session(
+        orchestration=SessionOrchestration.DECLARED,
         input_payload={"instruction": instruction, "required_tool": tool_name}
     )
     await agent.run_session(session.id)

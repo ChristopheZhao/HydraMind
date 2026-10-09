@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from hydramind.control import BUILTIN_NO_GATE_POLICY
-from hydramind.control.workflow_contract import validate_workflow_blueprint
+from hydramind.control.workflow_contract import WorkflowAdmissionError, validate_workflow_blueprint
 from hydramind.runtime import load_workflow_blueprint
 
 
@@ -119,5 +119,5 @@ nodes:
     )
 
     blueprint = load_workflow_blueprint(workflow)
-    with pytest.raises(ValueError, match="verification obligations"):
+    with pytest.raises(WorkflowAdmissionError, match="verification obligations"):
         validate_workflow_blueprint(blueprint)

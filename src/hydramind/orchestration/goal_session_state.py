@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from hydramind.control import (
     ControlPlane,
     EffectiveExecutionProfile,
-    GoalWorkflowRevision,
     RuntimeSession,
+    SessionOrchestration,
 )
 from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
+    WorkflowAdmissionError,
 )
-from hydramind.orchestration.planning import (
-    ExecutionPlan,
-    PlanDelta,
-)
+from hydramind.orchestration.planning import ExecutionPlan
 from hydramind.orchestration.planning_contracts import (
     admit_goal_plan,
     recover_goal_execution_plan,
@@ -57,6 +53,7 @@ class GoalSessionState:
         plan: ExecutionPlan,
         *,
         input_payload: dict[str, object] | None = None,
+        orchestration: SessionOrchestration,
         metadata: dict[str, object] | None = None,
         effective_execution_profile: EffectiveExecutionProfile,
     ) -> RuntimeSession:
@@ -67,6 +64,7 @@ class GoalSessionState:
         )
         return await self._control.create_goal_session(
             admitted.to_goal_workflow_proposal(),
+            orchestration=orchestration,
             input_payload=input_payload,
             metadata=session_metadata,
             effective_execution_profile=effective_execution_profile,
@@ -81,34 +79,11 @@ class GoalSessionState:
 
         return self._admitted_plan_projection(session)
 
-    async def apply_plan_delta(
-        self,
-        session_id: str,
-        delta: PlanDelta,
-        *,
-        validate_candidate: Callable[[ExecutionPlan], None] | None = None,
-    ) -> ExecutionPlan:
-        session = await self._control.service.get_session(session_id)
-        current = self._admitted_plan_projection(session)
-        updated = current.apply_delta(delta)
-        if validate_candidate is not None:
-            validate_candidate(updated)
-        await self._control.apply_goal_workflow_revision(
-            session_id,
-            GoalWorkflowRevision(
-                expected_base_digest=session.workflow_digest,
-                proposal=updated.to_goal_workflow_proposal(),
-                reason=delta.rationale,
-                feedback_refs=delta.feedback_refs,
-            ),
-        )
-        return updated
-
     @staticmethod
     def _admitted_plan_projection(session: RuntimeSession) -> ExecutionPlan:
         try:
             return recover_goal_execution_plan(session)
-        except ValueError as exc:
+        except (ValueError, WorkflowAdmissionError) as exc:
             raise RuntimeError(
                 f"session {session.id} authoritative goal workflow is invalid: {exc}"
             ) from exc

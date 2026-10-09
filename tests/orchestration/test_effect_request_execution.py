@@ -16,6 +16,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.harness import InvocationResult, StopReason, ToolCall
 from hydramind.observability import ObservationEventKind
 from hydramind.orchestration.agent_tools import (
@@ -58,7 +59,8 @@ async def _runtime(
         WorkflowBlueprint(
             name="effect-production-test",
             nodes=(WorkflowNodeSpec(key="work", role="writer"),),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")

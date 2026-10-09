@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hydramind.control.control_decisions import RuntimeDecision, RuntimeDecisionKind
+from hydramind.control.gate_routes import gate_route
 from hydramind.control.models import GateDecisionInput
 from hydramind.control.session_service import SessionService
 from hydramind.control.states import SessionStatus
@@ -30,6 +31,7 @@ class GateDecisionExecutor:
             node_key=committed.node.key,
             node_status=committed.node.status,
             gate=committed.gate,
+            gate_route=gate_route(committed.gate.result, committed.session.orchestration),
             error=committed.session.error_message,
             execution_id=committed.attempt.id,
         )

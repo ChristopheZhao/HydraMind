@@ -28,7 +28,7 @@ from hydramind.control import (
     durable_interaction_id,
 )
 from hydramind.control.interaction_state import TurnStatus
-from hydramind.control.states import ToolExecutionStatus
+from hydramind.control.states import SessionOrchestration, ToolExecutionStatus
 from hydramind.gating import GateRegistry
 
 NODE_KEY = "collaborate"
@@ -72,7 +72,7 @@ async def _control(
         profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
     ).to_gate_fn()
     control = ControlPlane(service, gate_fn=gate_fn)
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, NODE_KEY)
     parent = await service.start_node_execution(
@@ -366,7 +366,7 @@ async def test_fresh_parent_reuses_complete_committed_child_without_rebinding() 
         profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
     ).to_gate_fn()
     control = ControlPlane(service, gate_fn=gate_fn)
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, NODE_KEY)
     old_parent = await service.start_node_execution(
@@ -446,7 +446,7 @@ async def test_fresh_parent_rejects_incomplete_committed_child_before_effect(
         profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
     ).to_gate_fn()
     control = ControlPlane(service, gate_fn=gate_fn)
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, NODE_KEY)
     old_parent = await service.start_node_execution(

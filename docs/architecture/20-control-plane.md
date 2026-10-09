@@ -122,13 +122,18 @@ reports. On redelivery, the orchestrator asks control to recover expired
 5. Admits the complete frozen `ExecutionEpisodeOutcome` only when its execution,
    Harness, trace, lease and effect evidence match Control-owned facts.
 6. Calls the injected `GateFn`; a missing callable produces a typed
-   `NOT_PROVEN` result rather than implicit completion.
+   `unverifiable` fact rather than implicit completion. An evaluator exception
+   propagates and nothing is committed (ADR-0015 D6).
 7. Commits the admitted outcome, `GateResult`, `TransitionAuthorization`, and
    attempt/node/session transition through one `SessionService` put bound to the
    exact session version evaluated by the gate.
 8. Applies a stable external `GateDecisionInput` through one atomic commit.
    `APPROVE` executes the halted result's original COMPLETE, FAIL, or REQUEUE
-   proposal; it never substitutes unconditional completion.
+   proposal; it never substitutes unconditional completion. The route row limits it
+   (ADR-0015 D2): no decision after a legality failure, no `APPROVE` on an
+   unverifiable stop, and an `APPROVE` of a delivery failure must list exactly the
+   failed checks in `payload["accepted_checks"]`; otherwise `GateDecisionRefusedError`
+   and nothing is written.
 9. Accepts terminal success only as a typed `SessionTransitionProposal` emitted
    by Orchestration after DAG exhaustion. Control validates exact workflow and
    committed-node evidence, produces the session-scoped `GateResult`, and writes

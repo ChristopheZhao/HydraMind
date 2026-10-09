@@ -61,17 +61,44 @@ class EffectRequestStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
-class GateOutcome(StrEnum):
-    PASS = "pass"
-    REQUIRES_DECISION = "requires_decision"
-    BLOCK = "block"
-
-
 class DecisionAction(StrEnum):
     APPROVE = "approve"
     REVISE = "revise"
     REPLAN = "replan"
     REJECT = "reject"
+
+
+class SessionOrchestration(StrEnum):
+    """Admitted per-session orchestration mode (ADR-0014 D4)."""
+
+    DECLARED = "declared"
+    AUTONOMOUS = "autonomous"
+
+
+class OrchestratorDecisionKind(StrEnum):
+    PLAN = "plan"
+    REVISE = "revise"
+    NO_CHANGE = "no_change"
+    COMPLETE = "complete"
+
+
+class OrchestratorDecisionTrigger(StrEnum):
+    """The only moments Orchestration invokes the orchestrator (ADR-0014 D5)."""
+
+    INITIAL = "initial"
+    READY_SET_EMPTY = "ready_set_empty"
+    ACCEPTANCE_FAILED = "acceptance_failed"
+    BUDGET_NEAR = "budget_near"
+    HUMAN_REPLAN = "human_replan"
+
+
+class NodeResolution(StrEnum):
+    """Orchestrator resolution for a node whose acceptance failed (ADR-0014 D6)."""
+
+    REDO = "redo"
+    REPLACE = "replace"
+    ACCEPT = "accept"
+    FAIL_SESSION = "fail_session"
 
 
 _SESSION_TRANSITIONS: dict[SessionStatus, frozenset[SessionStatus]] = {

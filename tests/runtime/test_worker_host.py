@@ -30,7 +30,9 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness import StopReason, ToolCall
 from hydramind.memory import MemoryScope, SqliteMemoryStore
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
@@ -57,6 +59,8 @@ from hydramind.runtime_worker import (
     worker_loop_exit_contract,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.gate_facts import FixedFactEvaluator
+from tests.goal_control import GOAL_BUDGET, ORCHESTRATOR_COMPLETE_CONTENT
 from tests.queue.fake_redis_streams import FakeRedisStreams
 
 
@@ -85,9 +89,13 @@ def _plan_turn(
     return ScriptedTurn(content=json.dumps({"tasks": [task]}))
 
 
-def _noop_revise_turn() -> ScriptedTurn:
-    """A scripted planner revise turn that makes no plan changes."""
-    return ScriptedTurn(content=json.dumps({"rationale": "no actionable change"}))
+def _fail_session_revise_turn() -> ScriptedTurn:
+    """A scripted orchestrator resolution that fails the session."""
+    return ScriptedTurn(
+        content=json.dumps(
+            {"rationale": "unsafe asset reference", "resolution": "fail_session"}
+        )
+    )
 
 
 class SlowMockProvider(MockProvider):
@@ -224,7 +232,7 @@ async def test_worker_host_runs_one_queued_session_and_acks() -> None:
         control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(session.id)
 
@@ -270,7 +278,7 @@ async def test_worker_host_runs_with_redis_stream_queue_adapter() -> None:
         control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = RedisStreamQueueAdapter(
         redis_client=FakeRedisStreams(),
         consumer_name="worker-redis",
@@ -305,8 +313,8 @@ async def test_worker_host_loop_drains_until_idle_limit() -> None:
         control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
-    first = await agent.start_session()
-    second = await agent.start_session()
+    first = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    second = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(first.id)
     await queue.enqueue(second.id)
@@ -384,7 +392,7 @@ async def test_worker_host_loop_stops_when_requested_after_delivery() -> None:
         control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(session.id)
     stop_state = {"requested": False}
@@ -442,8 +450,8 @@ async def test_worker_host_loop_stops_at_max_iterations_with_work_remaining() ->
         control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
-    first = await agent.start_session()
-    second = await agent.start_session()
+    first = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    second = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(first.id)
     await queue.enqueue(second.id)
@@ -562,7 +570,7 @@ async def test_worker_host_heartbeats_during_long_node_execution() -> None:
         control=ControlPlane(service, gate_fn=_no_gate_fn()),
         workflow=_workflow(),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(session.id)
 
@@ -600,7 +608,7 @@ async def test_worker_host_recovers_expired_running_execution_on_redelivery(
         control=control,
         workflow=_workflow(),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     opened_at = datetime(2026, 1, 1, tzinfo=UTC)
     monkeypatch.setattr(session_service_module, "_now", lambda: opened_at)
     execution = await control.open_node_execution(
@@ -657,7 +665,7 @@ async def test_worker_host_redelivery_from_different_worker_recovers_expired_lea
         control=control,
         workflow=_workflow(),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     opened_at = datetime(2026, 1, 1, tzinfo=UTC)
     monkeypatch.setattr(session_service_module, "_now", lambda: opened_at)
     execution = await control.open_node_execution(
@@ -719,7 +727,7 @@ async def test_worker_host_releases_lease_when_gate_waits() -> None:
     observer = ListObserver()
     service = SessionService(InMemorySessionStore(), emitter=Emitter([observer]))
     gate_registry = GateRegistry(
-        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        [FixedFactEvaluator(GateContract(ref="test.gate.manual-review"))],
         profile_ref="test.gate-profile.manual-review",
     )
 
@@ -728,7 +736,7 @@ async def test_worker_host_releases_lease_when_gate_waits() -> None:
         control=ControlPlane(service, gate_fn=gate_registry.to_gate_fn()),
         workflow=_workflow(_policy_for(gate_registry)),
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     queue = InMemoryQueueAdapter()
     await queue.enqueue(session.id)
 
@@ -757,6 +765,39 @@ async def test_worker_host_releases_lease_when_gate_waits() -> None:
         ObservationEventKind.EXECUTION_LEASE_GRANTED,
         ObservationEventKind.EXECUTION_LEASE_RELEASED,
     ]
+
+
+async def test_worker_host_nacks_when_a_gate_evaluator_raises() -> None:
+    # ADR-0015 D6: an evaluator exception is a runtime error, never a
+    # NOT_PROVEN halt; the queue retries and no gate is recorded.
+    class _BrokenEvaluator:
+        name = "broken"
+        contract = GateContract(ref="test.gate.broken")
+
+        async def evaluate(self, session, node, outcome):  # type: ignore[no-untyped-def]
+            raise RuntimeError("evaluator defect")
+
+    service = SessionService(InMemorySessionStore())
+    gate_registry = GateRegistry([_BrokenEvaluator()], profile_ref="test.gate-profile.broken")
+    agent = OrchestratorAgent(
+        provider=MockProvider(scripted=[ScriptedTurn(content='{"done": true}')]),
+        control=ControlPlane(service, gate_fn=gate_registry.to_gate_fn()),
+        workflow=_workflow(_policy_for(gate_registry)),
+    )
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    queue = InMemoryQueueAdapter()
+    await queue.enqueue(session.id)
+
+    result = await QueueExecutionHost(queue=queue, orchestrator=agent).run_once()
+
+    assert result.status == "error"
+    assert result.error_type == "RuntimeError"
+    assert result.delivery_action is WorkerDeliveryAction.NACK_RETRY
+    refreshed = await service.get_session(session.id)
+    assert refreshed.nodes["plan"].gates == []
+    assert refreshed.status is not SessionStatus.WAITING_GATE
+    attempt = refreshed.nodes["plan"].latest_attempt()
+    assert attempt is not None and attempt.committed_gate_result is None
 
 
 async def test_worker_host_nacks_delivery_errors_for_retry() -> None:
@@ -926,27 +967,16 @@ async def test_worker_goal_rejects_unproducible_quality_before_enqueue(
 ) -> None:
     store_path = tmp_path / "goal.sqlite"
     artifact_root = tmp_path / "artifacts"
-    # Numerical/content obligations have no producer; don't execute a doomed task.
-    backend = MockProvider(
-        scripted=[
-            _plan_turn(
-                tools=("artifact.write_text",),
-                expected_artifacts=("report.md",),
-                goal_quality_target=True,
-            ),
-            _plan_turn(
-                tools=("artifact.write_text",), expected_artifacts=("report.md",),
-                goal_quality_target=True,
-            ),
-        ]
-    )
+    # Numerical/content obligations have no producer; a user declaration error is
+    # refused at goal admission, before any model call (C3).
+    backend = MockProvider()
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: backend)
     contract = GoalArtifactQualityContract(
         min_length=100,
         required_sections=("# Intro",),
     )
 
-    with pytest.raises(ValueError, match="unsupported mandatory proof"):
+    with pytest.raises(WorkflowAdmissionError, match="unsupported mandatory proof"):
         await create_queued_goal_session(
             GoalSpec(
                 objective="Write a report", available_tools=("artifact.write_text",),
@@ -958,7 +988,7 @@ async def test_worker_goal_rejects_unproducible_quality_before_enqueue(
         )
     assert await SqliteSessionStore(store_path).all_ids() == []
     assert not (artifact_root / "report.md").exists()
-    assert [call["role"] for call in backend.invocations] == ["planner", "planner"]
+    assert backend.invocations == []
     assert contract.min_length == 100 and contract.required_sections == ("# Intro",)
 
 
@@ -984,6 +1014,7 @@ async def test_create_queued_goal_session_persists_resolved_execution_profile(
         enable_episodic_memory=True,
         enable_agent_memory=True,
         max_tool_rounds=8,
+        **GOAL_BUDGET,
     )
     stored = await SqliteSessionStore(store_path).get(session.id)
     assert stored is not None
@@ -995,7 +1026,8 @@ async def test_create_queued_goal_session_persists_resolved_execution_profile(
     assert profile.memory_store_kind == "memory"
     assert profile.memory_store_path is None
     assert profile.max_tool_rounds == 8
-    assert profile.max_auto_repairs == 1
+    assert profile.max_decision_rounds == GOAL_BUDGET["max_decision_rounds"]
+    assert profile.decision_rounds_threshold == GOAL_BUDGET["decision_rounds_threshold"]
 
 
 async def test_create_queued_goal_session_persists_resolved_memory_profile(
@@ -1019,6 +1051,7 @@ async def test_create_queued_goal_session_persists_resolved_memory_profile(
         enable_agent_memory=True,
         memory_store_kind="sqlite",
         memory_store_path=memory_path,
+        **GOAL_BUDGET,
     )
 
     stored = await SqliteSessionStore(store_path).get(session.id)
@@ -1031,7 +1064,7 @@ async def test_create_queued_goal_session_persists_resolved_memory_profile(
     assert profile.memory_store_kind == "sqlite"
     assert profile.memory_store_path == str(memory_path)
     assert profile.max_tool_rounds == 4
-    assert profile.max_auto_repairs == 1
+    assert profile.max_decision_rounds == GOAL_BUDGET["max_decision_rounds"]
 
 
 def _build_semantic_runtime_bundle_capture(
@@ -1059,7 +1092,7 @@ async def test_worker_goal_once_inherits_admitted_execution_profile(
         scripted=[
             _plan_turn(tools=("artifact.write_text",)),
             ScriptedTurn(content='{"done": true}'),
-            ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: backend)
@@ -1079,7 +1112,8 @@ async def test_worker_goal_once_inherits_admitted_execution_profile(
         memory_store_kind="sqlite",
         memory_store_path=memory_path,
         max_tool_rounds=8,
-        max_auto_repairs=2,
+        max_decision_rounds=5,
+        decision_rounds_threshold=1,
     )
 
     captured = _build_semantic_runtime_bundle_capture(monkeypatch)
@@ -1099,7 +1133,8 @@ async def test_worker_goal_once_inherits_admitted_execution_profile(
     assert kwargs["memory_store_kind"] == "sqlite"
     assert kwargs["memory_store_path"] == memory_path
     assert kwargs["max_tool_rounds"] == 8
-    assert kwargs["max_auto_repairs"] == 2
+    assert kwargs["max_decision_rounds"] == 5
+    assert kwargs["decision_rounds_threshold"] == 1
 
     entries = await SqliteMemoryStore(memory_path).scan(
         MemoryScope.WORKFLOW,
@@ -1161,7 +1196,7 @@ async def test_worker_goal_once_rejects_explicit_mismatch_without_effect(
         env_file=None,
         session_store_kind="sqlite",
         store_path=store_path,
-        planner_name="model",
+        planner_name="model",    **GOAL_BUDGET,
     )
     store = SqliteSessionStore(store_path)
     stored = await store.get(session.id)
@@ -1200,6 +1235,7 @@ async def test_worker_goal_once_defaults_off_when_neither_side_specifies(
         scripted=[
             _plan_turn(tools=("artifact.write_text",)),
             ScriptedTurn(content='{"done": true}'),
+            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: backend)
@@ -1213,7 +1249,7 @@ async def test_worker_goal_once_defaults_off_when_neither_side_specifies(
         env_file=None,
         session_store_kind="sqlite",
         store_path=store_path,
-        planner_name="model",
+        planner_name="model",    **GOAL_BUDGET,
     )
 
     captured = _build_semantic_runtime_bundle_capture(monkeypatch)
@@ -1229,19 +1265,19 @@ async def test_worker_goal_once_defaults_off_when_neither_side_specifies(
     assert kwargs["enable_episodic_memory"] is False
     assert kwargs["enable_agent_memory"] is False
     assert kwargs["max_tool_rounds"] == 4
-    assert kwargs["max_auto_repairs"] == 1
+    assert kwargs["max_decision_rounds"] == GOAL_BUDGET["max_decision_rounds"]
 
 
-async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(
+async def test_worker_goal_once_containment_failure_is_resolved_by_orchestrator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_path = tmp_path / "goal.sqlite"
     artifact_root = tmp_path / "artifacts"
     # The artifact exists but references a local image asset that escapes
     # artifact_root, so the surviving boundary SAFETY verifier (artifact-root
-    # containment) must fail. The planner agent then declines to repair (empty
-    # revise delta), so the run halts at ``WAITING_GATE`` for an external
-    # decision. No rule quality threshold is involved — only safety determinism.
+    # containment) must fail. That declared deterministic check is trigger (b):
+    # the orchestrator answers with a typed resolution (fail_session) that
+    # Control applies (ADR-0014 D5/D6). No rule quality threshold is involved.
     backend = MockProvider(
         scripted=[
             _plan_turn(
@@ -1264,8 +1300,7 @@ async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(
                 stop_reason=StopReason.TOOL_USE,
             ),
             ScriptedTurn(content='{"done": false}'),
-            # The planner agent declines to repair (empty delta) -> gate surfaced.
-            _noop_revise_turn(),
+            _fail_session_revise_turn(),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: backend)
@@ -1285,6 +1320,7 @@ async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(
         artifact_root=str(artifact_root),
         planner_name="model",
         quality_contract=contract,
+        **GOAL_BUDGET,
     )
 
     result = await run_queued_goal_session_once(
@@ -1297,14 +1333,17 @@ async def test_worker_goal_once_halts_at_gate_on_containment_safety_failure(
         planner_name="model",
     )
 
-    assert result.status == "waiting_gate", result
+    assert result.status == "failed", result
     refreshed = await SqliteSessionStore(store_path).get(session.id)
     assert refreshed is not None
-    assert refreshed.status is SessionStatus.WAITING_GATE
+    assert refreshed.status is SessionStatus.FAILED
     work_node = refreshed.nodes["work"]
     gate = work_node.latest_gate()
     assert gate is not None
     assert gate.name == "verifier_feedback"
+    assert gate.decision is not None
+    assert gate.decision.actor == "orchestrator"
+    assert gate.decision.payload["resolution"] == "fail_session"
     failed_names = {
         item.evaluator_ref
         for item in gate.result.consumed_verifier_evidence

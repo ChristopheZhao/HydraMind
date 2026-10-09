@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hydramind.control import GoalArtifactQualityContract, SemanticRubric
+from hydramind.control import GoalArtifactQualityContract
 from hydramind.orchestration import load_goal_quality_contract
 
 
@@ -19,26 +19,15 @@ def test_load_quality_contract_returns_defaults_for_empty_object(tmp_path: Path)
 
     assert isinstance(contract, GoalArtifactQualityContract)
     assert contract == GoalArtifactQualityContract()
-    assert contract.semantic_rubric is None
 
 
-def test_load_quality_contract_parses_full_payload_with_rubric(tmp_path: Path) -> None:
+def test_load_quality_contract_parses_full_payload(tmp_path: Path) -> None:
     payload = {
         "min_length": 200,
         "required_sections": ["# Intro", "## Conclusion"],
         "min_reference_urls": 3,
         "min_image_refs": 2,
         "local_asset_refs_under_artifact_root": True,
-        "semantic_rubric": {
-            "enabled": True,
-            "checks": [
-                {
-                    "name": "technical_depth",
-                    "description": "covers system internals",
-                    "min_score": 0.7,
-                }
-            ],
-        },
     }
     contract_path = tmp_path / "full.json"
     contract_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -50,12 +39,20 @@ def test_load_quality_contract_parses_full_payload_with_rubric(tmp_path: Path) -
     assert contract.min_reference_urls == 3
     assert contract.min_image_refs == 2
     assert contract.local_asset_refs_under_artifact_root is True
-    assert isinstance(contract.semantic_rubric, SemanticRubric)
-    assert contract.semantic_rubric.enabled is True
-    assert len(contract.semantic_rubric.checks) == 1
-    check = contract.semantic_rubric.checks[0]
-    assert check.name == "technical_depth"
-    assert check.min_score == 0.7
+
+
+@pytest.mark.parametrize("field", ["semantic_rubric", "unknown_threshold"])
+def test_load_quality_contract_refuses_undeclared_fields(tmp_path: Path, field: str) -> None:
+    # extra="forbid": a rubric (ADR-0015 D7) or any unknown field is refused,
+    # never silently dropped.
+    contract_path = tmp_path / "extra.json"
+    contract_path.write_text(json.dumps({field: {"enabled": True}}), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc_info:
+        load_goal_quality_contract(contract_path)
+
+    assert "validation failed" in str(exc_info.value)
+    assert field in str(exc_info.value)
 
 
 def test_load_quality_contract_missing_file_raises_value_error(tmp_path: Path) -> None:

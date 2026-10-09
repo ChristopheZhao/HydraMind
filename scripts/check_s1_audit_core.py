@@ -84,6 +84,21 @@ def _pytest_counts(path: Path) -> tuple[int, int] | None:
     return int(final.group("failed")), int(final.group("passed"))
 
 
+def _anchored_file_exists(root: Path, anchor: Any, relative: str) -> bool:
+    """A finding anchor deleted after the audit still exists at its Git anchor."""
+
+    if not isinstance(anchor, str):
+        return False
+    result = subprocess.run(
+        ["git", "cat-file", "-e", f"{anchor}:{relative}"],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
 def check(root: Path) -> list[str]:
     errors: list[str] = []
     audit_root = root / "docs" / "reviews" / "PLAN-20260718-002"
@@ -124,7 +139,9 @@ def check(root: Path) -> list[str]:
                     errors.append(
                         f"findings[{index}] code anchor must stay inside repo: {relative}"
                     )
-                elif not (root / path).is_file():
+                elif not (root / path).is_file() and not _anchored_file_exists(
+                    root, ledger.get("finding_anchor"), relative
+                ):
                     errors.append(
                         f"findings[{index}] code anchor is missing: {relative}"
                     )

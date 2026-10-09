@@ -18,10 +18,12 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     DecisionAction,
     GateDecisionInput,
+    OrchestratorDecision,
+    OrchestratorDecisionTrigger,
     RuntimeSession,
     SqliteSessionStore,
 )
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.orchestration import (
     GoalSpec,
     PlanDelta,
@@ -44,6 +46,7 @@ from hydramind.runtime_worker import (
     WorkerRunResult,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.gate_facts import FixedFactEvaluator
 
 
 def _write_static_workflow(
@@ -123,12 +126,13 @@ nodes:
 
 def _write_gate_registry(path: Path, *, profile_ref: str, contract_ref: str) -> None:
     path.write_text(
-        f'''from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+        f'''from hydramind.gating import GateContract, GateRegistry
+from tests.gate_facts import FixedFactEvaluator
 
 
 def build_gate_registry():
     return GateRegistry(
-        [HumanInLoopEvaluator(GateContract(
+        [FixedFactEvaluator(GateContract(
             ref="{contract_ref}",
             applies_to_nodes=("review",),
         ))],
@@ -175,7 +179,10 @@ def _durable_effect_snapshot(session: RuntimeSession) -> dict[str, Any]:
                 "gates": tuple(
                     {
                         "result_id": gate.result.id,
-                        "verdict": gate.result.verdict.value,
+                        "facts": tuple(
+                            (item.evaluator_ref, item.category.value, item.status.value)
+                            for item in gate.result.evaluator_results
+                        ),
                         "disposition": gate.result.disposition.value,
                         "proposal_digest": gate.result.proposal_digest,
                         "decision": (
@@ -372,7 +379,8 @@ async def test_r03_goal_worker_cannot_override_admitted_runtime_profile(
         memory_store_kind="sqlite",
         memory_store_path=admitted_memory_path,
         max_tool_rounds=4,
-        max_auto_repairs=1,
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
     )
     before = _durable_effect_snapshot(session)
 
@@ -397,7 +405,8 @@ async def test_r03_goal_worker_cannot_override_admitted_runtime_profile(
         memory_store_kind="sqlite",
         memory_store_path=worker_memory_path,
         max_tool_rounds=12,
-        max_auto_repairs=3,
+        max_decision_rounds=9,
+        decision_rounds_threshold=1,
     )
     after = await SqliteSessionStore(store_path).get(session.id)
     assert after is not None
@@ -409,7 +418,7 @@ async def test_r03_goal_worker_cannot_override_admitted_runtime_profile(
             and effective["enable_agent_memory"] is True
             and effective["memory_store_path"] == worker_memory_path
             and effective["max_tool_rounds"] == 12
-            and effective["max_auto_repairs"] == 3
+            and effective["max_decision_rounds"] == 9
         )
         if worker_override_observed:
             assert worker_provider.invocations
@@ -421,7 +430,7 @@ async def test_r03_goal_worker_cannot_override_admitted_runtime_profile(
         assert effective["memory_store_kind"] == "sqlite"
         assert effective["memory_store_path"] == admitted_memory_path
         assert effective["max_tool_rounds"] == 4
-        assert effective["max_auto_repairs"] == 1
+        assert effective["max_decision_rounds"] == 4
         return
 
     assert not worker_provider.invocations
@@ -443,10 +452,11 @@ async def test_r04_omitted_goal_defaults_cannot_drift_on_restart(
 ) -> None:
     """Simulate a new process default after admission omitted all flags.
 
-    Four tool rounds and one auto-repair are the admitted code defaults at
-    session creation.  The wrapper models a later worker build whose defaults
-    became nine and seven; it still delegates to the real production builder
-    and runs the public queued entrypoint.
+    Four tool rounds are the admitted code default at session creation; the
+    decision budget has no default and is admitted explicitly (ADR-0014 D7).
+    The wrapper models a later worker build whose defaults became nine and
+    seven; it still delegates to the real production builder and runs the
+    public queued entrypoint.
     """
 
     store_path = tmp_path / "sessions.sqlite"
@@ -457,6 +467,8 @@ async def test_r04_omitted_goal_defaults_cannot_drift_on_restart(
         session_store_kind="sqlite",
         store_path=store_path,
         planner_name="model",
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
     )
     assert session.metadata.get("runtime_overrides") is None
     before = _durable_effect_snapshot(session)
@@ -467,8 +479,8 @@ async def test_r04_omitted_goal_defaults_cannot_drift_on_restart(
     def future_default_builder(**kwargs: Any):
         if kwargs.get("max_tool_rounds") is None:
             kwargs["max_tool_rounds"] = 9
-        if kwargs.get("max_auto_repairs") is None:
-            kwargs["max_auto_repairs"] = 7
+        if kwargs.get("max_decision_rounds") is None:
+            kwargs["max_decision_rounds"] = 7
         captured.append(dict(kwargs))
         return real_builder(**kwargs)
 
@@ -492,7 +504,7 @@ async def test_r04_omitted_goal_defaults_cannot_drift_on_restart(
     if (
         captured
         and captured[-1]["max_tool_rounds"] == 9
-        and captured[-1]["max_auto_repairs"] == 7
+        and captured[-1]["max_decision_rounds"] == 7
     ):
         assert worker_provider.invocations
         pytest.xfail(
@@ -500,7 +512,7 @@ async def test_r04_omitted_goal_defaults_cannot_drift_on_restart(
         )
     if captured:
         assert captured[-1]["max_tool_rounds"] == 4
-        assert captured[-1]["max_auto_repairs"] == 1
+        assert captured[-1]["max_decision_rounds"] == 4
         return
     assert not worker_provider.invocations
     _assert_admitted_invocation_or_pre_effect_rejection(
@@ -528,14 +540,30 @@ async def test_r05_goal_cache_cannot_execute_pre_revision_agent(
         env_file=None,
         session_store=store,
         planner_name="model",
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
     )
     session = await bundle.agent.start_goal(GoalSpec(objective="Honor Control revision"))
     admitted_digest = session.workflow_digest
-    revised = await GoalSessionState(bundle.control).apply_plan_delta(
-        session.id,
+    state = GoalSessionState(bundle.control)
+    revised = state.plan_from_session(session).apply_delta(
         PlanDelta(
             update_tasks=(PlanTaskSpec(key="work", role="role_b"),),
             rationale="external authoritative role revision",
+        ),
+    )
+    # The external revision is an admitted orchestrator decision committed by
+    # Control while the cached agent A still exists.
+    await bundle.service.mark_session_running(session.id)
+    reserved = await bundle.control.reserve_decision_round(session.id)
+    await bundle.control.consume_orchestrator_decision(
+        session.id,
+        OrchestratorDecision(
+            round=reserved.decision_rounds_used,
+            trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY,
+            expected_base_digest=admitted_digest,
+            delta_digest="sha256:" + "d" * 64,
+            revision=revised.to_goal_workflow_proposal(),
         ),
     )
     authoritative = await bundle.service.get_session(session.id)
@@ -581,7 +609,7 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
     profile_ref = "wp0.execution-sot.profile"
     registry = GateRegistry(
         [
-            HumanInLoopEvaluator(
+            FixedFactEvaluator(
                 GateContract(ref=contract_ref, applies_to_nodes=("review",))
             )
         ],
@@ -643,7 +671,11 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
     try:
         await second_bundle.agent.resume_session(
             session.id,
-            GateDecisionInput(gate_id=gate.id, action=DecisionAction.APPROVE),
+            GateDecisionInput(
+                gate_id=gate.id,
+                action=DecisionAction.APPROVE,
+                payload={"accepted_checks": [gate.name]},
+            ),
         )
     except Exception as exc:  # typed pre-effect rejection is an allowed repair
         error = exc
@@ -735,6 +767,8 @@ async def test_r07_goal_corrupt_digest_guard_is_already_pre_effect(
         session_store_kind="sqlite",
         store_path=store_path,
         planner_name="model",
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
     )
     store = SqliteSessionStore(store_path)
     corrupted = await store.get(session.id)

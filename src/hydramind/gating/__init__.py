@@ -1,41 +1,34 @@
-"""Gating — first-class contracts that authorize state advances.
+"""Gating — deterministic checks that report facts and authorize or halt.
 
 See ``docs/architecture/30-gating.md``. Public surface:
 
-    GateContract     — typed declaration of what a gate guards
-    GateSeverity     — ADVISORY | BLOCKING
-    GateEvaluator    — Protocol for runnable evaluators
+    GateContract     — typed declaration of what a check guards and its category
+    GateEvaluator    — Protocol for runnable deterministic checks
     GateRegistry     — composes evaluators into a single GateFn
 
     Built-in evaluators:
         SchemaCheckEvaluator
-        TimeoutEvaluator
-        HumanInLoopEvaluator
         VerifierFeedbackEvaluator
 """
 
 from hydramind.gating.base import (
+    EvaluatorContractError,
     GateContract,
     GateEvaluator,
     GateProfile,
     GateRegistry,
-    GateSeverity,
 )
 from hydramind.gating.evaluators import (
-    HumanInLoopEvaluator,
     SchemaCheckEvaluator,
-    TimeoutEvaluator,
     VerifierFeedbackEvaluator,
 )
 
 __all__ = [
+    "EvaluatorContractError",
     "GateContract",
     "GateEvaluator",
     "GateProfile",
     "GateRegistry",
-    "GateSeverity",
-    "HumanInLoopEvaluator",
     "SchemaCheckEvaluator",
-    "TimeoutEvaluator",
     "VerifierFeedbackEvaluator",
 ]

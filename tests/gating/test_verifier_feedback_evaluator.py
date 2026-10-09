@@ -9,16 +9,10 @@ from hydramind.control import (
     AgentReport,
     ArtifactVerificationEvidence,
     ExecutionEpisodeOutcome,
-    GoalArtifactQualityContract,
     NodeState,
     ProposedStateTransition,
     ProposedTransitionKind,
     RuntimeSession,
-    SemanticCheckEvidence,
-    SemanticInvocationEvidence,
-    SemanticInvocationPhase,
-    SemanticRubric,
-    SemanticRubricCheck,
     SessionStatus,
     TaskContract,
     VerifierProofStatus,
@@ -26,6 +20,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import (
     expected_verifier_profile,
     persisted_contract_provenance,
@@ -53,6 +48,7 @@ def _session(contract: TaskContract) -> RuntimeSession:
         workflow_digest=workflow_blueprint_digest(blueprint),
         nodes={"write": NodeState(key="write")},
         status=SessionStatus.RUNNING,
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 
@@ -64,8 +60,6 @@ def _result(
     artifact_refs: tuple[str, ...] = (),
     evidence_refs: tuple[str, ...] = (),
     artifact_evidence: ArtifactVerificationEvidence | None = None,
-    semantic_check: SemanticCheckEvidence | None = None,
-    semantic_invocations: tuple[SemanticInvocationEvidence, ...] = (),
     score: float | None = None,
 ) -> VerifierResult:
     provenance = persisted_contract_provenance(session=session, node_key="write")
@@ -86,8 +80,6 @@ def _result(
         artifact_refs=artifact_refs,
         evidence_refs=evidence_refs,
         artifact_evidence=artifact_evidence,
-        semantic_check=semantic_check,
-        semantic_invocations=semantic_invocations,
     )
 
 
@@ -164,13 +156,14 @@ async def test_exact_artifact_coverage_with_typed_facts_authorizes() -> None:
         _outcome(session, evidence),
     )
 
-    assert result.verdict.value == "pass"
+    assert result.disposition.value == "authorize_proposal"
+    assert {item.status.value for item in result.evaluator_results} == {"passed"}
     assert result.consumed_verifier_evidence == evidence
     assert result.authorized_proposal_digest == result.proposal_digest
 
 
 @pytest.mark.asyncio
-async def test_missing_or_duplicate_verifier_coverage_is_not_proven() -> None:
+async def test_missing_or_duplicate_verifier_coverage_is_unverifiable() -> None:
     session = _session(TaskContract(expected_artifacts=("report.md",)))
     proven = _result(
         session,
@@ -194,9 +187,9 @@ async def test_missing_or_duplicate_verifier_coverage_is_not_proven() -> None:
         _outcome(session, (proven, proven)),
     )
 
-    assert missing.verdict.value == "not_proven"
+    assert missing.evaluator_results[-1].status.value == "unverifiable"
     assert missing.evaluator_results[-1].reason_code == "evaluator_returned_no_result"
-    assert duplicate.verdict.value == "not_proven"
+    assert duplicate.evaluator_results[-1].status.value == "unverifiable"
     assert duplicate.evaluator_results[-1].reason_code == "duplicate_verifier_result"
 
 
@@ -223,12 +216,12 @@ async def test_forged_artifact_summary_cannot_override_typed_facts() -> None:
     )
 
     assert result is not None
-    assert result.verdict.value == "not_proven"
+    assert result.status.value == "unverifiable"
     assert result.reason_code == "artifact_evidence_conflict"
 
 
 @pytest.mark.asyncio
-async def test_failed_proof_requests_decision_but_degraded_proof_does_not() -> None:
+async def test_failed_proof_is_failed_delivery_but_degraded_proof_is_unverifiable() -> None:
     session = _session(TaskContract(expected_artifacts=("report.md",)))
     missing_facts = ArtifactVerificationEvidence(missing_refs=("report.md",))
     failed = _result(
@@ -252,49 +245,28 @@ async def test_failed_proof_requests_decision_but_degraded_proof_does_not() -> N
     )
 
     assert failed_gate is not None
-    assert failed_gate.verdict.value == "requires_decision"
+    assert (failed_gate.category.value, failed_gate.status.value) == ("delivery", "failed")
     assert degraded_gate is not None
-    assert degraded_gate.verdict.value == "not_proven"
+    assert degraded_gate.status.value == "unverifiable"
 
 
 @pytest.mark.asyncio
-async def test_semantic_proof_requires_judge_score_agreement_and_invocation_provenance() -> None:
-    check = SemanticRubricCheck(
-        name="accuracy",
-        description="Claims are accurate",
-        min_score=0.8,
-    )
-    session = _session(
-        TaskContract(
-            quality_contract=GoalArtifactQualityContract(
-                local_asset_refs_under_artifact_root=False,
-                semantic_rubric=SemanticRubric(checks=(check,)),
-            )
-        )
-    )
-    invocation = SemanticInvocationEvidence(
-        provider_id="test-provider",
-        model_id="test-model",
-        input_tokens=10,
-        output_tokens=2,
-        trace_id="trace-verifier-test",
-        invocation_ordinal=1,
-        phase=SemanticInvocationPhase.EVALUATE,
-    )
-    semantic = SemanticCheckEvidence(
-        check_ref="accuracy",
-        criterion=check.description,
-        min_score=check.min_score,
-        judge_passed=None,
-    )
+async def test_model_review_evidence_has_no_proof_profile() -> None:
+    # ADR-0015 D7: review is an MAS role; a judged result is never gate proof.
+    session = _session(TaskContract(verifier_refs=("review.accuracy",)))
+    provenance = persisted_contract_provenance(session=session, node_key="write")
+    assert provenance is not None
+    assert expected_verifier_profile("review.accuracy") is None
     evidence = (
-        _result(
-            session,
-            evaluator_ref="artifact.semantic.accuracy",
+        VerifierResult(
+            evaluator_ref="review.accuracy",
+            evaluator_profile_ref="hydramind.verifier.review",
+            evaluator_profile_version="1",
+            evaluator_profile_digest="sha256:" + "a" * 64,
+            task_contract_ref=provenance.task_contract_ref,
+            task_contract_digest=provenance.task_contract_digest,
             proof_status=VerifierProofStatus.PROVEN,
             score=0.9,
-            semantic_check=semantic,
-            semantic_invocations=(invocation,),
         ),
     )
 
@@ -305,8 +277,8 @@ async def test_semantic_proof_requires_judge_score_agreement_and_invocation_prov
     )
 
     assert result is not None
-    assert result.verdict.value == "not_proven"
-    assert result.reason_code == "semantic_status_conflict"
+    assert result.status.value == "unverifiable"
+    assert result.reason_code == "verifier_profile_mismatch"
 
 
 @pytest.mark.asyncio
@@ -342,7 +314,7 @@ async def test_task_with_verification_obligation_rejects_noncanonical_gate_profi
         _outcome(session, ()),
     )
 
-    assert result.verdict.value == "not_proven"
+    assert result.disposition.value == "safety_halt"
     assert "required_verifier_gate_missing" in {
         item.reason_code for item in result.evaluator_results
     }

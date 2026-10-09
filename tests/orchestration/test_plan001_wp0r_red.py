@@ -72,6 +72,7 @@ from hydramind.control import (
     SessionStatus,
 )
 from hydramind.control.interaction_state import InteractionStatus, TurnStatus, durable_message_id
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import validate_workflow_blueprint
 from hydramind.mas import (
     CollaborationMode,
@@ -82,6 +83,7 @@ from hydramind.mas import (
 )
 from hydramind.orchestration import GoalSpec, ModelGoalPlanner
 from hydramind.orchestration.builtin_prompts import planner as planner_prompts
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.orchestration.plan001_wp0r_support import (
     HUB_RECIPES,
@@ -651,7 +653,7 @@ async def test_r09_debate_broadcast_is_omitted_from_capability_surface() -> None
             rejections[label] = None
     session_admission: str | None = None
     try:
-        await SessionService(InMemorySessionStore()).create_session(blueprint(team))
+        await SessionService(InMemorySessionStore()).create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
     except ValueError as exc:
         session_admission = str(exc)
     advertised_pair = "debate/broadcast" in planner_prompts.PLANNER_SYSTEM
@@ -830,7 +832,7 @@ async def test_r11a_planner_payload_without_semantics_does_not_project(missing: 
     error: str | None = None
     try:
         plan = await planner.initial_plan(GoalSpec(objective="plan without semantics"))
-    except ValueError as exc:
+    except PlannerOutputError as exc:
         error = str(exc)
     else:
         task = plan.tasks[0]
@@ -921,7 +923,7 @@ async def test_r11c_vote_is_omitted_from_capability_surface() -> None:
             rejections[label] = None
     session_admission: str | None = None
     try:
-        await SessionService(InMemorySessionStore()).create_session(blueprint(team))
+        await SessionService(InMemorySessionStore()).create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
     except ValueError as exc:
         session_admission = str(exc)
     shape = planner_prompts._INITIAL_PLAN_RESPONSE_SHAPE["tasks"][0]["team"]["protocol"]

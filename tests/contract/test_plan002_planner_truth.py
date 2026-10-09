@@ -16,6 +16,7 @@ from hydramind.orchestration import (
     PlanTaskSpec,
     planning_diagnostics,
 )
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 
 GOAL = GoalSpec(objective="test operation boundary")
@@ -69,7 +70,7 @@ async def test_syntax_and_semantic_repairs_share_one_operation_cap(
         result = await invoke(
             ModelGoalPlanner(provider, max_json_repairs=cap, max_invoke_retries=0), operation
         )
-    except ValueError as exc:
+    except PlannerOutputError as exc:
         error = exc
     calls = len(provider.invocations)
     diagnostics = diagnostics_records[0]
@@ -234,7 +235,7 @@ async def test_transport_retry_does_not_regrant_logical_repair_budget(
         result = await invoke(
             ModelGoalPlanner(provider, max_json_repairs=cap, max_invoke_retries=1), operation
         )
-    except ValueError as exc:
+    except PlannerOutputError as exc:
         caught = exc
     diagnostics = diagnostics_records[0]
     facts = {
@@ -389,7 +390,7 @@ async def test_failed_operation_does_not_consume_the_next_operations_budget(
         ]
     )
     planner = ModelGoalPlanner(provider, max_json_repairs=1, max_invoke_retries=0)
-    with pytest.raises(ValueError, match="planner JSON repair failed"):
+    with pytest.raises(PlannerOutputError, match="planner JSON repair failed"):
         await invoke(planner, first_operation)
     result = await invoke(planner, next_operation)
     first, following = diagnostics_records
@@ -411,7 +412,7 @@ async def test_semantic_repair_failure_has_truthful_diagnostics(
 ) -> None:
     invalid = '{"tasks":[]}' if operation == "initial" else '{"remove_task_keys":["missing"]}'
     provider = MockProvider(scripted=[ScriptedTurn(content=invalid)] * 2)
-    with pytest.raises(ValueError, match=r"planner (plan|delta) repair failed"):
+    with pytest.raises(PlannerOutputError, match=r"planner (plan|delta) repair failed"):
         await invoke(
             ModelGoalPlanner(provider, max_json_repairs=5, max_invoke_retries=2), operation
         )

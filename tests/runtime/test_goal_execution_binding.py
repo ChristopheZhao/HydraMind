@@ -38,6 +38,8 @@ async def test_goal_creation_round_trips_complete_resolved_profile(
         enable_agent_memory=True,
         memory_store_kind="sqlite",
         memory_store_path=memory_path,
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
     )
 
     profile = session.effective_execution_profile
@@ -48,7 +50,9 @@ async def test_goal_creation_round_trips_complete_resolved_profile(
     assert profile.memory_store_kind == "sqlite"
     assert profile.memory_store_path == str(memory_path)
     assert profile.max_tool_rounds == 4
-    assert profile.max_auto_repairs == 1
+    assert profile.max_decision_rounds == 4
+    assert profile.decision_rounds_threshold == 0
+    assert profile.identity_version == "2"
     assert "runtime_overrides" not in session.metadata
 
     json_recovered = RuntimeSession.model_validate_json(session.model_dump_json())

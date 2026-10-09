@@ -116,12 +116,17 @@ BUILTIN_SESSION_TRANSITION_POLICY = NodeGatePolicy(
 )
 
 
-class GateVerdict(StrEnum):
-    PASS = "pass"
-    NO_GATE_REQUIRED = "no_gate_required"
-    BLOCK = "block"
-    REQUIRES_DECISION = "requires_decision"
-    NOT_PROVEN = "not_proven"
+class CheckCategory(StrEnum):
+    """What a check guards (ADR-0015 D1); Control routes on it, the gate does not."""
+
+    LEGALITY = "legality"
+    DELIVERY = "delivery"
+
+
+class CheckStatus(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    UNVERIFIABLE = "unverifiable"
 
 
 class GateDisposition(StrEnum):
@@ -129,18 +134,11 @@ class GateDisposition(StrEnum):
     SAFETY_HALT = "safety_halt"
 
 
-class SafetyHaltKind(StrEnum):
-    BLOCK = "block"
-    AWAIT_DECISION = "await_decision"
-    NOT_PROVEN = "not_proven"
-
-
 class SafetyHalt(BaseModel):
-    """Typed halt target bound to, but never authorizing, the original proposal."""
+    """Typed halt bound to, but never authorizing, the original proposal."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: SafetyHaltKind
     session_id: str = Field(min_length=1)
     node_key: str = Field(min_length=1)
     execution_id: str = Field(min_length=1)
@@ -149,7 +147,7 @@ class SafetyHalt(BaseModel):
 
 
 class GateEvaluatorResult(BaseModel):
-    """One side-effect-free evaluator result retained by gate aggregation."""
+    """One check fact; ``evaluator_ref`` is its identity within a GateResult."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -157,7 +155,8 @@ class GateEvaluatorResult(BaseModel):
     contract_ref: str = Field(min_length=1)
     contract_version: str = Field(min_length=1)
     contract_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    verdict: GateVerdict
+    category: CheckCategory
+    status: CheckStatus
     consumed_verifier_result_ids: tuple[str, ...] = ()
     evidence_refs: tuple[str, ...] = ()
     feedback: tuple[FeedbackRecord, ...] = ()
@@ -219,7 +218,6 @@ class GateResult(BaseModel):
     gate_profile_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     evaluator_results: tuple[GateEvaluatorResult, ...]
     consumed_verifier_evidence: tuple[VerifierResult, ...] = ()
-    verdict: GateVerdict
     disposition: GateDisposition
     authorized_proposal_digest: str | None = None
     safety_halt: SafetyHalt | None = None
@@ -244,20 +242,9 @@ class GateResult(BaseModel):
     def _validate_binding(self) -> GateResult:
         if not self.evaluator_results:
             raise ValueError("GateResult requires evaluator results")
-        evaluator_verdicts = {item.verdict for item in self.evaluator_results}
-        expected_verdict = (
-            GateVerdict.BLOCK
-            if GateVerdict.BLOCK in evaluator_verdicts
-            else GateVerdict.REQUIRES_DECISION
-            if GateVerdict.REQUIRES_DECISION in evaluator_verdicts
-            else GateVerdict.NOT_PROVEN
-            if GateVerdict.NOT_PROVEN in evaluator_verdicts
-            else GateVerdict.NO_GATE_REQUIRED
-            if GateVerdict.NO_GATE_REQUIRED in evaluator_verdicts
-            else GateVerdict.PASS
-        )
-        if self.verdict is not expected_verdict:
-            raise ValueError("aggregate verdict does not match evaluator results")
+        fact_ids = [item.evaluator_ref for item in self.evaluator_results]
+        if len(fact_ids) != len(set(fact_ids)):
+            raise ValueError("GateResult check facts must have unique identities")
         declared_consumed_ids = {
             result_id
             for result in self.evaluator_results
@@ -273,48 +260,44 @@ class GateResult(BaseModel):
         expected_proposal_digest = self.proposal.canonical_digest()
         if self.proposal_digest != expected_proposal_digest:
             raise ValueError("proposal_digest does not match proposal")
-        authorizing = self.verdict in {
-            GateVerdict.PASS,
-            GateVerdict.NO_GATE_REQUIRED,
-        }
+        authorizing = all(
+            item.status is CheckStatus.PASSED for item in self.evaluator_results
+        )
         if authorizing:
             if self.gate_policy is None:
-                raise ValueError("authorizing verdict requires a persisted gate policy")
+                raise ValueError("authorization requires a persisted gate policy")
             if (
                 self.gate_policy.profile_ref != self.gate_profile_ref
                 or self.gate_policy.profile_version != self.gate_profile_version
                 or self.gate_policy.profile_digest != self.gate_profile_digest
             ):
-                raise ValueError("authorizing verdict profile does not match gate policy")
-            if self.verdict is GateVerdict.PASS:
-                if self.gate_policy.mode is not GatePolicyMode.REQUIRED:
-                    raise ValueError("PASS requires a REQUIRED gate policy")
-            elif self.gate_policy != BUILTIN_NO_GATE_POLICY:
+                raise ValueError("authorizing profile does not match gate policy")
+            no_gate_fact = any(
+                item.contract_ref == NO_GATE_REQUIRED_CONTRACT[0]
+                for item in self.evaluator_results
+            )
+            no_gate_policy = self.gate_policy.mode is GatePolicyMode.NO_GATE_REQUIRED
+            if no_gate_fact != no_gate_policy or (
+                no_gate_policy and self.gate_policy != BUILTIN_NO_GATE_POLICY
+            ):
                 raise ValueError(
-                    "NO_GATE_REQUIRED requires the canonical built-in no-gate policy"
+                    "no-gate authorization requires the canonical built-in policy"
                 )
             if self.disposition is not GateDisposition.AUTHORIZE_PROPOSAL:
-                raise ValueError("authorizing verdict must authorize the proposal")
+                raise ValueError("all-passed facts must authorize the proposal")
             if self.authorized_proposal_digest != self.proposal_digest:
-                raise ValueError("authorizing verdict must bind the original proposal")
+                raise ValueError("authorization must bind the original proposal")
             if self.safety_halt is not None:
-                raise ValueError("authorizing verdict cannot carry a safety halt")
+                raise ValueError("authorization cannot carry a safety halt")
         else:
             if self.disposition is not GateDisposition.SAFETY_HALT:
-                raise ValueError("non-authorizing verdict must be a safety halt")
+                raise ValueError("a non-passed fact must halt the proposal")
             if self.authorized_proposal_digest is not None:
                 raise ValueError("safety halt cannot authorize the proposal")
             if self.safety_halt is None:
-                raise ValueError("non-authorizing verdict requires a typed safety halt")
+                raise ValueError("a non-passed fact requires a typed safety halt")
             if not isinstance(self.subject, EpisodeGateSubject):
                 raise ValueError("session transition GateResult cannot be a safety halt")
-            expected_halt_kind = {
-                GateVerdict.BLOCK: SafetyHaltKind.BLOCK,
-                GateVerdict.REQUIRES_DECISION: SafetyHaltKind.AWAIT_DECISION,
-                GateVerdict.NOT_PROVEN: SafetyHaltKind.NOT_PROVEN,
-            }[self.verdict]
-            if self.safety_halt.kind is not expected_halt_kind:
-                raise ValueError("safety halt kind does not match aggregate verdict")
             if (
                 self.safety_halt.session_id != self.session_id
                 or self.safety_halt.node_key != self.subject.node_key
@@ -334,16 +317,16 @@ __all__ = [
     "NO_GATE_REQUIRED_CONTRACT",
     "SESSION_TRANSITION_CONTRACT",
     "VERIFIER_FEEDBACK_CONTRACT",
+    "CheckCategory",
+    "CheckStatus",
     "EpisodeGateSubject",
     "GateDisposition",
     "GateEvaluatorResult",
     "GatePolicyMode",
     "GateResult",
     "GateSubject",
-    "GateVerdict",
     "NodeGatePolicy",
     "SafetyHalt",
-    "SafetyHaltKind",
     "SessionGateSubject",
     "canonical_contract_digest",
     "gate_profile_digest",

@@ -48,7 +48,6 @@ from hydramind.control.episode_contracts import (
     RecoverySignal,
     RecoverySignalKind,
     ToolCallEvidence,
-    VerifierProofStatus,
 )
 from hydramind.control.models import RuntimeSession
 from hydramind.harness.base import Message, ToolSpec
@@ -453,7 +452,9 @@ class HydraMindExecutionHarness:
             )
         report = invocation_outcome.report
         report = _with_harness_identity(report, self.name)
-        failure = _classify_report_failure(report)
+        # Verifier results are delivery facts for the Gate, never a failure of
+        # the episode: the node still proposes COMPLETE (ADR-0015 D1/D2).
+        failure = FailureCategory.NONE
         return ExecutionEpisodeOutcome(
             session_id=request.session.id,
             node_key=request.node_key,
@@ -477,26 +478,6 @@ def _with_harness_identity(report: AgentReport, harness_id: str) -> AgentReport:
     """Attach report-level harness identity without changing user output."""
 
     return report.model_copy(update={"harness_id": harness_id})
-
-
-def _classify_report_failure(report: AgentReport) -> FailureCategory:
-    """Derive a best-effort typed failure category from a completed report.
-
-    Only failures representable on the typed ``AgentReport`` are classified.
-    A verifier result with canonical ``FAILED`` proof maps to
-    ``VERIFICATION_FAILED``;
-    otherwise the episode is treated as ``NONE`` (success). We intentionally do
-    not invent new untyped state: model/tool/timeout errors surface as raised
-    exceptions (propagated unchanged), not as a returned report, so they are not
-    derivable here.
-    """
-
-    if any(
-        result.proof_status is VerifierProofStatus.FAILED
-        for result in report.verifier_results
-    ):
-        return FailureCategory.VERIFICATION_FAILED
-    return FailureCategory.NONE
 
 
 def _final_result(report: AgentReport) -> str | None:

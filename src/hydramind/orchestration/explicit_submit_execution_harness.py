@@ -24,7 +24,6 @@ from hydramind.control.episode_contracts import (
     RecoverySignal,
     RecoverySignalKind,
     ToolCallEvidence,
-    VerifierProofStatus,
 )
 from hydramind.harness.base import InvocationResult, Message, MessageRole, ToolSpec
 from hydramind.orchestration.agent_context import AgentPromptContextBuilder
@@ -129,7 +128,9 @@ class ExplicitSubmitExecutionHarness:
             request=request,
             invocation=invocation,
         )
-        failure = _classify_report_failure(report)
+        # Verifier results are delivery facts for the Gate, never a failure of
+        # the episode: the node still proposes COMPLETE (ADR-0015 D1/D2).
+        failure = FailureCategory.NONE
         return ExecutionEpisodeOutcome(
             session_id=request.session.id,
             node_key=request.node_key,
@@ -355,7 +356,9 @@ class ExplicitSubmitExecutionHarness:
             return None
         final = current.model_copy(update={"content": final_content, "tool_calls": ()})
         report = await self._build_report(request=request, invocation=final)
-        failure = _classify_report_failure(report)
+        # Verifier results are delivery facts for the Gate, never a failure of
+        # the episode: the node still proposes COMPLETE (ADR-0015 D1/D2).
+        failure = FailureCategory.NONE
         return ExecutionEpisodeOutcome(
             session_id=request.session.id,
             node_key=request.node_key,
@@ -434,15 +437,6 @@ def _model_invocation_evidence(
         stop_reason=invocation.stop_reason.value,
         trace_id=trace_id,
     )
-
-
-def _classify_report_failure(report: AgentReport) -> FailureCategory:
-    if any(
-        result.proof_status is VerifierProofStatus.FAILED
-        for result in report.verifier_results
-    ):
-        return FailureCategory.VERIFICATION_FAILED
-    return FailureCategory.NONE
 
 
 def _final_result(report: AgentReport) -> str | None:

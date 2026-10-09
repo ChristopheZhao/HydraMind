@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from hydramind.control import (
     GoalArtifactQualityContract,
     GoalWorkflowProposal,
+    NodeResolution,
     RuntimeSession,
     TaskContract,
     WorkflowBlueprint,
@@ -17,6 +18,7 @@ from hydramind.control import (
 from hydramind.control.verifier_contracts import gate_policy_for_task_contract
 from hydramind.control.workflow_contract import (
     RESERVED_NODE_CONFIG_FIELDS,
+    WorkflowAdmissionError,
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
@@ -24,7 +26,16 @@ from hydramind.control.workflow_contract import (
     NodeExecutionMode as NodeExecutionMode,
 )
 from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
+from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContextPolicy
+
+
+class PlannerOutputError(Exception):
+    """The orchestrator's output could not be parsed into a plan or delta.
+
+    Raised only for malformed model output; deliberately not a ``ValueError``
+    so a broad ``except ValueError`` never mistakes a code defect for it.
+    """
 
 
 def resolve_node_execution_mode(node_config: dict[str, Any]) -> NodeExecutionMode:
@@ -86,16 +97,16 @@ class PlanTaskSpec(BaseModel):
 
     def to_workflow_node(self) -> WorkflowNodeSpec:
         if self.team is not None and self.execution_mode is not NodeExecutionMode.TEAM:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"task {self.key!r} team requires execution_mode='team'"
             )
         if self.team is None and self.execution_mode is NodeExecutionMode.TEAM:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"task {self.key!r} execution_mode='team' requires a team"
             )
         shadowed = sorted(RESERVED_NODE_CONFIG_FIELDS.intersection(self.config))
         if shadowed:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"task {self.key!r} config shadows reserved typed field(s): {shadowed}"
             )
         config = dict(self.config)
@@ -123,25 +134,25 @@ class PlanTaskSpec(BaseModel):
 
         config = dict(node.config)
         if "tools" not in config:
-            raise ValueError(f"goal workflow node {node.key!r} is missing tools")
+            raise WorkflowAdmissionError(f"goal workflow node {node.key!r} is missing tools")
         raw_tools = config.pop("tools")
         if not isinstance(raw_tools, list) or not all(
             isinstance(tool, str) for tool in raw_tools
         ):
-            raise ValueError(f"goal workflow node {node.key!r} tools must be a list")
+            raise WorkflowAdmissionError(f"goal workflow node {node.key!r} tools must be a list")
         if "execution_mode" not in config:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"goal workflow node {node.key!r} is missing execution_mode"
             )
         raw_mode = config.pop("execution_mode")
         if not isinstance(raw_mode, str):
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"goal workflow node {node.key!r} execution_mode must be a string"
             )
         try:
             execution_mode = NodeExecutionMode(raw_mode)
         except ValueError as exc:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"goal workflow node {node.key!r} has invalid execution_mode"
             ) from exc
 
@@ -149,11 +160,11 @@ class PlanTaskSpec(BaseModel):
         raw_team = config.pop("mas_team", None)
         raw_contract = config.pop("task_contract", None)
         if raw_agent is not None and not isinstance(raw_agent, dict):
-            raise ValueError(f"goal workflow node {node.key!r} mas_agent is invalid")
+            raise WorkflowAdmissionError(f"goal workflow node {node.key!r} mas_agent is invalid")
         if raw_team is not None and not isinstance(raw_team, dict):
-            raise ValueError(f"goal workflow node {node.key!r} mas_team is invalid")
+            raise WorkflowAdmissionError(f"goal workflow node {node.key!r} mas_team is invalid")
         if raw_contract is not None and not isinstance(raw_contract, dict):
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"goal workflow node {node.key!r} task_contract is invalid"
             )
         contract = (
@@ -163,7 +174,7 @@ class PlanTaskSpec(BaseModel):
         )
         expected_gate_policy = gate_policy_for_task_contract(contract)
         if node.gate_policy != expected_gate_policy:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"goal workflow node {node.key!r} gate_policy does not match "
                 "its persisted TaskContract"
             )
@@ -253,13 +264,13 @@ class ExecutionPlan(BaseModel):
     ) -> ExecutionPlan:
         unknown = sorted(set(plan_annotations).difference({"rationale", "metadata"}))
         if unknown:
-            raise ValueError(f"goal plan annotations contain unknown field(s): {unknown}")
+            raise WorkflowAdmissionError(f"goal plan annotations contain unknown field(s): {unknown}")
         rationale = plan_annotations.get("rationale", "")
         metadata = plan_annotations.get("metadata", {})
         if not isinstance(rationale, str):
-            raise ValueError("goal plan rationale annotation must be a string")
+            raise WorkflowAdmissionError("goal plan rationale annotation must be a string")
         if not isinstance(metadata, dict):
-            raise ValueError("goal plan metadata annotation must be an object")
+            raise WorkflowAdmissionError("goal plan metadata annotation must be an object")
         return admit_goal_plan(
             cls(
                 name=blueprint.name,
@@ -278,29 +289,34 @@ class ExecutionPlan(BaseModel):
         tasks_by_key = {task.key: task for task in self.tasks}
         for key in delta.remove_task_keys:
             if key not in tasks_by_key:
-                raise ValueError(f"cannot remove unknown task {key!r}")
+                raise PlannerOutputError(f"cannot remove unknown task {key!r}")
             del tasks_by_key[key]
         for task in delta.update_tasks:
             if task.key not in tasks_by_key:
-                raise ValueError(f"cannot update unknown task {task.key!r}")
+                raise PlannerOutputError(f"cannot update unknown task {task.key!r}")
             tasks_by_key[task.key] = task
         for task in delta.add_tasks:
             if task.key in tasks_by_key:
-                raise ValueError(f"cannot add duplicate task {task.key!r}")
+                raise PlannerOutputError(f"cannot add duplicate task {task.key!r}")
             tasks_by_key[task.key] = task
         ordered_keys = [task.key for task in self.tasks if task.key in tasks_by_key]
         ordered_keys.extend(task.key for task in delta.add_tasks)
         updated_tasks = tuple(tasks_by_key[key] for key in ordered_keys)
-        validate_requires(updated_tasks)
         metadata = dict(self.metadata)
         if delta.rationale:
             metadata["last_plan_delta_rationale"] = delta.rationale
         diagnostics = delta.metadata.get("planner_diagnostics")
         if isinstance(diagnostics, dict):
             metadata["last_plan_delta_diagnostics"] = dict(diagnostics)
-        return admit_goal_plan(
-            self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
-        )
+        try:
+            # The delta content is model output: an inadmissible result plan
+            # is malformed output, not a defect.
+            validate_requires(updated_tasks)
+            return admit_goal_plan(
+                self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
+            )
+        except WorkflowAdmissionError as exc:
+            raise PlannerOutputError(str(exc)) from exc
 
 
 def recover_goal_execution_plan(session: RuntimeSession) -> ExecutionPlan:
@@ -322,24 +338,31 @@ def recover_goal_execution_plan(session: RuntimeSession) -> ExecutionPlan:
 def validate_goal_workflow_proposal(proposal: GoalWorkflowProposal) -> None:
     """Canonically admit the opaque goal/workflow unit received by Control."""
 
-    goal = GoalSpec.model_validate(proposal.goal)
+    try:
+        goal = GoalSpec.model_validate(proposal.goal)
+    except ValidationError as exc:
+        raise WorkflowAdmissionError(f"goal is invalid: {exc}") from exc
     if goal.required_tools:
-        raise ValueError(
+        raise WorkflowAdmissionError(
             "goal required_tools is unsupported until a typed required-effect "
             "verification contract is available"
         )
-    ExecutionPlan.from_goal_workflow(
-        goal=goal,
-        blueprint=proposal.blueprint,
-        plan_annotations=proposal.plan_annotations,
-    )
+    try:
+        ExecutionPlan.from_goal_workflow(
+            goal=goal,
+            blueprint=proposal.blueprint,
+            plan_annotations=proposal.plan_annotations,
+        )
+    except ValidationError as exc:
+        raise WorkflowAdmissionError(f"goal workflow is invalid: {exc}") from exc
 
 
 class PlanDelta(BaseModel):
-    """A proposed runtime plan change.
+    """One orchestrator revise decision: a plan change, ``complete``, or neither.
 
-    P0 stores the shape and validates it in tests. Later control slices can
-    authorize and persist these deltas as graph patches.
+    ``resolution`` answers an acceptance failure; Control applies it as given.
+    An ``accept`` names the failed delivery checks it accepts in ``accepted_checks``.
+    An empty delta is a no-change decision, never completion (ADR-0014 D1).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -349,7 +372,14 @@ class PlanDelta(BaseModel):
     update_tasks: tuple[PlanTaskSpec, ...] = ()
     rationale: str = ""
     feedback_refs: tuple[str, ...] = ()
+    complete: bool = False
+    resolution: NodeResolution | None = None
+    accepted_checks: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.add_tasks or self.update_tasks or self.remove_task_keys)
 
 
 class PlannerProvider(Protocol):
@@ -362,6 +392,9 @@ class PlannerProvider(Protocol):
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta: ...
 
 
@@ -373,16 +406,16 @@ def admit_goal_plan(
     """Canonically admit one untrusted goal plan before factory or Control use."""
 
     if expected_goal is not None and plan.goal != expected_goal:
-        raise ValueError("planner plan goal does not match the submitted goal")
+        raise WorkflowAdmissionError("planner plan goal does not match the submitted goal")
     keys = [task.key for task in plan.tasks]
     duplicates = sorted({key for key in keys if keys.count(key) > 1})
     if duplicates:
-        raise ValueError(f"goal plan contains duplicate task key(s): {duplicates}")
+        raise WorkflowAdmissionError(f"goal plan contains duplicate task key(s): {duplicates}")
     validate_requires(plan.tasks)
     for task in plan.tasks:
         unknown = sorted(set(task.tools).difference(plan.goal.available_tools))
         if unknown:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"task {task.key!r} uses undeclared tool(s): {unknown}"
             )
     admitted = with_goal_quality_contract(with_goal_expected_artifacts(plan))
@@ -398,11 +431,11 @@ def with_goal_expected_artifacts(plan: ExecutionPlan) -> ExecutionPlan:
 def with_goal_quality_contract(plan: ExecutionPlan) -> ExecutionPlan:
     if plan.goal.quality_contract is None:
         if any(task.goal_quality_target for task in plan.tasks):
-            raise ValueError("goal quality target requires a goal quality_contract")
+            raise WorkflowAdmissionError("goal quality target requires a goal quality_contract")
         return plan
     targets = [task for task in plan.tasks if task.goal_quality_target]
     if len(targets) != 1:
-        raise ValueError(
+        raise WorkflowAdmissionError(
             "goal quality_contract requires exactly one explicit goal_quality_target task"
         )
     target = targets[0]
@@ -413,13 +446,13 @@ def with_goal_quality_contract(plan: ExecutionPlan) -> ExecutionPlan:
             )
         )
         if missing:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 "goal quality target must explicitly own all goal "
                 f"expected_artifacts; task {target.key!r} is missing {missing}"
             )
     if target.contract.quality_contract is not None:
         if target.contract.quality_contract != plan.goal.quality_contract:
-            raise ValueError("explicit goal quality target conflicts with goal contract")
+            raise WorkflowAdmissionError("explicit goal quality target conflicts with goal contract")
         return plan
     contract = target.contract.model_copy(
         update={"quality_contract": plan.goal.quality_contract}
@@ -453,7 +486,7 @@ def tasks_with_goal_expected_artifacts(
         if artifact not in declared
     )
     if missing:
-        raise ValueError(
+        raise WorkflowAdmissionError(
             "goal expected_artifacts require explicit task contract binding for: "
             f"{list(missing)}"
         )
@@ -465,7 +498,7 @@ def validate_requires(tasks: tuple[PlanTaskSpec, ...]) -> None:
     for task in tasks:
         missing = [key for key in task.requires if key not in known]
         if missing:
-            raise ValueError(
+            raise WorkflowAdmissionError(
                 f"task {task.key!r} requires unknown task(s): {missing}"
             )
 

@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.mas import (
     AgentSpec,
     CollaborationProtocol,
@@ -65,7 +66,7 @@ def test_plan_task_rejects_team_with_non_team_execution_mode() -> None:
         execution_mode=NodeExecutionMode.DIRECT,
     )
 
-    with pytest.raises(ValueError, match=r"team.*execution_mode.*team"):
+    with pytest.raises(WorkflowAdmissionError, match=r"team.*execution_mode.*team"):
         task.to_workflow_node()
 
 

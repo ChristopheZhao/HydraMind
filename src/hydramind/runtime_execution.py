@@ -9,6 +9,7 @@ from hydramind import runtime_queue
 from hydramind.control import (
     GoalArtifactQualityContract,
     RuntimeSession,
+    SessionOrchestration,
     SessionStore,
 )
 from hydramind.harness import ModelProvider
@@ -84,7 +85,10 @@ async def run_workflow_file(
         artifact_root=artifact_root,
         execution_harness_factory=execution_harness_factory,
     )
-    session = await bundle.agent.start_session(input_payload=input_payload or {})
+    session = await bundle.agent.start_session(
+        orchestration=SessionOrchestration.DECLARED,
+        input_payload=input_payload or {},
+    )
     await bundle.agent.run_session(session.id)
     return await bundle.service.get_session(session.id)
 
@@ -113,7 +117,8 @@ async def run_goal(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
 ) -> RuntimeSession:
     goal_spec = _coerce_goal_spec(goal, quality_contract)
     bundle = _goal_runtime_bundle_builder(
@@ -136,7 +141,8 @@ async def run_goal(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
     return await bundle.agent.run_goal(
         goal_spec,
@@ -167,7 +173,8 @@ async def create_queued_goal_session(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
 ) -> RuntimeSession:
     goal_spec = _coerce_goal_spec(goal, quality_contract)
     return await runtime_queue.create_queued_goal_session(
@@ -192,7 +199,8 @@ async def create_queued_goal_session(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
 
 
@@ -218,7 +226,8 @@ async def run_queued_goal_session_once(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
 ) -> WorkerRunResult:
     return await runtime_queue.run_queued_goal_session_once(
         session_id=session_id,
@@ -242,7 +251,8 @@ async def run_queued_goal_session_once(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
 
 
@@ -270,7 +280,8 @@ async def run_queued_goal_session_loop(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
-    max_auto_repairs: int | None = None,
+    max_decision_rounds: int | None = None,
+    decision_rounds_threshold: int | None = None,
     max_iterations: int | None = None,
     max_idle_cycles: int | None = None,
     stop_requested: Callable[[], bool] | None = None,
@@ -299,7 +310,8 @@ async def run_queued_goal_session_loop(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
         max_iterations=max_iterations,
         max_idle_cycles=max_idle_cycles,
         stop_requested=stop_requested,

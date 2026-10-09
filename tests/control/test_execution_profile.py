@@ -15,6 +15,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 
 
 def _profile(
@@ -60,6 +61,7 @@ async def test_profile_survives_runtime_session_json_and_sqlite_round_trip(
     created = await service.create_session(
         _blueprint(),
         effective_execution_profile=profile,
+        orchestration=SessionOrchestration.DECLARED,
     )
     from_json = RuntimeSession.model_validate_json(created.model_dump_json())
     reloaded = await SessionService(SqliteSessionStore(db_path)).get_session(created.id)

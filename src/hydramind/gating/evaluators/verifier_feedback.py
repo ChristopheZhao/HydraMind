@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from hydramind.control import (
+    CheckCategory,
+    CheckStatus,
     ExecutionEpisodeOutcome,
     GateEvaluatorResult,
-    GateVerdict,
     NodeState,
     RuntimeSession,
     TaskContract,
@@ -18,11 +19,11 @@ from hydramind.control.verifier_contracts import (
     persisted_contract_provenance,
     required_verifier_refs,
 )
-from hydramind.gating.base import GateContract, GateSeverity
+from hydramind.gating.base import GateContract
 
 
 class VerifierFeedbackEvaluator:
-    """Authorize only complete, provenance-bearing verifier proof."""
+    """Report one delivery fact over complete, provenance-bearing verifier proof."""
 
     name = "verifier_feedback"
 
@@ -35,8 +36,9 @@ class VerifierFeedbackEvaluator:
             ref=VERIFIER_FEEDBACK_CONTRACT[0],
             version=VERIFIER_FEEDBACK_CONTRACT[1],
             description="Halt when required verifier proof is not established.",
-            severity=GateSeverity.ADVISORY,
         )
+        if self.contract.category is not CheckCategory.DELIVERY:
+            raise ValueError("VerifierFeedbackEvaluator reports delivery facts only")
 
     async def evaluate(
         self,
@@ -55,23 +57,24 @@ class VerifierFeedbackEvaluator:
         coverage_issue = _coverage_issue(
             evidence=evidence,
             provenance=provenance,
-            trace_id=outcome.trace_id,
         )
 
+        # A failed deterministic check subsumes proof it made unavailable
+        # (e.g. containment of a missing artifact), so FAILED precedes NOT_PROVEN.
         statuses = {item.proof_status for item in evidence}
         if coverage_issue is not None:
-            verdict = GateVerdict.NOT_PROVEN
+            status = CheckStatus.UNVERIFIABLE
             reason_code = coverage_issue
         elif VerifierProofStatus.FAILED in statuses:
-            verdict = GateVerdict.REQUIRES_DECISION
+            status = CheckStatus.FAILED
             reason_code = "verifier_failed"
         elif statuses.intersection(
             {VerifierProofStatus.NOT_PROVEN, VerifierProofStatus.DEGRADED}
         ):
-            verdict = GateVerdict.NOT_PROVEN
+            status = CheckStatus.UNVERIFIABLE
             reason_code = "verifier_not_proven"
         else:
-            verdict = GateVerdict.PASS
+            status = CheckStatus.PASSED
             reason_code = "verifier_proof_complete"
 
         return GateEvaluatorResult(
@@ -79,7 +82,8 @@ class VerifierFeedbackEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=verdict,
+            category=CheckCategory.DELIVERY,
+            status=status,
             consumed_verifier_result_ids=tuple(
                 dict.fromkeys(item.result_id for item in evidence)
             ),
@@ -99,7 +103,6 @@ def _coverage_issue(
     *,
     evidence: tuple[VerifierResult, ...],
     provenance: VerificationContractProvenance | None,
-    trace_id: str,
 ) -> str | None:
     if provenance is None:
         return "verifier_evidence_without_task_contract"
@@ -129,14 +132,6 @@ def _coverage_issue(
             or item.quality_contract_digest != provenance.quality_contract_digest
         ):
             return "verifier_contract_provenance_mismatch"
-        if item.evaluator_ref.startswith("artifact.semantic."):
-            if not item.semantic_invocations:
-                return "semantic_invocation_provenance_missing"
-            ordinals = [call.invocation_ordinal for call in item.semantic_invocations]
-            if len(ordinals) != len(set(ordinals)):
-                return "semantic_invocation_ordinal_conflict"
-            if any(call.trace_id != trace_id for call in item.semantic_invocations):
-                return "semantic_invocation_trace_mismatch"
         consistency_issue = _typed_evidence_issue(item, contract)
         if consistency_issue is not None:
             return consistency_issue
@@ -147,10 +142,7 @@ def _typed_evidence_issue(
     item: VerifierResult,
     contract: TaskContract,
 ) -> str | None:
-    if item.evaluator_ref in {
-        "artifact.semantic_rubric",
-        "task_contract.provenance",
-    }:
+    if item.evaluator_ref == "task_contract.provenance":
         if item.proof_status not in {
             VerifierProofStatus.NOT_PROVEN,
             VerifierProofStatus.DEGRADED,
@@ -203,46 +195,6 @@ def _typed_evidence_issue(
         )
         if item.proof_status is not expected_status:
             return "containment_status_conflict"
-    elif item.evaluator_ref.startswith("artifact.semantic."):
-        semantic = item.semantic_check
-        if semantic is None:
-            return "semantic_check_evidence_missing"
-        check_name = item.evaluator_ref.removeprefix("artifact.semantic.")
-        if semantic.check_ref != check_name:
-            return "semantic_check_identity_mismatch"
-        quality = contract.quality_contract
-        rubric = quality.semantic_rubric if quality is not None else None
-        check = next(
-            (
-                candidate
-                for candidate in rubric.checks
-                if candidate.name == check_name
-            ),
-            None,
-        ) if rubric is not None else None
-        if (
-            check is None
-            or semantic.criterion != check.description
-            or semantic.min_score != check.min_score
-        ):
-            return "semantic_contract_mismatch"
-        score_passes = item.score is not None and item.score >= semantic.min_score
-        mismatch = (
-            item.score is not None
-            and semantic.judge_passed is not None
-            and semantic.judge_passed != score_passes
-        )
-        expected_status = (
-            VerifierProofStatus.NOT_PROVEN
-            if item.score is None or semantic.judge_passed is None or mismatch
-            else VerifierProofStatus.PROVEN
-            if score_passes
-            else VerifierProofStatus.FAILED
-        )
-        if semantic.score_judge_mismatch is not mismatch:
-            return "semantic_mismatch_flag_conflict"
-        if item.proof_status is not expected_status:
-            return "semantic_status_conflict"
     return None
 
 

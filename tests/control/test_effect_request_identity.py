@@ -21,6 +21,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 
 
 def _blueprint() -> WorkflowBlueprint:
@@ -67,7 +68,7 @@ async def _running_execution(
     *,
     lease_mode: ExecutionLeaseMode = ExecutionLeaseMode.NO_LEASE,
 ):
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")
     execution = await service.start_node_execution(
@@ -193,7 +194,7 @@ async def test_existing_request_is_lookup_only_and_unknown_cross_session_or_mism
 
 async def test_terminal_redelivery_requires_real_same_node_execution() -> None:
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_two_node_blueprint())
+    session = await service.create_session(_two_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")
     original_execution = await service.start_node_execution(

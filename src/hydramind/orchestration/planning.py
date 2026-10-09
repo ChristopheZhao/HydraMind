@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any, TypeVar
+
 from hydramind.harness import ModelHint, ModelProvider
 from hydramind.orchestration import planning_diagnostics as _diagnostics
 from hydramind.orchestration import planning_invocation as _planning_invocation
 from hydramind.orchestration.builtin_prompts import planner as _planner_prompts
+from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import (
     MemoryContext,
     MemoryContextRequest,
@@ -16,6 +19,7 @@ from hydramind.orchestration.planning_contracts import (
     GoalSpec,
     NodeExecutionMode,
     PlanDelta,
+    PlannerOutputError,
     PlannerProvider,
     PlanTaskSpec,
 )
@@ -29,7 +33,21 @@ from hydramind.orchestration.planning_payloads import (
     plan_delta_from_payload as _plan_delta_from_payload,
 )
 
+_PlanResultT = TypeVar("_PlanResultT", ExecutionPlan, PlanDelta)
+
+ORCHESTRATOR_ROLE = "orchestrator"
+# Provider route role for plan/revise calls. Identity is ORCHESTRATOR_ROLE;
+# routing stays on the planner route until the owner decides otherwise
+# (PLAN-20261002-001 M0).
+PLANNING_ROUTE_ROLE = "planner"
+# Transient metadata key carrying one orchestrator operation's invocation
+# record (usage, attempts) to the caller; never persisted (goal_agent strips it).
+ORCHESTRATOR_INVOCATION_KEY = "orchestrator_invocation"
+
 __all__ = [
+    "ORCHESTRATOR_INVOCATION_KEY",
+    "ORCHESTRATOR_ROLE",
+    "PLANNING_ROUTE_ROLE",
     "ExecutionPlan",
     "GoalSpec",
     "ModelGoalPlanner",
@@ -41,13 +59,13 @@ __all__ = [
 
 
 class ModelGoalPlanner:
-    """Planner that asks the configured model provider to produce plan JSON."""
+    """Session-scope orchestrator entry point that asks the model for plan JSON."""
 
     def __init__(
         self,
         provider: ModelProvider,
         *,
-        role: str = "planner",
+        role: str = PLANNING_ROUTE_ROLE,
         model_hint: ModelHint = ModelHint.POWERFUL,
         max_tokens: int | None = 2048,
         max_json_repairs: int = 1,
@@ -64,6 +82,7 @@ class ModelGoalPlanner:
         self._max_json_repairs = max_json_repairs
         self._max_invoke_retries = max_invoke_retries
         self._memory_retriever = memory_retriever
+        self._role = role
         self._invoker = _planning_invocation.PlannerJsonInvoker(
             provider,
             system=_planner_prompts.PLANNER_SYSTEM,
@@ -82,9 +101,10 @@ class ModelGoalPlanner:
             max_invoke_retries=self._max_invoke_retries,
             max_json_repairs=self._max_json_repairs,
         )
+        record: dict[str, Any] = {}
         memory_context = await self._memory_context_for(
             goal,
-            purpose="planner.initial_plan",
+            purpose="orchestrator.initial_plan",
         )
         prompt = _planner_prompts.render_initial_plan_prompt(
             goal,
@@ -95,13 +115,11 @@ class ModelGoalPlanner:
             repair_prompt=_planner_prompts.render_planner_json_repair_prompt,
             diagnostics=diagnostics,
             phase="initial",
+            record=record,
         )
         try:
-            return _diagnostics.with_planner_diagnostics(
-                _execution_plan_from_payload(payload, goal),
-                diagnostics,
-            )
-        except ValueError as first_error:
+            plan = _execution_plan_from_payload(payload, goal)
+        except PlannerOutputError as first_error:
             repaired = await self._invoker.repair_planner_json(
                 prompt,
                 _json_dump(payload),
@@ -109,23 +127,29 @@ class ModelGoalPlanner:
                 repair_prompt=_planner_prompts.render_planner_json_repair_prompt,
                 diagnostics=diagnostics,
                 phase="semantic_repair",
+                record=record,
             )
             try:
-                return _diagnostics.with_planner_diagnostics(
-                    _execution_plan_from_payload(repaired, goal),
-                    diagnostics,
-                )
-            except ValueError as repair_error:
+                plan = _execution_plan_from_payload(repaired, goal)
+            except PlannerOutputError as repair_error:
                 diagnostics["status"] = "failed"
-                raise ValueError(
+                raise PlannerOutputError(
                     f"{first_error}; planner plan repair failed: {repair_error}"
                 ) from repair_error
+        return self._with_invocation(
+            _diagnostics.with_planner_diagnostics(plan, diagnostics),
+            diagnostics,
+            record,
+        )
 
     async def revise_plan(
         self,
         goal: GoalSpec,
         current_plan: ExecutionPlan,
         feedback: tuple[str, ...] = (),
+        *,
+        node_facts: tuple[ReplanNodeFacts, ...] = (),
+        decision: DecisionRequest | None = None,
     ) -> PlanDelta:
         diagnostics = _diagnostics.planner_diagnostics(
             operation="revise_plan",
@@ -133,9 +157,10 @@ class ModelGoalPlanner:
             max_invoke_retries=self._max_invoke_retries,
             max_json_repairs=self._max_json_repairs,
         )
+        record: dict[str, Any] = {}
         memory_context = await self._memory_context_for(
             goal,
-            purpose="planner.revise_plan",
+            purpose="orchestrator.revise_plan",
             current_plan=current_plan,
             feedback=feedback,
         )
@@ -144,18 +169,20 @@ class ModelGoalPlanner:
             current_plan,
             feedback,
             memory_context=memory_context,
+            node_facts=node_facts,
+            decision=decision,
         )
         payload = await self._invoker.invoke_planner_json(
             prompt,
             repair_prompt=_planner_prompts.render_planner_json_repair_prompt,
             diagnostics=diagnostics,
             phase="revise",
+            record=record,
         )
         try:
             delta = _plan_delta_from_payload(payload, goal, feedback)
             current_plan.apply_delta(delta)
-            return _diagnostics.with_delta_diagnostics(delta, diagnostics)
-        except ValueError as first_error:
+        except PlannerOutputError as first_error:
             repaired = await self._invoker.repair_planner_json(
                 prompt,
                 _json_dump(payload),
@@ -163,16 +190,38 @@ class ModelGoalPlanner:
                 repair_prompt=_planner_prompts.render_planner_json_repair_prompt,
                 diagnostics=diagnostics,
                 phase="semantic_repair",
+                record=record,
             )
             try:
                 delta = _plan_delta_from_payload(repaired, goal, feedback)
                 current_plan.apply_delta(delta)
-                return _diagnostics.with_delta_diagnostics(delta, diagnostics)
-            except ValueError as repair_error:
+            except PlannerOutputError as repair_error:
                 diagnostics["status"] = "failed"
-                raise ValueError(
+                raise PlannerOutputError(
                     f"{first_error}; planner delta repair failed: {repair_error}"
                 ) from repair_error
+        return self._with_invocation(
+            _diagnostics.with_delta_diagnostics(delta, diagnostics),
+            diagnostics,
+            record,
+        )
+
+    def _with_invocation(
+        self,
+        result: _PlanResultT,
+        diagnostics: dict[str, Any],
+        record: dict[str, Any],
+    ) -> _PlanResultT:
+        invocation = {
+            "actor": ORCHESTRATOR_ROLE,
+            "route_role": self._role,
+            "operation": diagnostics["operation"],
+            "invoke_attempts": int(diagnostics["invoke_attempts"]),
+            "model_id": record.get("model_id"),
+            "usage": dict(record.get("usage", {})),
+        }
+        metadata = {**result.metadata, ORCHESTRATOR_INVOCATION_KEY: invocation}
+        return result.model_copy(update={"metadata": metadata})
 
     async def _memory_context_for(
         self,

@@ -27,14 +27,16 @@ from hydramind.control import (
     GateDecisionInput,
     GatePolicyMode,
     GoalWorkflowProposal,
-    GoalWorkflowRevision,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
     NodeGatePolicy,
     NodeStatus,
+    OrchestratorDecision,
+    OrchestratorDecisionTrigger,
     ProposedStateTransition,
     ProposedTransitionKind,
+    RuntimeSession,
     SessionService,
     SessionStatus,
     SessionStoreConflictError,
@@ -51,8 +53,11 @@ from hydramind.control.session_service import (
     NodeNotFoundError,
     SessionNotFoundError,
 )
-from hydramind.gating import GateContract, GateRegistry, HumanInLoopEvaluator
+from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.observability import Emitter, ListObserver
+from tests.gate_facts import FixedFactEvaluator
 from tests.goal_control import goal_execution_profile, goal_session_service
 
 
@@ -156,7 +161,7 @@ def _blueprint(
 
 def _manual_review_registry() -> GateRegistry:
     return GateRegistry(
-        [HumanInLoopEvaluator(GateContract(ref="test.gate.manual-review"))],
+        [FixedFactEvaluator(GateContract(ref="test.gate.manual-review"))],
         profile_ref="test.gate-profile.manual-review",
     )
 
@@ -272,7 +277,7 @@ async def service() -> SessionService:
 
 @pytest.mark.asyncio
 async def test_create_session_seeds_all_nodes(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     assert session.status is SessionStatus.QUEUED
     assert set(session.nodes) == {"plan", "write"}
     assert all(n.status is NodeStatus.QUEUED for n in session.nodes.values())
@@ -280,7 +285,7 @@ async def test_create_session_seeds_all_nodes(service: SessionService) -> None:
 
 @pytest.mark.asyncio
 async def test_session_lifecycle_happy_path(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     sid = session.id
     await _commit_node(service, sid, "plan", output={"outline": "..."})
     s = await service.get_session(sid)
@@ -291,7 +296,7 @@ async def test_session_lifecycle_happy_path(service: SessionService) -> None:
 
 @pytest.mark.asyncio
 async def test_invalid_session_transition_raises(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     with pytest.raises(InvalidTransitionError):
         await service.validate_session_transition(
             session.id,
@@ -313,7 +318,7 @@ async def test_unknown_session_raises(service: SessionService) -> None:
 
 @pytest.mark.asyncio
 async def test_unknown_node_raises(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     with pytest.raises(NodeNotFoundError):
         await service.start_node(session.id, "nonexistent")
 
@@ -321,7 +326,7 @@ async def test_unknown_node_raises(service: SessionService) -> None:
 @pytest.mark.asyncio
 async def test_gate_recorded_and_decision_revises(service: SessionService) -> None:
     registry = _manual_review_registry()
-    session = await service.create_session(_blueprint(_policy_for(registry)))
+    session = await service.create_session(_blueprint(_policy_for(registry)), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=registry.to_gate_fn())
     execution = await plane.open_node_execution(
         session.id,
@@ -354,7 +359,7 @@ async def test_gate_recorded_and_decision_revises(service: SessionService) -> No
 
 @pytest.mark.asyncio
 async def test_fail_node_marks_attempt_failed(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await _commit_node(service, session.id, "plan", failure="boom")
     node = await service.get_node(session.id, "plan")
     assert node.status is NodeStatus.FAILED
@@ -366,7 +371,7 @@ async def test_fail_node_marks_attempt_failed(service: SessionService) -> None:
 async def test_execution_lease_grant_heartbeat_release(
     service: SessionService,
 ) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "plan")
     execution = await service.start_node_execution(
@@ -417,7 +422,7 @@ async def test_execution_lease_grant_heartbeat_release(
 async def test_execution_lease_fails_closed_and_clears_on_completion(
     service: SessionService,
 ) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "plan")
     execution = await service.start_node_execution(
@@ -462,7 +467,7 @@ async def test_execution_lease_fails_closed_and_clears_on_completion(
 async def test_effect_request_projects_linked_tool_execution_ledger(
     service: SessionService,
 ) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "plan")
     execution = await service.start_node_execution(
@@ -534,7 +539,7 @@ async def test_control_plane_records_interaction_log_persistently(tmp_path) -> N
     store_path = tmp_path / "sessions.sqlite"
     service = SessionService(SqliteSessionStore(store_path))
     control = ControlPlane(service)
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     record = InteractionLogRecord(
         session_id=session.id,
         node_key="plan",
@@ -579,7 +584,7 @@ async def test_control_plane_records_interaction_log_persistently(tmp_path) -> N
 async def test_interaction_log_rejects_session_id_mismatch(
     service: SessionService,
 ) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     record = InteractionLogRecord(
         session_id="sess-other",
         node_key="plan",
@@ -595,7 +600,7 @@ async def test_interaction_log_rejects_session_id_mismatch(
 
 @pytest.mark.asyncio
 async def test_store_returns_deep_copies(service: SessionService) -> None:
-    session = await service.create_session(_blueprint())
+    session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     assert session.version == 1
     s1 = await service.get_session(session.id)
     s2 = await service.get_session(session.id)
@@ -609,7 +614,7 @@ async def test_store_returns_deep_copies(service: SessionService) -> None:
 async def test_in_memory_store_rejects_stale_session_versions() -> None:
     store = InMemorySessionStore()
     service = SessionService(store)
-    created = await service.create_session(_blueprint())
+    created = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     first = await store.get(created.id)
     second = await store.get(created.id)
     assert first is not None
@@ -642,7 +647,8 @@ async def test_update_session_metadata_rejects_reserved_projection_without_pollu
         WorkflowBlueprint(
             name="goal-session",
             nodes=(WorkflowNodeSpec(key="work", role="writer"),),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
@@ -678,7 +684,7 @@ async def test_workflow_revision_rejects_reserved_metadata_without_pollution(
         name="goal-session",
         nodes=(WorkflowNodeSpec(key="work", role="writer"),),
     )
-    session = await service.create_session(blueprint)
+    session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
     with pytest.raises(ValueError, match="reserved"):
@@ -709,8 +715,8 @@ async def test_create_session_rejects_cycle_without_persisting_or_emitting() -> 
         ),
     )
 
-    with pytest.raises(ValueError, match="cycle"):
-        await service.create_session(cyclic)
+    with pytest.raises(WorkflowAdmissionError, match="cycle"):
+        await service.create_session(cyclic, orchestration=SessionOrchestration.DECLARED)
 
     assert await store.all_ids() == []
     assert observer.events == []
@@ -734,6 +740,7 @@ async def test_generic_create_rejects_goal_projection_metadata_without_pollution
         await service.create_session(
             blueprint,
             metadata={reserved_key: {"untrusted": True}},
+            orchestration=SessionOrchestration.DECLARED,
         )
 
     assert await store.all_ids() == []
@@ -744,18 +751,15 @@ async def test_goal_revision_rejects_goal_change_without_pollution() -> None:
     store = InMemorySessionStore()
     service = goal_session_service(store)
     proposal = _goal_proposal_variant("valid")
-    session = await service.create_goal_session(
-        proposal,
-        effective_execution_profile=goal_execution_profile(),
-    )
+    session = await _goal_session_with_reserved_round(service, proposal)
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
     with pytest.raises(ValueError, match="cannot change"):
-        await service.apply_goal_workflow_revision(
+        await service.commit_orchestrator_decision(
             session.id,
-            GoalWorkflowRevision(
-                expected_base_digest=session.workflow_digest,
-                proposal=proposal.model_copy(
+            _revision_decision(
+                session,
+                proposal.model_copy(
                     update={
                         "goal": {
                             "objective": "tampered",
@@ -767,6 +771,33 @@ async def test_goal_revision_rejects_goal_change_without_pollution() -> None:
         )
 
     assert (await service.get_session(session.id)).model_dump(mode="json") == before
+
+async def _goal_session_with_reserved_round(
+    service: SessionService,
+    proposal: GoalWorkflowProposal,
+) -> RuntimeSession:
+    """A running autonomous session with one decision round reserved."""
+
+    session = await service.create_goal_session(
+        proposal,
+        effective_execution_profile=goal_execution_profile(),
+        orchestration=SessionOrchestration.AUTONOMOUS,
+    )
+    await service.mark_session_running(session.id)
+    return await service.reserve_decision_round(session.id)
+
+
+def _revision_decision(
+    session: RuntimeSession,
+    proposal: GoalWorkflowProposal,
+) -> OrchestratorDecision:
+    return OrchestratorDecision(
+        round=session.decision_rounds_used,
+        trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY,
+        expected_base_digest=session.workflow_digest,
+        delta_digest="sha256:" + "d" * 64,
+        revision=proposal,
+    )
 
 
 def _goal_proposal_variant(kind: str) -> GoalWorkflowProposal:
@@ -827,10 +858,11 @@ async def test_goal_create_rejects_invalid_proposal_without_pollution(
     observer = ListObserver()
     service = goal_session_service(store, emitter=Emitter([observer]))
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(WorkflowAdmissionError, match=error):
         await service.create_goal_session(
             _goal_proposal_variant(kind),
             effective_execution_profile=goal_execution_profile(),
+            orchestration=SessionOrchestration.AUTONOMOUS,
         )
 
     assert await store.all_ids() == []
@@ -853,24 +885,43 @@ async def test_goal_revision_rejects_invalid_proposal_without_pollution(
     store = InMemorySessionStore()
     observer = ListObserver()
     service = goal_session_service(store, emitter=Emitter([observer]))
-    session = await service.create_goal_session(
-        _goal_proposal_variant("valid"),
-        effective_execution_profile=goal_execution_profile(),
+    session = await _goal_session_with_reserved_round(
+        service, _goal_proposal_variant("valid")
     )
     before = (await service.get_session(session.id)).model_dump(mode="json")
     events_before = list(observer.events)
 
     with pytest.raises(ValueError, match=error):
-        await service.apply_goal_workflow_revision(
+        await service.commit_orchestrator_decision(
             session.id,
-            GoalWorkflowRevision(
-                expected_base_digest=session.workflow_digest,
-                proposal=_goal_proposal_variant(kind),
-            ),
+            _revision_decision(session, _goal_proposal_variant(kind)),
         )
 
     assert (await service.get_session(session.id)).model_dump(mode="json") == before
     assert observer.events == events_before
+
+
+@pytest.mark.asyncio
+async def test_goal_revision_admission_defect_propagates_unrewritten() -> None:
+    store = InMemorySessionStore()
+    admitted = goal_session_service(store)
+    session = await _goal_session_with_reserved_round(
+        admitted, _goal_proposal_variant("valid")
+    )
+    before = (await admitted.get_session(session.id)).model_dump(mode="json")
+
+    def defective_admission(_proposal: GoalWorkflowProposal) -> None:
+        raise ValueError("defect inside admission code")
+
+    service = SessionService(store, goal_workflow_admission=defective_admission)
+    with pytest.raises(ValueError, match="defect inside admission code") as raised:
+        await service.commit_orchestrator_decision(
+            session.id,
+            _revision_decision(session, _goal_proposal_variant("valid")),
+        )
+
+    assert raised.type is ValueError
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
 
 
 @pytest.mark.asyncio
@@ -883,23 +934,18 @@ async def test_goal_operations_require_explicit_admission_without_pollution() ->
         await generic_service.create_goal_session(
             proposal,
             effective_execution_profile=goal_execution_profile(),
+            orchestration=SessionOrchestration.AUTONOMOUS,
         )
     assert await store.all_ids() == []
 
     admitted_service = goal_session_service(store)
-    session = await admitted_service.create_goal_session(
-        proposal,
-        effective_execution_profile=goal_execution_profile(),
-    )
+    session = await _goal_session_with_reserved_round(admitted_service, proposal)
     before = (await admitted_service.get_session(session.id)).model_dump(mode="json")
 
     with pytest.raises(ValueError, match="admission is not configured"):
-        await generic_service.apply_goal_workflow_revision(
+        await generic_service.commit_orchestrator_decision(
             session.id,
-            GoalWorkflowRevision(
-                expected_base_digest=session.workflow_digest,
-                proposal=proposal,
-            ),
+            _revision_decision(session, proposal),
         )
 
     assert (await admitted_service.get_session(session.id)).model_dump(mode="json") == before
@@ -913,7 +959,7 @@ async def test_workflow_revision_rejects_fake_base_without_pollution(
         name="dynamic",
         nodes=(WorkflowNodeSpec(key="research", role="researcher"),),
     )
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     before = (await service.get_session(session.id)).model_dump(mode="json")
     revised = WorkflowBlueprint(
         name="dynamic",
@@ -963,7 +1009,7 @@ async def test_apply_workflow_revision_requeues_changed_node_and_downstream(
             ),
         ),
     )
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     await _commit_node(service, session.id, "research", output={"v": 1})
     await _commit_node(service, session.id, "write", output={"draft": 1})
 
@@ -1033,7 +1079,7 @@ async def test_apply_workflow_revision_marks_removed_node_stale(
             ),
         ),
     )
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     await _commit_node(service, session.id, "research", output={"facts": "old"})
 
     revised = WorkflowBlueprint(
@@ -1075,7 +1121,7 @@ async def test_apply_workflow_revision_rejects_active_changed_node(
             ),
         ),
     )
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "research")
 
@@ -1108,7 +1154,7 @@ async def test_apply_workflow_revision_rejects_failed_removed_node(
             WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
         ),
     )
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     await _commit_node(service, session.id, "research", failure="provider failed")
 
     revised = WorkflowBlueprint(

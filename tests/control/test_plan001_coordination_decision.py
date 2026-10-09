@@ -51,6 +51,7 @@ from hydramind.control.interaction_state import (
     durable_message_id,
     parse_coordination_decision,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.mas import (
     ORCHESTRATOR_ACTOR_ID,
@@ -151,7 +152,7 @@ async def open_hub(
     ).to_gate_fn()
     control = ControlPlane(service, gate_fn=gate_fn)
     team = team or hub_team()
-    session = await service.create_session(hub_blueprint(team))
+    session = await service.create_session(hub_blueprint(team), orchestration=SessionOrchestration.DECLARED)
     if revise_to is not None:
         # An admitted workflow revision (the orchestrator's ``revise_plan``)
         # replaces the node's roster before the node runs.
@@ -540,7 +541,8 @@ async def test_team_label_on_a_subagent_node_is_rejected_before_any_effect() -> 
                     config={"execution_mode": "subagent"},
                 ),
             ),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     await service.mark_session_running(session.id)
     await service.start_node(session.id, NODE_KEY)

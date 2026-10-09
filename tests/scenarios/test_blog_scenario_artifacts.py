@@ -43,6 +43,7 @@ from hydramind.control import (
 from hydramind.control.states import (
     AttemptStatus,
     NodeStatus,
+    SessionOrchestration,
     SessionStatus,
     ToolExecutionStatus,
 )
@@ -89,15 +90,8 @@ def test_quality_contract_loads_via_framework_loader() -> None:
     assert len(contract.required_sections) == 8
     assert contract.required_sections[0] == "## 引言"
     assert contract.required_sections[-1] == "## 参考文献"
-    assert contract.semantic_rubric is not None
-    assert contract.semantic_rubric.enabled is True
-    assert {check.name for check in contract.semantic_rubric.checks} == {
-        "technical_depth",
-        "source_grounding",
-        "non_mechanical_expression",
-    }
-    for check in contract.semantic_rubric.checks:
-        assert check.min_score == pytest.approx(0.6)
+    # ADR-0015 D7: the scenario declares no rubric; review is an MAS role.
+    assert "semantic_rubric" not in json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
 
 
 def test_quality_contract_round_trips_through_pydantic() -> None:
@@ -139,7 +133,7 @@ def test_goal_spec_json_is_well_formed_object() -> None:
     assert payload["expected_artifacts"] == ["blog/mas-production-blog.md"]
     assert "../assets/" in payload["objective"]
     assert "inline URL" in payload["objective"]
-    assert "semantic.source_grounding" in "\n".join(payload["success_criteria"])
+    assert "引用必须贴近论点" in "\n".join(payload["success_criteria"])
     assert any("不要只在" in item for item in payload["constraints"])
 
 
@@ -242,6 +236,7 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
                 "last_plan_delta_diagnostics": None,
             },
         },
+        orchestration=SessionOrchestration.DECLARED,
     )
 
 

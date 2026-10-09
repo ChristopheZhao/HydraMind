@@ -15,6 +15,7 @@ from hydramind.control.models import (
     WorkflowBlueprint,
 )
 from hydramind.control.states import (
+    SessionOrchestration,
     SessionStatus,
     is_valid_session_transition,
 )
@@ -32,6 +33,7 @@ _TERMINAL_SESSION_STATUSES = {
 def create_runtime_session(
     blueprint: WorkflowBlueprint,
     *,
+    orchestration: SessionOrchestration,
     input_payload: dict[str, Any] | None,
     metadata: dict[str, Any] | None,
     effective_execution_profile: EffectiveExecutionProfile | None = None,
@@ -40,6 +42,7 @@ def create_runtime_session(
 ) -> RuntimeSession:
     nodes = {node.key: NodeState(key=node.key) for node in blueprint.nodes}
     return RuntimeSession(
+        orchestration=orchestration,
         workflow_name=blueprint.name,
         workflow_version=blueprint.version,
         workflow_blueprint=blueprint,

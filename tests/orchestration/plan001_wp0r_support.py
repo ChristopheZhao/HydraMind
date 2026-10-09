@@ -50,6 +50,7 @@ from hydramind.control import (
 )
 from hydramind.control.control_plane import RuntimeDecision
 from hydramind.control.interaction_state import DurableInteraction
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
@@ -423,7 +424,7 @@ async def open_hub_session(team: TeamSpec) -> HubSession:
     store = InMemorySessionStore()
     service = SessionService(store)
     control = ControlPlane(service, gate_fn=gate_fn())
-    session = await service.create_session(blueprint(team))
+    session = await service.create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
     hub = HubSession(
         store=store,
         service=service,

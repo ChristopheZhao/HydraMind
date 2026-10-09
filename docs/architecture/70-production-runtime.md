@@ -21,7 +21,7 @@
 | Env check | `hydramind doctor env --env-file .env --include-missing-template` | Verify required provider/tool keys are present without printing values |
 | Provider smoke | `hydramind doctor providers --env-file .env --roles planner,executor` | Verify configured LLM provider routes without logging secrets |
 | Tool smoke | `hydramind doctor tools --env-file .env --tool search.web,artifact.write_json,artifact.read_json,artifact.write_text,artifact.read_text,artifact.exists,artifact.list,time.now` | Verify registered tools and optional live tool APIs |
-| Goal run | `hydramind goal "<objective>" --quality-contract <path.json> [--enable-semantic-verifier] [--memory-store sqlite --memory-store-path var/memory.sqlite]` | Run a goal with a typed `GoalArtifactQualityContract` (length, required sections, refs, images, local-asset containment) and optional opt-in semantic rubric verification through the active `ExecutionHarness` path. The contract is persisted on the queued session and the worker `goal-once` path rebuilds the deterministic verifier composite from session metadata, with semantic verification reactivated by `--enable-semantic-verifier` on the worker. Explicit memory-store binding lets planner/executor memory-context retrieval and opt-in memory observers use a durable store across a queued worker process boundary. |
+| Goal run | `hydramind goal "<objective>" --quality-contract <path.json> [--memory-store sqlite --memory-store-path var/memory.sqlite]` | Run a goal with a typed `GoalArtifactQualityContract` (length, required sections, refs, images, local-asset containment; unknown fields such as a semantic rubric are refused, ADR-0015 D7). The contract is persisted on the queued session and the worker `goal-once` path rebuilds the deterministic verifier composite from session metadata. Explicit memory-store binding lets planner/executor memory-context retrieval and opt-in memory observers use a durable store across a queued worker process boundary. |
 | Production blog scenario (blocked) | `bash examples/scenarios/mas-production-blog/run_scenario.sh` | Exits with code 3 and `required_tools_unsupported`. The scenario requires typed proof for search/image effects and must not infer authorization from ledger rows, prompt wording, or trace text. |
 
 ## 2. SQLite Session Store
@@ -221,8 +221,7 @@ S7 is local-production closure, not a distributed control-plane release. Remaini
 - Cross-harness OpenTelemetry traces.
 
 The former S52d production-blog scenario remains as a blocked specification. It
-does not currently validate the quality-contract + semantic-verifier path end to
-end because its required search/image effects lack a typed required-effect
+does not currently validate the quality-contract path end to end because its required search/image effects lack a typed required-effect
 verification contract. `run_scenario.sh` stops before runtime admission; removing
 the requirement or reconstructing it from the ledger would be a bypass, not a
 valid acceptance result.

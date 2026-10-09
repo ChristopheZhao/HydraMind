@@ -50,17 +50,6 @@ class AgentPromptContextBuilder:
         )
         try:
             template = self._prompts.lookup(agent_role)
-            variables = dict(session.input_payload)
-            variables.setdefault("input", json.dumps(session.input_payload))
-            variables["node_key"] = node_key
-            variables["workflow_name"] = session.workflow_name
-            variables["memory_context"] = memory_context_json
-            variables["context"] = upstream_context_json(
-                session,
-                self._workflow,
-                node_key,
-            )
-            return template.render(**variables)
         except KeyError:
             return render_default_node_prompt(
                 agent_role=agent_role,
@@ -74,6 +63,17 @@ class AgentPromptContextBuilder:
                     memory_context=memory_context,
                 ),
             )
+        variables = dict(session.input_payload)
+        variables.setdefault("input", json.dumps(session.input_payload))
+        variables["node_key"] = node_key
+        variables["workflow_name"] = session.workflow_name
+        variables["memory_context"] = memory_context_json
+        variables["context"] = upstream_context_json(
+            session,
+            self._workflow,
+            node_key,
+        )
+        return template.render(**variables)
 
     async def _memory_context_for_node(
         self,

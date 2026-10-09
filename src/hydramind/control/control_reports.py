@@ -11,13 +11,13 @@ from hydramind.control.episode_contracts import (
 from hydramind.control.gate_contracts import (
     BUILTIN_SESSION_TRANSITION_POLICY,
     SESSION_TRANSITION_CONTRACT,
+    CheckCategory,
+    CheckStatus,
     EpisodeGateSubject,
     GateDisposition,
     GateEvaluatorResult,
     GateResult,
-    GateVerdict,
     SafetyHalt,
-    SafetyHaltKind,
     SessionGateSubject,
     canonical_contract_digest,
     gate_profile_digest,
@@ -57,7 +57,8 @@ def evaluate_session_transition_gate(
         contract_digest=canonical_contract_digest(
             {"ref": contract_ref, "version": contract_version}
         ),
-        verdict=GateVerdict.PASS,
+        category=CheckCategory.LEGALITY,
+        status=CheckStatus.PASSED,
         evidence_refs=tuple(
             item.transition_authorization_digest
             for item in proposal.committed_nodes
@@ -76,7 +77,6 @@ def evaluate_session_transition_gate(
         gate_profile_version=BUILTIN_SESSION_TRANSITION_POLICY.profile_version,
         gate_profile_digest=BUILTIN_SESSION_TRANSITION_POLICY.profile_digest,
         evaluator_results=(evaluator_result,),
-        verdict=GateVerdict.PASS,
         disposition=GateDisposition.AUTHORIZE_PROPOSAL,
         authorized_proposal_digest=proposal_digest,
     )
@@ -109,7 +109,8 @@ def _missing_gate_callable_result(
         contract_ref=_MISSING_GATE_CONTRACT_REF,
         contract_version=_MISSING_GATE_CONTRACT_VERSION,
         contract_digest=contract_digest,
-        verdict=GateVerdict.NOT_PROVEN,
+        category=CheckCategory.LEGALITY,
+        status=CheckStatus.UNVERIFIABLE,
         reason_code="gate_callable_missing",
     )
     proposal = outcome.proposed_transitions[0]
@@ -130,10 +131,8 @@ def _missing_gate_callable_result(
         gate_profile_version=_MISSING_GATE_PROFILE_VERSION,
         gate_profile_digest=profile_digest,
         evaluator_results=(evaluator_result,),
-        verdict=GateVerdict.NOT_PROVEN,
         disposition=GateDisposition.SAFETY_HALT,
         safety_halt=SafetyHalt(
-            kind=SafetyHaltKind.NOT_PROVEN,
             session_id=session.id,
             node_key=node.key,
             execution_id=outcome.execution_id,

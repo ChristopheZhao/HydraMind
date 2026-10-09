@@ -71,7 +71,8 @@ def build_goal_session_orchestrator(
     memory_store_kind: str | None,
     memory_store_path: str | Path | None,
     max_tool_rounds: int | None,
-    max_auto_repairs: int | None,
+    max_decision_rounds: int | None,
+    decision_rounds_threshold: int | None,
 ) -> QueuedGoalSessionOrchestrator:
     if env_file is not None:
         load_env_file(env_file)
@@ -95,7 +96,8 @@ def build_goal_session_orchestrator(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
-        max_auto_repairs=max_auto_repairs,
+        max_decision_rounds=max_decision_rounds,
+        decision_rounds_threshold=decision_rounds_threshold,
     )
 
 
@@ -121,7 +123,8 @@ class QueuedGoalSessionOrchestrator:
         memory_store_kind: str | None,
         memory_store_path: str | Path | None,
         max_tool_rounds: int | None,
-        max_auto_repairs: int | None,
+        max_decision_rounds: int | None,
+        decision_rounds_threshold: int | None,
     ) -> None:
         self._build_goal_runtime_bundle = build_goal_runtime_bundle
         self._session_store = session_store
@@ -141,7 +144,8 @@ class QueuedGoalSessionOrchestrator:
         self._memory_store_kind = memory_store_kind
         self._memory_store_path = memory_store_path
         self._max_tool_rounds = max_tool_rounds
-        self._max_auto_repairs = max_auto_repairs
+        self._max_decision_rounds = max_decision_rounds
+        self._decision_rounds_threshold = decision_rounds_threshold
 
     async def run_session(
         self,
@@ -184,9 +188,14 @@ class QueuedGoalSessionOrchestrator:
             admitted.max_tool_rounds,
         )
         _require_worker_match(
-            "max_auto_repairs",
-            self._max_auto_repairs,
-            admitted.max_auto_repairs,
+            "max_decision_rounds",
+            self._max_decision_rounds,
+            admitted.max_decision_rounds,
+        )
+        _require_worker_match(
+            "decision_rounds_threshold",
+            self._decision_rounds_threshold,
+            admitted.decision_rounds_threshold,
         )
         bundle = self._build_goal_runtime_bundle(
             provider=self._provider,
@@ -211,7 +220,8 @@ class QueuedGoalSessionOrchestrator:
                 else None
             ),
             max_tool_rounds=admitted.max_tool_rounds,
-            max_auto_repairs=admitted.max_auto_repairs,
+            max_decision_rounds=admitted.max_decision_rounds,
+            decision_rounds_threshold=admitted.decision_rounds_threshold,
         )
         return await bundle.agent.run_session(
             session_id,
@@ -239,7 +249,8 @@ def _admitted_goal_profile(session: RuntimeSession) -> EffectiveExecutionProfile
         profile.enable_episodic_memory is None
         or profile.enable_agent_memory is None
         or profile.max_tool_rounds is None
-        or profile.max_auto_repairs is None
+        or profile.max_decision_rounds is None
+        or profile.decision_rounds_threshold is None
     ):
         raise GoalExecutionBindingError(
             "goal execution binding incomplete: required resolved values are missing"

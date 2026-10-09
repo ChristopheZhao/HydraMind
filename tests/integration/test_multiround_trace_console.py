@@ -7,13 +7,13 @@ from examples.agent_run_console.render import build_run_state, write_console
 
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
+    CheckStatus,
     ControlPlane,
     DecisionAction,
     ExecutionEpisodeOutcome,
     GateDecisionInput,
     GateEvaluatorResult,
     GatePolicyMode,
-    GateVerdict,
     InMemorySessionStore,
     NodeGatePolicy,
     NodeState,
@@ -23,6 +23,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.observability import Emitter, ListObserver
@@ -71,9 +72,8 @@ class _RevisionOnceEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=(
-                GateVerdict.PASS if node.gates else GateVerdict.REQUIRES_DECISION
-            ),
+            category=self.contract.category,
+            status=CheckStatus.PASSED if node.gates else CheckStatus.FAILED,
             reason_code=("revision_applied" if node.gates else "revision_required"),
         )
 
@@ -139,7 +139,7 @@ async def test_multiround_tool_drain_trace_and_console(tmp_path) -> None:
         emitter=emitter,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
@@ -181,7 +181,7 @@ async def test_multiround_gate_revision_trace_and_console(tmp_path) -> None:
         emitter=emitter,
     )
 
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     halted = await agent.run_session(session.id)
     assert halted.kind is RuntimeDecisionKind.AWAIT_GATE
     assert halted.gate is not None

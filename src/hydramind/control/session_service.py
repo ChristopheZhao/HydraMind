@@ -11,6 +11,7 @@ from typing import Any
 
 import hydramind.control.effect_requests as effect_request_bookkeeping
 import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
+import hydramind.control.session_decisions as decision_bookkeeping
 import hydramind.control.session_durable_interactions as durable_interaction_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
 import hydramind.control.session_gates as gate_bookkeeping
@@ -35,11 +36,17 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.control.gate_contracts import (
     BUILTIN_SESSION_TRANSITION_POLICY,
+    CheckStatus,
     EpisodeGateSubject,
     GateDisposition,
     GateResult,
-    GateVerdict,
     SessionGateSubject,
+)
+from hydramind.control.gate_routes import (
+    GateDecisionRefusedError,
+    GateRoute,
+    decision_refusal,
+    gate_route,
 )
 from hydramind.control.interaction_state import (
     CoordinationDecision,
@@ -62,11 +69,11 @@ from hydramind.control.models import (
     GateDecision,
     GateDecisionInput,
     GoalWorkflowProposal,
-    GoalWorkflowRevision,
     IdempotencyRecord,
     InteractionLogRecord,
     NodeAttempt,
     NodeState,
+    OrchestratorDecision,
     RuntimeSession,
     SessionTransitionCommit,
     TransitionAuthorization,
@@ -75,6 +82,7 @@ from hydramind.control.models import (
     WorkflowBlueprint,
     WorkflowRevision,
 )
+from hydramind.control.session_decisions import OrchestratorDecisionRefusedError
 from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.session_gates import GateNotFoundError
 from hydramind.control.states import (
@@ -82,6 +90,7 @@ from hydramind.control.states import (
     DecisionAction,
     ExecutionLeaseMode,
     NodeStatus,
+    SessionOrchestration,
     SessionStatus,
     is_valid_attempt_transition,
     is_valid_node_transition,
@@ -90,6 +99,7 @@ from hydramind.control.store import SessionStore, SessionStoreConflictError
 from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
     GoalWorkflowAdmission,
+    WorkflowAdmissionError,
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
@@ -167,6 +177,7 @@ __all__ = [
     "InvalidTransitionError",
     "NodeCommitResult",
     "NodeNotFoundError",
+    "OrchestratorDecisionRefusedError",
     "SessionNotFoundError",
     "SessionService",
     "SessionTransitionPreview",
@@ -197,13 +208,20 @@ class SessionService:
         self,
         blueprint: WorkflowBlueprint,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         effective_execution_profile: EffectiveExecutionProfile | None = None,
     ) -> RuntimeSession:
         self._reject_reserved_metadata(metadata or {}, operation="session create")
+        decision_bookkeeping.admit_orchestration_mode(
+            orchestration,
+            expected=SessionOrchestration.DECLARED,
+            profile=effective_execution_profile,
+        )
         return await self._create_session(
             blueprint,
+            orchestration=orchestration,
             input_payload=input_payload,
             metadata=metadata,
             effective_execution_profile=effective_execution_profile,
@@ -213,42 +231,55 @@ class SessionService:
         self,
         proposal: GoalWorkflowProposal,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         effective_execution_profile: EffectiveExecutionProfile,
     ) -> RuntimeSession:
-        """Atomically persist an immutable goal with its admitted workflow."""
+        """Atomically persist a goal, its admitted workflow and the plan fact."""
 
         self._reject_reserved_metadata(metadata or {}, operation="goal session create")
+        decision_bookkeeping.admit_orchestration_mode(
+            orchestration,
+            expected=SessionOrchestration.AUTONOMOUS,
+            profile=effective_execution_profile,
+        )
         self._admit_goal_workflow(proposal)
         return await self._create_session(
             proposal.blueprint,
+            orchestration=orchestration,
             input_payload=input_payload,
             metadata=metadata,
             effective_execution_profile=effective_execution_profile,
             goal=proposal.goal,
             goal_plan_annotations=proposal.plan_annotations,
+            initial_plan=proposal,
         )
 
     async def _create_session(
         self,
         blueprint: WorkflowBlueprint,
         *,
+        orchestration: SessionOrchestration,
         input_payload: dict[str, Any] | None,
         metadata: dict[str, Any] | None,
         effective_execution_profile: EffectiveExecutionProfile | None = None,
         goal: dict[str, Any] | None = None,
         goal_plan_annotations: dict[str, Any] | None = None,
+        initial_plan: GoalWorkflowProposal | None = None,
     ) -> RuntimeSession:
         validate_workflow_blueprint(blueprint)
         session = session_lifecycle.create_runtime_session(
             blueprint,
+            orchestration=orchestration,
             input_payload=input_payload or {},
             metadata=metadata or {},
             effective_execution_profile=effective_execution_profile,
             goal=goal,
             goal_plan_annotations=goal_plan_annotations,
         )
+        if initial_plan is not None:
+            decision_bookkeeping.record_initial_plan(session, initial_plan, now=_now())
         await self._sessions.put(session)
         await self._events.session_created(
             session.id,
@@ -311,9 +342,12 @@ class SessionService:
         """Apply a workflow graph revision while preserving node history."""
 
         session = await self.get_session(session_id)
-        if session.goal is not None:
+        if (
+            session.goal is not None
+            or session.orchestration is not SessionOrchestration.DECLARED
+        ):
             raise ValueError(
-                "goal-backed workflow requires a typed goal workflow revision"
+                "autonomous workflow changes only through an orchestrator decision"
             )
         self._reject_reserved_metadata(
             revision.metadata,
@@ -322,33 +356,6 @@ class SessionService:
         self._validate_revision_base(session, revision.expected_base_digest)
         validate_workflow_blueprint(revision.revised_blueprint)
         return await self._commit_workflow_revision(session, revision)
-
-    async def apply_goal_workflow_revision(
-        self,
-        session_id: str,
-        revision: GoalWorkflowRevision,
-    ) -> RuntimeSession:
-        """Atomically replace a goal session workflow while preserving its goal."""
-
-        self._admit_goal_workflow(revision.proposal)
-        session = await self.get_session(session_id)
-        if session.goal is None:
-            raise ValueError("typed goal workflow revision requires a goal-backed session")
-        self._validate_revision_base(session, revision.expected_base_digest)
-        if revision.proposal.goal != session.goal:
-            raise ValueError("goal workflow revision cannot change the session goal")
-        validate_workflow_blueprint(revision.proposal.blueprint)
-        workflow_revision = WorkflowRevision(
-            expected_base_digest=revision.expected_base_digest,
-            revised_blueprint=revision.proposal.blueprint,
-            reason=revision.reason,
-            feedback_refs=revision.feedback_refs,
-        )
-        return await self._commit_workflow_revision(
-            session,
-            workflow_revision,
-            goal_plan_annotations=revision.proposal.plan_annotations,
-        )
 
     @staticmethod
     def _validate_revision_base(
@@ -367,9 +374,19 @@ class SessionService:
         self,
         session: RuntimeSession,
         revision: WorkflowRevision,
+    ) -> RuntimeSession:
+        self._apply_workflow_revision(session, revision)
+        await self._sessions.put(session)
+        return session
+
+    def _apply_workflow_revision(
+        self,
+        session: RuntimeSession,
+        revision: WorkflowRevision,
         *,
         goal_plan_annotations: dict[str, Any] | None = None,
-    ) -> RuntimeSession:
+    ) -> None:
+        self._validate_revision_base(session, revision.expected_base_digest)
         workflow_bookkeeping.apply_workflow_revision(
             session,
             revision,
@@ -383,8 +400,6 @@ class SessionService:
         session.workflow_version = revision.revised_blueprint.version
         if goal_plan_annotations is not None:
             session.goal_plan_annotations = dict(goal_plan_annotations)
-        await self._sessions.put(session)
-        return session
 
     @staticmethod
     def _reject_reserved_metadata(
@@ -1161,16 +1176,7 @@ class SessionService:
         attempt = node.latest_attempt()
         if attempt is None:
             raise InvalidTransitionError("pending gate has no node execution")
-        decision = GateDecision(
-            id=decision_input.decision_id,
-            gate_result_id=gate.result.id,
-            original_proposal_digest=gate.result.proposal_digest,
-            action=decision_input.action,
-            actor=decision_input.actor,
-            rationale=decision_input.rationale,
-            payload=dict(decision_input.payload),
-            created_at=decision_input.created_at,
-        )
+        decision = self._gate_decision_from_input(gate, decision_input)
         if gate.decision is not None:
             if gate.decision != decision:
                 raise InvalidTransitionError(
@@ -1183,6 +1189,62 @@ class SessionService:
                 gate=gate.model_copy(deep=True),
                 duplicate=True,
             )
+        if (
+            decision.action is DecisionAction.REPLAN
+            and session.orchestration is SessionOrchestration.AUTONOMOUS
+        ):
+            raise InvalidTransitionError(
+                "autonomous REPLAN is committed with its orchestrator decision"
+            )
+        now = _now()
+        reason = self._apply_gate_decision(
+            session, node, attempt, gate, decision, now=now
+        )
+        session.updated_at = now
+        await self._sessions.put(session)
+        await self._emit_gate_decision_commit(
+            session,
+            node,
+            attempt,
+            gate,
+            decision,
+            reason=reason,
+        )
+        return GateDecisionCommitResult(
+            session=session.model_copy(deep=True),
+            node=node.model_copy(deep=True),
+            attempt=attempt.model_copy(deep=True),
+            gate=gate.model_copy(deep=True),
+            duplicate=False,
+        )
+
+    @staticmethod
+    def _gate_decision_from_input(
+        gate: Gate,
+        decision_input: GateDecisionInput,
+    ) -> GateDecision:
+        return GateDecision(
+            id=decision_input.decision_id,
+            gate_result_id=gate.result.id,
+            original_proposal_digest=gate.result.proposal_digest,
+            action=decision_input.action,
+            actor=decision_input.actor,
+            rationale=decision_input.rationale,
+            payload=dict(decision_input.payload),
+            created_at=decision_input.created_at,
+        )
+
+    def _apply_gate_decision(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        attempt: NodeAttempt,
+        gate: Gate,
+        decision: GateDecision,
+        *,
+        now: datetime,
+    ) -> str:
+        """Validate and apply one gate decision in memory; the caller puts."""
 
         self._validate_pending_gate_decision(
             session,
@@ -1197,7 +1259,6 @@ class SessionService:
                 "node gate decision requires an episode GateResult"
             )
         proposal = subject.proposal
-        now = _now()
         authorization = self._authorization_from_gate_decision(
             session,
             attempt,
@@ -1287,60 +1348,136 @@ class SessionService:
                 invalid_transition=self._raise_invalid_transition,
             )
             session.error_message = f"gate {gate.name} rejected"
-
         node.updated_at = now
-        session.updated_at = now
-        await self._sessions.put(session)
-        await self._emit_gate_decision_commit(
-            session,
-            node,
-            attempt,
-            gate,
-            decision,
-            reason=reason,
-        )
-        return GateDecisionCommitResult(
-            session=session.model_copy(deep=True),
-            node=node.model_copy(deep=True),
-            attempt=attempt.model_copy(deep=True),
-            gate=gate.model_copy(deep=True),
-            duplicate=False,
-        )
+        return reason
 
-    # ---- repair budget (durable, control-owned) ---------------------------
+    # ---- orchestrator decisions (durable, control-owned) ------------------
 
-    async def reserve_auto_repair_attempt(
-        self, session_id: str, *, max_attempts: int
-    ) -> bool:
-        """Atomically reserve one durable auto-repair attempt for a session.
+    async def reserve_decision_round(self, session_id: str) -> RuntimeSession:
+        """Reserve one durable decision round before the orchestrator is invoked.
 
-        Reads the durable used-count for the session; if it is already at or
-        above ``max_attempts`` (or ``max_attempts <= 0``), returns ``False``
-        without mutating. Otherwise increments the durable used-count, persists
-        the session (the store bumps ``version`` like other mutations), and
-        returns ``True``.
-
-        This is the runtime repair-budget authority: only SessionService mutates
-        the counter, and it is persisted on ``RuntimeSession`` so the cap
-        survives worker restart. It is intentionally separate from planner JSON
-        diagnostics (this counts attempts only).
+        Exhaustion moves the session to FAILED with a recorded reason in the
+        same put; it never parks the session at a gate (ADR-0014 D6/D7).
         """
 
-        if max_attempts <= 0:
-            return False
         session = await self.get_session(session_id)
-        if session.auto_repair_attempts_used >= max_attempts:
-            return False
-        session.auto_repair_attempts_used += 1
-        session.updated_at = _now()
+        now = _now()
+        decision_bookkeeping.reserve_round(
+            session,
+            now=now,
+            invalid_transition=self._raise_invalid_transition,
+        )
         await self._sessions.put(session)
-        return True
+        if session.status is SessionStatus.FAILED:
+            await self._events.session_transition(
+                session.id,
+                session=session,
+                status=SessionStatus.FAILED,
+            )
+        return session.model_copy(deep=True)
 
-    async def auto_repair_attempts_used(self, session_id: str) -> int:
-        """Return the durable count of auto-repair attempts consumed."""
+    async def commit_orchestrator_decision(
+        self,
+        session_id: str,
+        decision: OrchestratorDecision,
+        *,
+        completion_gate_result: GateResult | None = None,
+        expected_session_version: int | None = None,
+    ) -> RuntimeSession:
+        """Apply one orchestrator decision and its fact in a single put.
+
+        Any refusal raises before the put, so a refused decision writes
+        nothing; its round was already consumed by ``reserve_decision_round``.
+        """
 
         session = await self.get_session(session_id)
-        return session.auto_repair_attempts_used
+        if (
+            expected_session_version is not None
+            and session.version != expected_session_version
+        ):
+            raise SessionStoreConflictError(
+                f"session {session_id!r} changed after decision preview: "
+                f"expected={expected_session_version}, stored={session.version}"
+            )
+        now = _now()
+        applied = decision_bookkeeping.admit_decision(session, decision)
+        gate_decision: GateDecision | None = None
+        gate_node: NodeState | None = None
+        gate_attempt: NodeAttempt | None = None
+        gate: Gate | None = None
+        reason = ""
+        if applied.gate_input is not None:
+            gate, gate_node = gate_bookkeeping.find_gate(
+                session, applied.gate_input.gate_id
+            )
+            gate_attempt = gate_node.latest_attempt()
+            if gate_attempt is None or gate.decision is not None:
+                raise OrchestratorDecisionRefusedError("gate is not pending a decision")
+            gate_decision = self._gate_decision_from_input(gate, applied.gate_input)
+            reason = self._apply_gate_decision(
+                session, gate_node, gate_attempt, gate, gate_decision, now=now
+            )
+        if decision.revision is not None:
+            admission = self._goal_workflow_admission
+            if admission is None:
+                raise ValueError("goal workflow admission is not configured")
+            try:
+                admission(decision.revision)
+                validate_workflow_blueprint(decision.revision.blueprint)
+            except WorkflowAdmissionError as exc:
+                raise OrchestratorDecisionRefusedError(str(exc)) from exc
+            if decision.revision.goal != session.goal:
+                raise OrchestratorDecisionRefusedError(
+                    "orchestrator revision cannot change the session goal"
+                )
+            self._apply_workflow_revision(
+                session,
+                WorkflowRevision(
+                    expected_base_digest=decision.expected_base_digest,
+                    revised_blueprint=decision.revision.blueprint,
+                    reason=decision.reason,
+                    feedback_refs=decision.feedback_refs,
+                ),
+                goal_plan_annotations=decision.revision.plan_annotations,
+            )
+        decision_bookkeeping.check_resolution_effect(session, decision)
+        if decision.complete is not None:
+            if completion_gate_result is None:
+                raise OrchestratorDecisionRefusedError("complete requires its session gate result")
+            self._apply_session_completion(
+                session, decision.complete, completion_gate_result, now=now
+            )
+        decision_bookkeeping.record_fact(
+            session,
+            decision,
+            kind=applied.kind,
+            gate_decision_id=gate_decision.id if gate_decision is not None else None,
+            node_key=gate_node.key if gate_node is not None else None,
+            now=now,
+        )
+        session.updated_at = now
+        await self._sessions.put(session)
+        if (
+            gate_decision is not None
+            and gate_node is not None
+            and gate_attempt is not None
+            and gate is not None
+        ):
+            await self._emit_gate_decision_commit(
+                session,
+                gate_node,
+                gate_attempt,
+                gate,
+                gate_decision,
+                reason=reason,
+            )
+        if decision.complete is not None:
+            await self._events.session_transition(
+                session.id,
+                session=session,
+                status=SessionStatus.COMPLETED,
+            )
+        return session.model_copy(deep=True)
 
     # ---- idempotency ledger (durable, control-owned) ----------------------
 
@@ -1555,10 +1692,10 @@ class SessionService:
         durable_gate: Gate | None = None
         released_lease_owner = attempt.lease_owner
         if gate_result.disposition is GateDisposition.SAFETY_HALT:
-            if gate_result.verdict in {
-                GateVerdict.REQUIRES_DECISION,
-                GateVerdict.NOT_PROVEN,
-            }:
+            if (
+                gate_route(gate_result, session.orchestration)
+                is not GateRoute.LEGALITY_FAILED
+            ):
                 durable_gate = gate_bookkeeping.record_gate(
                     node,
                     result=gate_result,
@@ -1682,6 +1819,27 @@ class SessionService:
                 )
             return session.model_copy(deep=True)
 
+        if session.orchestration is SessionOrchestration.AUTONOMOUS:
+            raise InvalidTransitionError(
+                "autonomous session completes only with an admitted orchestrator decision"
+            )
+        self._apply_session_completion(session, proposal, gate_result, now=_now())
+        await self._sessions.put(session)
+        await self._events.session_transition(
+            session.id,
+            session=session,
+            status=SessionStatus.COMPLETED,
+        )
+        return session.model_copy(deep=True)
+
+    def _apply_session_completion(
+        self,
+        session: RuntimeSession,
+        proposal: SessionTransitionProposal,
+        gate_result: GateResult,
+        *,
+        now: datetime,
+    ) -> None:
         self._validate_session_transition_proposal(session, proposal)
         if (
             not isinstance(gate_result.subject, SessionGateSubject)
@@ -1689,7 +1847,6 @@ class SessionService:
             or gate_result.subject.proposal != proposal
             or gate_result.proposal_digest != proposal.canonical_digest()
             or gate_result.gate_policy != BUILTIN_SESSION_TRANSITION_POLICY
-            or gate_result.verdict is not GateVerdict.PASS
             or gate_result.disposition is not GateDisposition.AUTHORIZE_PROPOSAL
         ):
             raise InvalidTransitionError(
@@ -1710,20 +1867,12 @@ class SessionService:
             authorization=authorization,
         )
         session.summary_output = dict(proposal.summary)
-        now = _now()
         session_lifecycle.transition_session(
             session,
             SessionStatus.COMPLETED,
             now=now,
             invalid_transition=self._raise_invalid_transition,
         )
-        await self._sessions.put(session)
-        await self._events.session_transition(
-            session.id,
-            session=session,
-            status=SessionStatus.COMPLETED,
-        )
-        return session.model_copy(deep=True)
 
     def _validate_session_transition_proposal(
         self,
@@ -1931,8 +2080,21 @@ class SessionService:
             raise InvalidTransitionError("gate decision requires a pending node")
         if gate.result.disposition is not GateDisposition.SAFETY_HALT:
             raise InvalidTransitionError("gate decision must target a safety halt")
-        if gate.result.verdict is GateVerdict.BLOCK:
-            raise InvalidTransitionError("BLOCK GateResult cannot await a decision")
+        if gate_route(gate.result, session.orchestration) is GateRoute.LEGALITY_FAILED:
+            raise InvalidTransitionError("a failed legality check cannot await a decision")
+        accepted = decision.payload.get("accepted_checks", [])
+        if not isinstance(accepted, list) or not all(
+            isinstance(item, str) for item in accepted
+        ):
+            raise GateDecisionRefusedError("accepted_checks must be a list of check ids")
+        refusal = decision_refusal(
+            gate.result,
+            session.orchestration,
+            accept=decision.action is DecisionAction.APPROVE,
+            accepted_checks=accepted,
+        )
+        if refusal is not None:
+            raise GateDecisionRefusedError(refusal)
         if attempt.status is not AttemptStatus.RUNNING:
             raise InvalidTransitionError("gate decision execution is not running")
         if attempt.committed_gate_result != gate.result:
@@ -1994,14 +2156,14 @@ class SessionService:
     @staticmethod
     def _gate_failure_message(result: GateResult) -> str:
         halted = next(
-            (
-                item
-                for item in result.evaluator_results
-                if item.verdict is result.verdict
-            ),
-            result.evaluator_results[-1],
+            item
+            for item in result.evaluator_results
+            if item.status is not CheckStatus.PASSED
         )
-        return f"gate {halted.evaluator_ref} {result.verdict.value.upper()}"
+        return (
+            f"gate {halted.evaluator_ref} {halted.category.value} "
+            f"{halted.status.value}: {halted.reason_code}"
+        )
 
     async def _emit_execution_commit(
         self,
@@ -2024,7 +2186,7 @@ class SessionService:
                 node=node,
                 gate_id=gate.id,
                 gate_name=gate.name,
-                outcome=gate.outcome.value,
+                outcome=gate.halting_fact.status.value,
             )
             await self._events.node_transition(
                 session.id,

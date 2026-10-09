@@ -9,6 +9,7 @@ from hydramind.control import (
     BUILTIN_REQUIRED_GATE_POLICY,
     TaskContract,
 )
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.orchestration import PlanTaskSpec
 
 
@@ -31,7 +32,7 @@ def test_planner_config_cannot_override_framework_owned_policy() -> None:
         config={"gate_policy": BUILTIN_NO_GATE_POLICY.model_dump(mode="json")},
     )
 
-    with pytest.raises(ValueError, match="shadows reserved typed field"):
+    with pytest.raises(WorkflowAdmissionError, match="shadows reserved typed field"):
         task.to_workflow_node()
 
 
@@ -45,5 +46,5 @@ def test_goal_recovery_rejects_gate_policy_drift() -> None:
         update={"gate_policy": BUILTIN_NO_GATE_POLICY}
     )
 
-    with pytest.raises(ValueError, match="gate_policy does not match"):
+    with pytest.raises(WorkflowAdmissionError, match="gate_policy does not match"):
         PlanTaskSpec.from_workflow_node(node)

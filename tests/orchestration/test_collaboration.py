@@ -22,6 +22,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.interaction_state import durable_interaction_id, durable_message_id
+from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
@@ -209,7 +210,7 @@ async def _wired_team_request(
         workflow=workflow,
         emitter=emitter,
     )
-    session = await agent.start_session()
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     trace_id = "trace"
     execution = await control.open_node_execution(
         session.id,

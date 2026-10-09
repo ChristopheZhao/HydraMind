@@ -34,18 +34,21 @@ from hydramind.control import (
     ExecutionLeaseError,
     ExecutionLeaseMode,
     FailureCategory,
+    GoalWorkflowProposal,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
     ProposedStateTransition,
     ProposedTransitionKind,
     SessionService,
+    SessionStatus,
     SessionStoreConflictError,
     WorkflowBlueprint,
     WorkflowNodeSpec,
     durable_interaction_id,
 )
 from hydramind.control.interaction_state import TurnStatus
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import validate_workflow_blueprint
 from hydramind.gating import GateRegistry
 from hydramind.governance import (
@@ -79,6 +82,7 @@ from hydramind.observability import (
     ObservationEvent,
     ObservationEventKind,
 )
+from tests.goal_control import goal_execution_profile
 
 # ---- shared report builders -------------------------------------------------
 
@@ -269,12 +273,25 @@ async def test_negative_c_duplicate_delivery_is_idempotent() -> None:
     mem_entries = await store.scan(MemoryScope.AGENT, "writer")
     assert len(mem_entries) == 1
 
-    # (c-repair) durable repair budget caps reservations across re-deliveries.
-    service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_single_node_workflow())
-    assert await service.reserve_auto_repair_attempt(session.id, max_attempts=1)
-    assert not await service.reserve_auto_repair_attempt(session.id, max_attempts=1)
-    assert await service.auto_repair_attempts_used(session.id) == 1
+    # (c-repair) durable decision budget caps reservations across re-deliveries.
+    service = SessionService(
+        InMemorySessionStore(), goal_workflow_admission=lambda _proposal: None
+    )
+    budgeted = await service.create_goal_session(
+        GoalWorkflowProposal(goal={"objective": "budget"}, blueprint=_single_node_workflow()),
+        orchestration=SessionOrchestration.AUTONOMOUS,
+        effective_execution_profile=goal_execution_profile().model_copy(
+            update={"max_decision_rounds": 2}
+        ),
+    )
+    await service.mark_session_running(budgeted.id)
+    assert (await service.reserve_decision_round(budgeted.id)).decision_rounds_used == 2
+    replayed = await service.reserve_decision_round(budgeted.id)
+    assert replayed.decision_rounds_used == 2
+    assert replayed.status is SessionStatus.FAILED
+    session = await service.create_session(
+        _single_node_workflow(), orchestration=SessionOrchestration.DECLARED
+    )
 
     # (c-interaction) replayed interaction turn is not double-appended.
     def _record(record_id: str) -> InteractionLogRecord:
@@ -326,7 +343,7 @@ async def test_negative_d_crash_resumes_from_durable_state() -> None:
             profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_team_node_workflow())
+    session = await service.create_session(_team_node_workflow(), orchestration=SessionOrchestration.DECLARED)
     interaction_id = durable_interaction_id(session.id, "work")
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")
@@ -446,7 +463,7 @@ async def test_negative_e_multi_worker_does_not_corrupt_state() -> None:
     store = InMemorySessionStore()
     service = SessionService(store)
     control = ControlPlane(service)
-    session = await service.create_session(_single_node_workflow())
+    session = await service.create_session(_single_node_workflow(), orchestration=SessionOrchestration.DECLARED)
 
     # --- 1. node-lease ownership: second grant loses ---
     attempt = await control.open_node_execution(

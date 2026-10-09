@@ -18,6 +18,8 @@ from hydramind.control import (
     AgentReport,
     ArtifactVerificationEvidence,
     AttemptStatus,
+    CheckCategory,
+    CheckStatus,
     CommittedNodeTransitionRef,
     ControlPlane,
     DecisionAction,
@@ -33,7 +35,6 @@ from hydramind.control import (
     GateEvaluatorResult,
     GatePolicyMode,
     GateResult,
-    GateVerdict,
     InMemorySessionStore,
     NodeGatePolicy,
     NodeState,
@@ -55,11 +56,11 @@ from hydramind.control import (
     WorkflowNodeSpec,
     WorkflowRevision,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import expected_verifier_profile
 from hydramind.gating import (
     GateContract,
     GateRegistry,
-    GateSeverity,
     VerifierFeedbackEvaluator,
 )
 
@@ -147,7 +148,7 @@ def _session_completion_proposal(
 @pytest.fixture
 async def setup() -> tuple[SessionService, RuntimeSession]:
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_single_node_blueprint())
+    session = await service.create_session(_single_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     return service, session
 
 
@@ -305,17 +306,16 @@ def _no_gate_fn():
 
 
 class _StaticGateEvaluator:
-    def __init__(self, *, name: str, verdict: GateVerdict) -> None:
+    def __init__(
+        self,
+        *,
+        name: str,
+        status: CheckStatus,
+        category: CheckCategory = CheckCategory.DELIVERY,
+    ) -> None:
         self.name = name
-        self.verdict = verdict
-        self.contract = GateContract(
-            ref=f"test.gate.{name}",
-            severity=(
-                GateSeverity.BLOCKING
-                if verdict is GateVerdict.BLOCK
-                else GateSeverity.ADVISORY
-            ),
-        )
+        self.status = status
+        self.contract = GateContract(ref=f"test.gate.{name}", category=category)
 
     async def evaluate(
         self,
@@ -329,8 +329,9 @@ class _StaticGateEvaluator:
             contract_ref=self.contract.ref,
             contract_version=self.contract.version,
             contract_digest=self.contract.digest,
-            verdict=self.verdict,
-            reason_code=f"test_{self.verdict.value}",
+            category=self.contract.category,
+            status=self.status,
+            reason_code=f"test_{self.contract.category.value}_{self.status.value}",
         )
 
 
@@ -347,15 +348,17 @@ def _policy_for(registry: GateRegistry) -> NodeGatePolicy:
 async def _gated_setup(
     *,
     name: str,
-    verdict: GateVerdict,
+    status: CheckStatus,
+    category: CheckCategory = CheckCategory.DELIVERY,
 ) -> tuple[SessionService, RuntimeSession, ControlPlane]:
     service = SessionService(InMemorySessionStore())
     registry = GateRegistry(
-        [_StaticGateEvaluator(name=name, verdict=verdict)],
+        [_StaticGateEvaluator(name=name, status=status, category=category)],
         profile_ref=f"test.gate-profile.{name}",
     )
     session = await service.create_session(
-        _single_node_blueprint(_policy_for(registry))
+        _single_node_blueprint(_policy_for(registry)),
+        orchestration=SessionOrchestration.DECLARED,
     )
     return service, session, ControlPlane(service, gate_fn=registry.to_gate_fn())
 
@@ -380,7 +383,8 @@ async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() 
                     },
                 ),
             ),
-        )
+        ),
+        orchestration=SessionOrchestration.DECLARED,
     )
     plane = ControlPlane(
         service,
@@ -520,11 +524,12 @@ async def test_s3_red_gate_decision_and_transition_are_one_commit(
 
     monkeypatch.setattr(service._sessions, "put", fail_commit)
     with pytest.raises(RuntimeError, match="injected apply failure"):
+        # The missing gate callable is unverifiable (R2): redo is admissible.
         await plane.apply_decision(
             session.id,
             GateDecisionInput(
                 gate_id=pending.gate.id,
-                action=DecisionAction.APPROVE,
+                action=DecisionAction.REVISE,
                 actor="reviewer",
             ),
         )
@@ -579,8 +584,8 @@ async def test_gate_evaluation_is_bound_to_exact_session_version(
 @pytest.mark.asyncio
 async def test_cross_occurrence_gate_result_is_zero_pollution() -> None:
     service = SessionService(InMemorySessionStore())
-    first = await service.create_session(_single_node_blueprint())
-    second = await service.create_session(_single_node_blueprint())
+    first = await service.create_session(_single_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
+    second = await service.create_session(_single_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=_no_gate_fn())
     first_outcome = await _episode_for_report(
         plane,
@@ -858,10 +863,10 @@ async def test_expired_execution_lease_rejects_late_report(
 
 
 @pytest.mark.asyncio
-async def test_gate_requires_decision_awaits() -> None:
+async def test_declared_delivery_failure_awaits_human() -> None:
     service, session, plane = await _gated_setup(
         name="manual_review",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     decision = await _consume_report(
         plane,
@@ -882,7 +887,7 @@ async def test_gate_requires_decision_awaits() -> None:
 async def test_gate_pass_advances_node() -> None:
     _, session, plane = await _gated_setup(
         name="ok",
-        verdict=GateVerdict.PASS,
+        status=CheckStatus.PASSED,
     )
     decision = await _consume_report(
         plane,
@@ -897,7 +902,8 @@ async def test_gate_pass_advances_node() -> None:
 async def test_gate_block_fails_session() -> None:
     service, session, plane = await _gated_setup(
         name="policy",
-        verdict=GateVerdict.BLOCK,
+        status=CheckStatus.FAILED,
+        category=CheckCategory.LEGALITY,
     )
     decision = await _consume_report(
         plane,
@@ -912,7 +918,7 @@ async def test_gate_block_fails_session() -> None:
 async def test_apply_decision_revise_returns_node_to_queued() -> None:
     service, session, plane = await _gated_setup(
         name="rev",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     first = await _consume_report(
         plane,
@@ -939,7 +945,7 @@ async def test_apply_decision_revise_returns_node_to_queued() -> None:
 async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
     service, session, plane = await _gated_setup(
         name="stable_decision",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     pending = await _consume_report(
         plane,
@@ -952,6 +958,7 @@ async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
         gate_id=pending.gate.id,
         action=DecisionAction.APPROVE,
         actor="reviewer",
+        payload={"accepted_checks": ["stable_decision"]},
         created_at=datetime(2026, 7, 23, tzinfo=UTC),
     )
 
@@ -1017,7 +1024,7 @@ async def test_approve_executes_original_non_complete_proposal(
 ) -> None:
     service, session, plane = await _gated_setup(
         name=f"approve_{proposal_kind.value}",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     execution = await plane.open_node_execution(
         session.id,
@@ -1057,6 +1064,7 @@ async def test_approve_executes_original_non_complete_proposal(
             gate_id=pending.gate.id,
             action=DecisionAction.APPROVE,
             actor="reviewer",
+            payload={"accepted_checks": [f"approve_{proposal_kind.value}"]},
         ),
     )
 
@@ -1076,7 +1084,7 @@ async def test_apply_decision_approve_records_node_but_not_session_completion() 
     records session completion (ADR-0008)."""
     service, session, plane = await _gated_setup(
         name="approve_me",
-        verdict=GateVerdict.REQUIRES_DECISION,
+        status=CheckStatus.FAILED,
     )
     first = await _consume_report(
         plane,
@@ -1086,7 +1094,11 @@ async def test_apply_decision_approve_records_node_but_not_session_completion() 
 
     final = await plane.apply_decision(
         session.id,
-        GateDecisionInput(gate_id=first.gate.id, action=DecisionAction.APPROVE),
+        GateDecisionInput(
+            gate_id=first.gate.id,
+            action=DecisionAction.APPROVE,
+            payload={"accepted_checks": ["approve_me"]},
+        ),
     )
     assert final.kind is RuntimeDecisionKind.CONTINUE
     s = await service.get_session(session.id)
@@ -1122,7 +1134,7 @@ async def test_agent_error_fails_session(
 @pytest.mark.asyncio
 async def test_multi_node_session_waits_for_all_nodes() -> None:
     service = SessionService(InMemorySessionStore())
-    session = await service.create_session(_two_node_blueprint())
+    session = await service.create_session(_two_node_blueprint(), orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=_no_gate_fn())
 
     first = await _consume_report(
@@ -1214,7 +1226,7 @@ async def test_agent_report_persists_verifier_feedback(
 async def test_control_plane_applies_workflow_revision() -> None:
     service = SessionService(InMemorySessionStore())
     current = _two_node_blueprint()
-    session = await service.create_session(current)
+    session = await service.create_session(current, orchestration=SessionOrchestration.DECLARED)
     plane = ControlPlane(service, gate_fn=_no_gate_fn())
 
     await _consume_report(

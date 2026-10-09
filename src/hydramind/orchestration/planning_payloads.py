@@ -7,13 +7,16 @@ import re
 import uuid
 from typing import Any
 
-from hydramind.control import TaskContract
-from hydramind.control.workflow_contract import NodeExecutionMode
+from pydantic import ValidationError
+
+from hydramind.control import NodeResolution, TaskContract
+from hydramind.control.workflow_contract import NodeExecutionMode, WorkflowAdmissionError
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
     GoalSpec,
     PlanDelta,
+    PlannerOutputError,
     PlanTaskSpec,
     admit_goal_plan,
 )
@@ -24,7 +27,7 @@ PLANNER_REPAIR_MAX_CHARS = 12000
 def strict_json_object(content: str) -> dict[str, Any]:
     text = content.strip()
     if not text:
-        raise ValueError("planner returned non-JSON content: empty response")
+        raise PlannerOutputError("planner returned non-JSON content: empty response")
     last_error: json.JSONDecodeError | None = None
     try:
         payload = json.loads(text)
@@ -32,13 +35,13 @@ def strict_json_object(content: str) -> dict[str, Any]:
         last_error = exc
     else:
         if not isinstance(payload, dict):
-            raise ValueError("planner response must be a JSON object")
+            raise PlannerOutputError("planner response must be a JSON object")
         return payload
     extracted = embedded_json_object(text)
     if extracted is not None:
         return extracted
     reason = last_error.msg if last_error is not None else "Expecting value"
-    raise ValueError(f"planner returned non-JSON content: {reason}")
+    raise PlannerOutputError(f"planner returned non-JSON content: {reason}")
 
 
 def embedded_json_object(content: str) -> dict[str, Any] | None:
@@ -77,22 +80,25 @@ def execution_plan_from_payload(
 ) -> ExecutionPlan:
     raw_tasks = payload.get("tasks")
     if not isinstance(raw_tasks, list) or not raw_tasks:
-        raise ValueError("planner response must include a non-empty tasks list")
+        raise PlannerOutputError("planner response must include a non-empty tasks list")
     tasks = tuple(task_from_payload(item, goal=goal) for item in raw_tasks)
     name = _optional_string(payload.get("name"), owner="planner plan name")
     rationale = _optional_string(
         payload.get("rationale"), owner="planner plan rationale"
     )
-    return admit_goal_plan(
-        ExecutionPlan(
-            name=name or plan_name(goal.objective),
-            goal=goal,
-            tasks=tasks,
-            rationale=rationale or "model planner",
-            metadata={"planner": "model"},
-        ),
-        expected_goal=goal,
-    )
+    try:
+        return admit_goal_plan(
+            ExecutionPlan(
+                name=name or plan_name(goal.objective),
+                goal=goal,
+                tasks=tasks,
+                rationale=rationale or "model planner",
+                metadata={"planner": "model"},
+            ),
+            expected_goal=goal,
+        )
+    except (ValidationError, WorkflowAdmissionError) as exc:
+        raise PlannerOutputError(str(exc)) from exc
 
 
 def plan_delta_from_payload(
@@ -106,18 +112,46 @@ def plan_delta_from_payload(
     )
     remove_task_keys = string_tuple(payload.get("remove_task_keys"))
     feedback_refs = string_tuple(payload.get("feedback_refs")) or feedback
-    return PlanDelta(
-        add_tasks=add_tasks,
-        update_tasks=update_tasks,
-        remove_task_keys=remove_task_keys,
-        rationale=(
-            _optional_string(
-                payload.get("rationale"), owner="planner delta rationale"
-            )
-            or "model planner delta"
-        ),
-        feedback_refs=feedback_refs,
+    rationale = (
+        _optional_string(payload.get("rationale"), owner="planner delta rationale")
+        or "model planner delta"
     )
+    complete = _optional_bool(payload.get("complete"), owner="planner delta complete")
+    resolution = _resolution_from_payload(payload.get("resolution"))
+    accepted_checks = string_tuple(payload.get("accepted_checks"))
+    try:
+        return PlanDelta(
+            add_tasks=add_tasks,
+            update_tasks=update_tasks,
+            remove_task_keys=remove_task_keys,
+            rationale=rationale,
+            feedback_refs=feedback_refs,
+            complete=complete,
+            resolution=resolution,
+            accepted_checks=accepted_checks,
+        )
+    except ValidationError as exc:
+        raise PlannerOutputError(f"planner delta is invalid: {exc}") from exc
+
+
+def _optional_bool(raw: Any, *, owner: str) -> bool:
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise PlannerOutputError(f"{owner} must be a boolean")
+    return raw
+
+
+def _resolution_from_payload(raw: Any) -> NodeResolution | None:
+    if raw is None:
+        return None
+    try:
+        return NodeResolution(raw)
+    except ValueError as exc:
+        allowed = "|".join(item.value for item in NodeResolution)
+        raise PlannerOutputError(
+            f"planner delta resolution must be one of {allowed}"
+        ) from exc
 
 
 def task_list_from_payload(
@@ -128,53 +162,63 @@ def task_list_from_payload(
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise ValueError("planner task list fields must be arrays")
+        raise PlannerOutputError("planner task list fields must be arrays")
     return tuple(task_from_payload(item, goal=goal) for item in raw)
 
 
 def task_from_payload(raw: Any, *, goal: GoalSpec) -> PlanTaskSpec:
     if not isinstance(raw, dict):
-        raise ValueError("planner tasks must be JSON objects")
+        raise PlannerOutputError("planner tasks must be JSON objects")
     key = _optional_string(raw.get("key"), owner="planner task key").strip()
     if not key:
-        raise ValueError("planner task key must not be empty")
+        raise PlannerOutputError("planner task key must not be empty")
     tools = string_tuple(raw.get("tools"))
     if "contract" in raw:
-        raise ValueError(
+        raise PlannerOutputError(
             "planner task contract must use advertised typed task fields, not a nested contract"
         )
-    contract = TaskContract(
-        objective=_optional_string(
-            raw.get("objective"), owner=f"task {key!r} objective"
-        ),
-        acceptance_criteria=string_tuple(raw.get("acceptance_criteria")),
-        expected_artifacts=string_tuple(raw.get("expected_artifacts")),
-        negative_cases=string_tuple(raw.get("negative_cases")),
-        verifier_refs=string_tuple(raw.get("verifier_refs")),
-    )
+    objective = _optional_string(raw.get("objective"), owner=f"task {key!r} objective")
+    acceptance_criteria = string_tuple(raw.get("acceptance_criteria"))
+    expected_artifacts = string_tuple(raw.get("expected_artifacts"))
+    negative_cases = string_tuple(raw.get("negative_cases"))
+    verifier_refs = string_tuple(raw.get("verifier_refs"))
     config = raw.get("config")
     if config is not None and not isinstance(config, dict):
-        raise ValueError(f"task {key!r} config must be an object")
+        raise PlannerOutputError(f"task {key!r} config must be an object")
     agent = agent_from_payload(raw.get("agent"), task_key=key)
     team = team_from_payload(raw.get("team"), task_key=key)
-    return PlanTaskSpec(
-        key=key,
-        role=_required_string(raw.get("role"), owner=f"task {key!r} role"),
-        description=_optional_string(
-            raw.get("description"), owner=f"task {key!r} description"
-        ),
-        agent=agent,
-        team=team,
-        requires=string_tuple(raw.get("requires")),
-        contract=contract,
-        tools=tools,
-        execution_mode=_execution_mode(raw.get("execution_mode"), task_key=key),
-        goal_quality_target=_strict_bool(
-            raw.get("goal_quality_target", False),
-            owner=f"task {key!r} goal_quality_target",
-        ),
-        config=dict(config) if isinstance(config, dict) else {},
+    role = _required_string(raw.get("role"), owner=f"task {key!r} role")
+    description = _optional_string(
+        raw.get("description"), owner=f"task {key!r} description"
     )
+    requires = string_tuple(raw.get("requires"))
+    execution_mode = _execution_mode(raw.get("execution_mode"), task_key=key)
+    goal_quality_target = _strict_bool(
+        raw.get("goal_quality_target", False),
+        owner=f"task {key!r} goal_quality_target",
+    )
+    try:
+        return PlanTaskSpec(
+            key=key,
+            role=role,
+            description=description,
+            agent=agent,
+            team=team,
+            requires=requires,
+            contract=TaskContract(
+                objective=objective,
+                acceptance_criteria=acceptance_criteria,
+                expected_artifacts=expected_artifacts,
+                negative_cases=negative_cases,
+                verifier_refs=verifier_refs,
+            ),
+            tools=tools,
+            execution_mode=execution_mode,
+            goal_quality_target=goal_quality_target,
+            config=dict(config) if isinstance(config, dict) else {},
+        )
+    except ValidationError as exc:
+        raise PlannerOutputError(f"task {key!r} is invalid: {exc}") from exc
 
 
 def agent_from_payload(raw: Any, *, task_key: str) -> AgentSpec | None:
@@ -182,8 +226,10 @@ def agent_from_payload(raw: Any, *, task_key: str) -> AgentSpec | None:
         return None
     try:
         return AgentSpec.model_validate_json(json.dumps(raw), strict=True)
-    except ValueError as exc:
-        raise ValueError(f"task {task_key!r} has invalid agent spec: {exc}") from exc
+    except ValidationError as exc:
+        raise PlannerOutputError(
+            f"task {task_key!r} has invalid agent spec: {exc}"
+        ) from exc
 
 
 def team_from_payload(raw: Any, *, task_key: str) -> TeamSpec | None:
@@ -200,12 +246,14 @@ def team_from_payload(raw: Any, *, task_key: str) -> TeamSpec | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise ValueError(f"task {task_key!r} team must be an object")
+        raise PlannerOutputError(f"task {task_key!r} team must be an object")
     _require_explicit_protocol(raw.get("protocol"), task_key=task_key)
     try:
         return TeamSpec.model_validate_json(json.dumps(raw), strict=True)
-    except ValueError as exc:
-        raise ValueError(f"task {task_key!r} has invalid team spec: {exc}") from exc
+    except ValidationError as exc:
+        raise PlannerOutputError(
+            f"task {task_key!r} has invalid team spec: {exc}"
+        ) from exc
 
 
 _REQUIRED_PROTOCOL_FIELDS = ("orchestration", "mode", "topology", "aggregation", "arbitration")
@@ -213,15 +261,15 @@ _REQUIRED_PROTOCOL_FIELDS = ("orchestration", "mode", "topology", "aggregation",
 
 def _require_explicit_protocol(raw: Any, *, task_key: str) -> None:
     if raw is None:
-        raise ValueError(
+        raise PlannerOutputError(
             f"task {task_key!r} team is missing protocol; a planner team must declare "
             "protocol.orchestration, mode, topology, aggregation and arbitration explicitly"
         )
     if not isinstance(raw, dict):
-        raise ValueError(f"task {task_key!r} team protocol must be an object")
+        raise PlannerOutputError(f"task {task_key!r} team protocol must be an object")
     missing = [field for field in _REQUIRED_PROTOCOL_FIELDS if raw.get(field) is None]
     if missing:
-        raise ValueError(
+        raise PlannerOutputError(
             f"task {task_key!r} team protocol is missing explicit field(s): {missing}"
         )
 
@@ -235,31 +283,31 @@ def string_tuple(raw: Any) -> tuple[str, ...]:
         values: list[str] = []
         for index, item in enumerate(raw):
             if not isinstance(item, str):
-                raise ValueError(f"planner list item {index} must be a string")
+                raise PlannerOutputError(f"planner list item {index} must be a string")
             values.append(item)
         return tuple(values)
-    raise ValueError("planner list fields must be strings or arrays")
+    raise PlannerOutputError("planner list fields must be strings or arrays")
 
 
 def _execution_mode(raw: Any, *, task_key: str) -> NodeExecutionMode:
     valid = "|".join(mode.value for mode in NodeExecutionMode)
     if raw is None:
-        raise ValueError(
+        raise PlannerOutputError(
             f"task {task_key!r} is missing execution_mode; expected one of {valid}"
         )
     if not isinstance(raw, str):
-        raise ValueError(f"task {task_key!r} execution_mode must be a string")
+        raise PlannerOutputError(f"task {task_key!r} execution_mode must be a string")
     try:
         return NodeExecutionMode(raw)
     except ValueError as exc:
-        raise ValueError(
+        raise PlannerOutputError(
             f"task {task_key!r} execution_mode {raw!r} is invalid; expected {valid}"
         ) from exc
 
 
 def _strict_bool(raw: Any, *, owner: str) -> bool:
     if not isinstance(raw, bool):
-        raise ValueError(f"{owner} must be a boolean")
+        raise PlannerOutputError(f"{owner} must be a boolean")
     return raw
 
 
@@ -267,12 +315,12 @@ def _required_string(raw: Any, *, owner: str) -> str:
     """A model-output field that must be stated: absent or blank is not defaulted."""
 
     if raw is None:
-        raise ValueError(f"{owner} is required")
+        raise PlannerOutputError(f"{owner} is required")
     if not isinstance(raw, str):
-        raise ValueError(f"{owner} must be a string")
+        raise PlannerOutputError(f"{owner} must be a string")
     text = raw.strip()
     if not text:
-        raise ValueError(f"{owner} must not be empty")
+        raise PlannerOutputError(f"{owner} must not be empty")
     return text
 
 
@@ -280,5 +328,5 @@ def _optional_string(raw: Any, *, owner: str) -> str:
     if raw is None:
         return ""
     if not isinstance(raw, str):
-        raise ValueError(f"{owner} must be a string")
+        raise PlannerOutputError(f"{owner} must be a string")
     return raw

@@ -86,8 +86,11 @@ loop step 1..max_steps:
 The loop is intentionally simple: ready-node scheduling, one harness episode per
 node, one control commit per episode. DAG exhaustion is an Orchestrator decision,
 but not a direct state write: the typed session proposal crosses the same gate
-authorization and atomic Control boundary. Replanning, branching, and parallel
-execution are P1+ — they extend this loop without changing its shape.
+authorization and atomic Control boundary. Branching and parallel
+execution are P1+ — they extend this loop without changing its shape. In an
+autonomous session the orchestrator replans at its ADR-0014 D5 decision points
+(no ready and no in-flight node, a declared delivery check failed, decision
+rounds near budget); see §7.1.
 
 ## 4. Topological Scheduling
 
@@ -138,19 +141,20 @@ Users can supply a custom `ReportBuilder` if their workflow needs richer parsing
 
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
-(artifact existence) → `ArtifactContainmentVerifierRunner` (artifact-root containment) —
-followed by the agent `SemanticArtifactVerifierRunner`, which is the default
-verify-good-enough decision-maker (it no-ops when the quality contract carries no
-`semantic_rubric`, keeping offline runs deterministic). The default stack order is
+(artifact existence) → `ArtifactContainmentVerifierRunner` (artifact-root containment).
+No model judgment is gate evidence (ADR-0015 D7): review is an MAS role — a review
+node the orchestrator plans (an ordinary node whose output returns to the orchestrator,
+which then redoes, replaces or accepts at its next decision point) or the orchestrator
+itself at its decision point. The default stack order is
 assembled at the runtime edge by `hydramind.runtime_verification`; `runtime.py`
 delegates to that boundary and does not own concrete verifier runner ordering. The
 rule-based content-quality verifier and the rule repair policy were removed in S97;
 verify-good-enough and repair are agent decisions. The quality contract on
-`TaskContract.quality_contract` (loaded via
-`--quality-contract <path.json>`) supplies the semantic rubric. The
-`VerifierFeedbackEvaluator` gate MECHANISM remains (authorization, not a decision); on a
-verifier-failure gate the orchestrator's planner (`revise_plan`) repairs,
-bounded only by a deterministic max-iterations safety guard.
+`TaskContract.quality_contract` (loaded via `--quality-contract <path.json>`) declares
+deterministic obligations only; it forbids unknown fields, so a declared
+`semantic_rubric` is refused at parsing, never silently dropped. The
+`VerifierFeedbackEvaluator` gate MECHANISM remains (check facts, not a decision); a
+failed delivery check is routed by Control's table (ADR-0015 D2).
 
 Direct OrchestratorAgent/GoalDrivenOrchestratorAgent construction does not implicitly
 install that default stack: verifier_runner=None means no configured proof producer.
@@ -160,14 +164,14 @@ snapshot as its expected_base_digest before Control mutation, retaining stale-ba
 rejection. Storage-only Control/SessionService admission validates implemented proof
 contracts without constructing runners. The configured-runner precondition belongs to
 these public runtime entries; it is not a new capability platform for arbitrary bare
-provider or ExplicitSubmitExecutionHarness calls. Recursive child execution retains
+provider or ExplicitSubmitExecutionHarness calls. Child execution inside a team node retains
 the admitted parent's configuration and existing Gate evidence boundary.
 
 Mandatory numeric/content thresholds and TaskContract acceptance_criteria/negative_cases
-currently have no producer and are rejected, never silently rewritten as semantic checks.
-GoalSpec constraints/success_criteria remain Agent planning inputs. Explicit semantic
-rubrics retain Agent judgment; mechanical admission only checks that declared obligations
-have an activated producer, and Gate still requires the resulting real proof.
+currently have no producer and are rejected, never silently rewritten.
+GoalSpec constraints/success_criteria remain Agent planning inputs. Mechanical admission
+only checks that declared obligations have an activated producer, and Gate still requires
+the resulting real proof.
 
 ## 7. Native MAS Collaboration
 
@@ -279,6 +283,22 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 - **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
   it may never fabricate a conclude (see ADR-0008 addendum).
 
+### 7.2 One orchestrator, two scope entry points
+
+There is one orchestrator identity (actor `orchestrator`; plan/revise calls still
+use the `planner` model route) with two entry points today: **session scope** — `ModelGoalPlanner.initial_plan` / `revise_plan`,
+each emitting one `orchestrator_planning_completed` event with usage; and **node
+scope** — the team turn of §7.1. A `revise_plan` triggered at a decision point (an orchestrator
+decision or a human REPLAN) receives typed, bounded `ReplanNodeFacts`
+(`orchestration/goal_repair.py`) read only from Control durable state: the gate's
+check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
+node-output summary that excludes the team wire payload, the durable
+`CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED trigger
+reads Control's route row (`RuntimeDecision.gate_route`, R3) and never re-derives it;
+an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying both scopes into one decision loop is ADR-0014 D1/D2
+(Accepted); it lands at M2 (node scope retires) and M3 (one substrate). Until M2 the
+node-scope turns of §7.1 do not consume session decision rounds.
+
 ## 8. Ownership Invariants
 
 1. The orchestrator does not write to `SessionStore`. Only `SessionService` does.
@@ -293,7 +313,6 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 ## 9. What's Out of P0
 
 - **Parallel node execution** — workflow nodes are scheduled one at a time in P0; concurrency is P1.
-- **Replanning** — orchestrator does not re-derive the blueprint; that's P2.
 - **Full protocol engine** — S53a/S53b establish typed native MAS specs and a
   collaboration executor bridge. Debate and arbitrated routing are not executed
   (DP-20260815-001); VOTE left the envelope as a mode (ADR-0013, WP4c).

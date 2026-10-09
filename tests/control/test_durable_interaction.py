@@ -32,6 +32,7 @@ from hydramind.control.interaction_state import (
     TurnStatus,
     durable_interaction_id,
 )
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.store import InMemorySessionStore
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
@@ -184,7 +185,7 @@ async def _make_control(store: Any, team: TeamSpec | None = None) -> tuple[Contr
             profile_version=BUILTIN_REQUIRED_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint(team))
+    session = await service.create_session(_blueprint(team), orchestration=SessionOrchestration.DECLARED)
     return control, service, session.id
 
 
@@ -393,7 +394,7 @@ async def test_team_result_cannot_complete_without_gated_child_facts() -> None:
         members=(AgentSpec(id="writer", role="writer"),),
         protocol={"topology": "pipeline"},
     )
-    session = await service.create_session(_blueprint(team))
+    session = await service.create_session(_blueprint(team), orchestration=SessionOrchestration.DECLARED)
     interaction_id = durable_interaction_id(session.id, NODE_KEY)
     parent = await control.open_node_execution(
         session.id,

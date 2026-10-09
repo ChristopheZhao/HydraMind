@@ -15,10 +15,9 @@ import pytest
 
 from hydramind.control import (
     GoalArtifactQualityContract,
-    SemanticRubric,
-    SemanticRubricCheck,
     TaskContract,
 )
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.orchestration import (
     ExecutionPlan,
     GoalSpec,
@@ -26,16 +25,15 @@ from hydramind.orchestration import (
     PlanDelta,
     PlanTaskSpec,
 )
-from hydramind.orchestration.planning_contracts import with_goal_quality_contract
+from hydramind.orchestration.planning_contracts import (
+    PlannerOutputError,
+    with_goal_quality_contract,
+)
 from hydramind.testing import MockProvider, ScriptedTurn
 
 
 def _quality() -> GoalArtifactQualityContract:
-    return GoalArtifactQualityContract(
-        semantic_rubric=SemanticRubric(checks=(
-            SemanticRubricCheck(name="clarity", description="Clear and well-supported report"),
-        )),
-    )
+    return GoalArtifactQualityContract(local_asset_refs_under_artifact_root=True)
 
 
 def _planner_for(
@@ -189,7 +187,7 @@ def test_goal_quality_contract_requires_explicit_task_binding() -> None:
         tasks=(PlanTaskSpec(key="write", role="writer"),),
     )
 
-    with pytest.raises(ValueError, match="explicit"):
+    with pytest.raises(WorkflowAdmissionError, match="explicit"):
         with_goal_quality_contract(plan)
 
 
@@ -200,7 +198,7 @@ def test_goal_expected_artifacts_require_explicit_task_contract() -> None:
         tasks=(PlanTaskSpec(key="write", role="writer"),),
     )
 
-    with pytest.raises(ValueError, match="explicit"):
+    with pytest.raises(PlannerOutputError, match="explicit"):
         plan.apply_delta(PlanDelta())
 
 
@@ -227,7 +225,7 @@ def test_goal_quality_target_must_own_goal_expected_artifacts() -> None:
         ),
     )
 
-    with pytest.raises(ValueError, match=r"quality target.*expected_artifacts"):
+    with pytest.raises(PlannerOutputError, match=r"quality target.*expected_artifacts"):
         plan.apply_delta(PlanDelta())
 
 
@@ -245,5 +243,5 @@ async def test_apply_delta_raises_when_removing_all_tasks_with_quality_contract(
         quality_target_key="write",
     ).initial_plan(goal)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(PlannerOutputError):
         plan.apply_delta(PlanDelta(remove_task_keys=("write",)))

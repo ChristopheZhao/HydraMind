@@ -21,7 +21,7 @@ Current multi-agent frameworks (LangGraph, AutoGen, CrewAI, Letta, ADK) bundle t
 
 - **Provider selection ≠ harness replacement.** Switching DeepSeek → Kimi → GLM is *model/provider routing*. Replacing the execution shell around the model — context/memory policy, tool loop, permissions, trace/evidence, budget/recovery, subagent strategy — is *harness replacement*. These are two distinct contracts: `LLMProvider`/`ModelProvider` vs `ExecutionHarness`.
 - **Agent–queue decoupling.** Workflow runtime state lives in a Source of Truth (`RuntimeSession`); the queue only schedules eligibility checks. No business logic in the worker pool.
-- **Gating as a first-class contract.** Quality gates, policy gates, human-in-loop gates are typed `GateContract` artifacts checked by `GateEvaluator` — not callback hooks bolted on later.
+- **Gates report facts; Control routes; agents and humans decide.** A gate runs declared deterministic checks and emits typed check facts plus one authorize / not-authorize conclusion. A non-authorized result is routed by a fixed Control table (ADR-0015). Quality review is an MAS role, a human decision is a declared decision point, and a timeout is a runtime fact — none of them is a gate.
 - **Layered single-ownership.** Orchestration / Control / Gating / Governance layers, with clear single-ownership of durable runtime-influencing state.
 
 ## Architecture (Layered MAS)
@@ -136,12 +136,12 @@ uv run hydramind worker once examples/short_video/workflow.yaml \
 
 HydraMind can run a **native multi-agent team** as a first-class workflow node.
 Declare a team in a node's `config.mas_team` (members, collaboration protocol,
-topology); the kernel scheduler drives the members as scheduled agent turns and
-a team member can emit tool calls to produce artifacts.
+topology); the orchestrator drives the members as scheduled agent turns (ADR-0013)
+and a team member can emit tool calls to produce artifacts.
 
 > This example runs on `--provider mock` + a recorded fixture, so it is a
 > **deterministic replay / plumbing regression**, not live-MAS acceptance. It
-> proves the kernel wiring threads scheduled turns and a tool-call artifact
+> proves the orchestration wiring threads scheduled turns and a tool-call artifact
 > reproducibly offline; it does **not** prove live multi-agent collaboration
 > quality (no model decides). Live-MAS acceptance is a separate Class 5 run and
 > must be recorded as not proven when live credentials or network are unavailable.
