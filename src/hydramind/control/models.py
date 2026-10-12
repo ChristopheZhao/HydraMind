@@ -36,10 +36,11 @@ from hydramind.control.gate_contracts import (
     NodeGatePolicy,
     canonical_contract_digest,
 )
+from hydramind.control.gate_routes import GateRoute
 from hydramind.control.interaction_state import DurableInteraction
 from hydramind.control.states import (
     AttemptStatus,
-    DecisionAction,
+    DecisionActorKind,
     EffectRequestStatus,
     ExecutionLeaseMode,
     NodeResolution,
@@ -58,6 +59,10 @@ def _utc_now() -> datetime:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def new_decision_id() -> str:
+    return _new_id("dec")
 
 
 class WorkflowNodeSpec(BaseModel):
@@ -293,13 +298,15 @@ NodeExecution = NodeAttempt
 
 
 class Gate(BaseModel):
-    """Durable wait/decision record around one immutable GateResult."""
+    """Durable stop record around one immutable GateResult.
+
+    Its decision, if any, is the session ``DecisionFact`` naming this gate.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     result: GateResult
     created_at: datetime = Field(default_factory=_utc_now)
-    decision: GateDecision | None = None
 
     @model_validator(mode="after")
     def _require_halt_result(self) -> Gate:
@@ -313,9 +320,16 @@ class Gate(BaseModel):
 
     @property
     def node_key(self) -> str:
+        return self._episode_subject().node_key
+
+    @property
+    def execution_id(self) -> str:
+        return self._episode_subject().execution_id
+
+    def _episode_subject(self) -> EpisodeGateSubject:
         if not isinstance(self.result.subject, EpisodeGateSubject):
             raise ValueError("durable node Gate cannot contain a session subject")
-        return self.result.subject.node_key
+        return self.result.subject
 
     @property
     def halting_fact(self) -> GateEvaluatorResult:
@@ -332,26 +346,11 @@ class Gate(BaseModel):
         return self.halting_fact.evaluator_ref
 
 
-class GateDecision(BaseModel):
-    """Immutable external decision bound to one gate result and proposal."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str = Field(default_factory=lambda: _new_id("dec"))
-    gate_result_id: str = Field(min_length=1)
-    original_proposal_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    action: DecisionAction
-    actor: str = Field(..., description="who decided: agent id, human id, or 'system'")
-    rationale: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=_utc_now)
-
-
 class TransitionAuthorizationSource(StrEnum):
     """The immutable Control fact that authorized one durable transition."""
 
     GATE_RESULT = "gate_result"
-    GATE_DECISION = "gate_decision"
+    DECISION = "decision"
 
 
 class TransitionAuthorizationScope(StrEnum):
@@ -363,7 +362,7 @@ class TransitionAuthorization(BaseModel):
     """Typed binding from one gate fact to one committed transition.
 
     Callers never provide this value. ``SessionService`` creates it only after
-    validating the referenced immutable result or decision against durable
+    validating the referenced immutable result or decision fact against durable
     session, node, execution, outcome, and proposal identity.
     """
 
@@ -385,7 +384,7 @@ class TransitionAuthorization(BaseModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
     )
-    gate_decision_id: str | None = None
+    decision_id: str | None = None
 
     @property
     def digest(self) -> str:
@@ -394,14 +393,12 @@ class TransitionAuthorization(BaseModel):
     @model_validator(mode="after")
     def _validate_source(self) -> TransitionAuthorization:
         if self.source is TransitionAuthorizationSource.GATE_RESULT:
-            if self.gate_decision_id is not None:
+            if self.decision_id is not None:
                 raise ValueError(
-                    "gate-result authorization cannot reference a gate decision"
+                    "gate-result authorization cannot reference a decision"
                 )
-        elif self.gate_decision_id is None:
-            raise ValueError(
-                "gate-decision authorization requires gate_decision_id"
-            )
+        elif self.decision_id is None:
+            raise ValueError("decision authorization requires decision_id")
         if self.scope is TransitionAuthorizationScope.NODE:
             if not self.node_key or not self.execution_id or not self.outcome_digest:
                 raise ValueError(
@@ -475,31 +472,62 @@ class IdempotencyRecord(BaseModel):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
-class OrchestratorDecisionFact(BaseModel):
-    """Durable session-level record of one admitted orchestrator decision.
+class DecisionFact(BaseModel):
+    """Durable session-level record of one applied decision (ADR-0015 D3).
 
     Written by Control in the same put as the blueprint change, gate
-    resolution or session transition it records (ADR-0014 D3a).
+    resolution or session transition it records (ADR-0014 D3a). Only an
+    orchestrator decision consumes a round; a human decision has none.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    id: str = Field(default_factory=lambda: _new_id("dec"), min_length=1)
+    actor_kind: DecisionActorKind
     actor: str = Field(min_length=1)
     kind: OrchestratorDecisionKind
-    round: int = Field(ge=1)
-    trigger: OrchestratorDecisionTrigger
+    round: int | None = Field(default=None, ge=1)
+    trigger: OrchestratorDecisionTrigger | None = None
     delta_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     base_workflow_digest: str | None = None
     result_workflow_digest: str
+    gate_id: str | None = None
+    route: GateRoute | None = None
+    proposal_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
     node_key: str | None = None
     resolution: NodeResolution | None = None
     accepted_checks: tuple[str, ...] = ()
-    gate_decision_id: str | None = None
+    reason: str = ""
     decided_at: datetime = Field(default_factory=_utc_now)
+
+    @model_validator(mode="after")
+    def _validate_shape(self) -> DecisionFact:
+        if self.actor_kind is DecisionActorKind.ORCHESTRATOR:
+            if self.round is None or self.trigger is None:
+                raise ValueError("orchestrator decision fact requires round and trigger")
+        else:
+            if self.round is not None or self.trigger is not None:
+                raise ValueError("human decision fact carries no round or trigger")
+            if self.kind is not OrchestratorDecisionKind.NO_CHANGE or self.resolution is None:
+                raise ValueError("human decision fact is a resolution without a plan change")
+        stop = (self.gate_id, self.route, self.proposal_digest, self.node_key)
+        if self.resolution is None:
+            if any(item is not None for item in stop):
+                raise ValueError("only a resolution names a stop")
+        elif any(item is None for item in stop):
+            raise ValueError("a resolution names its gate, route, proposal and node")
+        if self.accepted_checks and self.resolution is not NodeResolution.ACCEPT:
+            raise ValueError("only an accept names accepted checks")
+        return self
 
 
 class RuntimeSession(BaseModel):
     """Session-level Source of Truth. Mutated only by SessionService."""
+
+    model_config = ConfigDict(extra="forbid")
 
     id: str = Field(default_factory=lambda: _new_id("sess"))
     orchestration: SessionOrchestration
@@ -528,10 +556,10 @@ class RuntimeSession(BaseModel):
             "Only SessionService mutates this."
         ),
     )
-    orchestrator_decisions: list[OrchestratorDecisionFact] = Field(
+    decisions: list[DecisionFact] = Field(
         default_factory=list,
         description=(
-            "Admitted orchestrator decision facts, one per admitted round. "
+            "Applied decision facts (orchestrator rounds and human decisions). "
             "Only SessionService appends, in the same put as the change it records."
         ),
     )
@@ -572,18 +600,21 @@ class RuntimeSession(BaseModel):
         return max(0, profile.max_decision_rounds - self.decision_rounds_used)
 
 
-class GateDecisionInput(BaseModel):
-    """Caller-supplied decision applied to a pending gate."""
+class HumanDecision(BaseModel):
+    """A human's disposition of one stop, submitted to Control (ADR-0015 D3)."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    decision_id: str = Field(default_factory=lambda: _new_id("dec"))
-    gate_id: str
-    action: DecisionAction
-    actor: str = "system"
-    rationale: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=_utc_now)
+    decision_id: str = Field(default_factory=lambda: _new_id("dec"), min_length=1)
+    gate_id: str = Field(min_length=1)
+    resolution: NodeResolution
+    accepted_checks: tuple[str, ...] = ()
+    actor: str = Field(min_length=1)
+    reason: str = ""
+
+    @property
+    def content_digest(self) -> str:
+        return canonical_contract_digest(self.model_dump(mode="json"))
 
 
 class WorkflowRevision(BaseModel):
@@ -630,11 +661,8 @@ class OrchestratorDecision(BaseModel):
     gate_id: str | None = None
     resolution: NodeResolution | None = None
     accepted_checks: tuple[str, ...] = ()
-    human_decision: GateDecisionInput | None = None
     reason: str = ""
     feedback_refs: tuple[str, ...] = ()
 
 
-# Resolve forward references between Gate and GateDecision.
-Gate.model_rebuild()
 NodeAttempt.model_rebuild()

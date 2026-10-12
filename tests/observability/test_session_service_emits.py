@@ -9,14 +9,14 @@ from hydramind.control import (
     AgentReport,
     CommittedNodeTransitionRef,
     ControlPlane,
-    DecisionAction,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
     FailureCategory,
-    GateDecisionInput,
     GatePolicyMode,
+    HumanDecision,
     InMemorySessionStore,
     NodeGatePolicy,
+    NodeResolution,
     ProposedStateTransition,
     ProposedTransitionKind,
     SessionService,
@@ -340,13 +340,13 @@ async def test_gate_and_decision_emit_events() -> None:
     )
     pending = await plane.consume_execution_outcome(s.id, outcome)
     assert pending.gate is not None
-    await plane.apply_decision(
+    await plane.submit_decision(
         s.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=pending.gate.id,
-            action=DecisionAction.APPROVE,
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=(pending.gate.name,),
             actor="user-1",
-            payload={"accepted_checks": [pending.gate.name]},
         ),
     )
     kinds = obs.kinds()
@@ -355,7 +355,11 @@ async def test_gate_and_decision_emit_events() -> None:
     assert "decision_applied" in kinds
     decision_event = next(e for e in obs.events if e.kind.value == "decision_applied")
     assert decision_event.actor == "user-1"
-    assert decision_event.detail["action"] == "approve"
+    assert decision_event.detail["resolution"] == "accept"
+    assert decision_event.detail["actor_kind"] == "human"
+    assert decision_event.detail["route"] == "delivery_failed_declared"
+    stored = await service.get_session(s.id)
+    assert decision_event.detail["decision_id"] == stored.decisions[-1].id
     assert decision_event.trace_id == "trace-gate"
     assert decision_event.execution_id == execution.id
 

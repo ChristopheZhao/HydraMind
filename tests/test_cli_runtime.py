@@ -2112,8 +2112,8 @@ def test_runtime_goal_missing_artifact_is_resolved_by_orchestrator() -> None:
     gate = session.nodes["work"].latest_gate()
     assert gate is not None
     assert gate.name == "verifier_feedback"
-    assert gate.decision is not None
-    assert gate.decision.payload["resolution"] == "fail_session"
+    fact = next(item for item in session.decisions if item.gate_id == gate.id)
+    assert fact.resolution.value == "fail_session"
 
 
 def test_cli_doctor_providers_with_mock_backend(capsys) -> None:

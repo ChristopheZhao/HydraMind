@@ -14,8 +14,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hydramind.control.states import DecisionAction
-
 
 class VerifierProofStatus(StrEnum):
     """Canonical proof semantics emitted by a verifier."""
@@ -84,7 +82,6 @@ class FeedbackRecord(BaseModel):
     message: str
     target_node_key: str | None = None
     severity: str = "info"
-    suggested_action: DecisionAction | None = None
     evidence_refs: tuple[str, ...] = ()
 
 

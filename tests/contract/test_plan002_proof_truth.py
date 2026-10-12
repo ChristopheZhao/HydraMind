@@ -10,10 +10,10 @@ import pytest
 
 from hydramind.control import (
     ControlPlane,
+    DecisionRefusedError,
     GoalArtifactQualityContract,
     InMemorySessionStore,
     OrchestratorDecision,
-    OrchestratorDecisionRefusedError,
     OrchestratorDecisionTrigger,
     SessionService,
     TaskContract,
@@ -221,7 +221,7 @@ async def test_revision_rejects_unsupported_proof_without_session_mutation(
     error = str(refused[0].detail["error"]).lower()
     assert "unsupported" in error or "producer" in error
     assert stored.workflow_blueprint == session.workflow_blueprint
-    assert [fact.round for fact in stored.orchestrator_decisions] == [1]
+    assert [fact.round for fact in stored.decisions] == [1]
     assert stored.status.value == "failed"
     assert len(provider.invocations) == 3
 
@@ -424,7 +424,7 @@ async def test_storage_only_public_admission_rejects_unproducible_obligations(ca
         before = (await service.get_session(session.id)).model_dump(mode="json")
     # An orchestrator revision is refused as a counted round, the rest by admission.
     refusal: type[Exception] = (
-        OrchestratorDecisionRefusedError if entry == "goal-revision" else WorkflowAdmissionError
+        DecisionRefusedError if entry == "goal-revision" else WorkflowAdmissionError
     )
     with pytest.raises(refusal, match=r"unsupported|producer"):
         if entry == "static-create":
@@ -510,7 +510,7 @@ async def test_actual_runner_coverage_is_required_at_each_execution_entry(
             if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED]
         assert len(refused) == 1 and "producer" in str(refused[0].detail["error"])
         assert after.workflow_blueprint == stored.workflow_blueprint
-        assert [fact.round for fact in after.orchestrator_decisions] == [1]
+        assert [fact.round for fact in after.decisions] == [1]
         assert len(provider.invocations) == 2
         return
     path = tmp_path / "resume.sqlite"
@@ -662,7 +662,7 @@ async def test_goal_revision_validates_exact_snapshot_candidate_and_retains_stal
             concurrent_snapshot = (await service.get_session(session_id)).model_dump(mode="json")
             try:
                 await committed(session_id, decision)
-            except OrchestratorDecisionRefusedError as exc:
+            except DecisionRefusedError as exc:
                 refusal.append(exc)
             raise StopError
         await committed(session_id, decision)

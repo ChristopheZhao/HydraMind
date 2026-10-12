@@ -9,7 +9,6 @@ import pytest
 
 import hydramind.control as control_api
 import hydramind.control.control_decisions as control_decisions_module
-import hydramind.control.control_gate_decisions as control_gate_decisions_module
 import hydramind.control.control_plane as control_plane_module
 import hydramind.control.session_service as session_service_module
 from hydramind.control import (
@@ -22,7 +21,7 @@ from hydramind.control import (
     CheckStatus,
     CommittedNodeTransitionRef,
     ControlPlane,
-    DecisionAction,
+    DecisionRefusedError,
     EffectRequestScope,
     EffectRequestStatus,
     EpisodeAdmissionError,
@@ -30,13 +29,14 @@ from hydramind.control import (
     ExecutionLeaseMode,
     FailureCategory,
     FeedbackRecord,
-    GateDecisionInput,
     GateDisposition,
     GateEvaluatorResult,
     GatePolicyMode,
     GateResult,
+    HumanDecision,
     InMemorySessionStore,
     NodeGatePolicy,
+    NodeResolution,
     NodeState,
     NodeStatus,
     ProposedStateTransition,
@@ -67,7 +67,9 @@ from hydramind.gating import (
 
 def test_control_apply_boundary_is_internal() -> None:
     assert find_spec("hydramind.control.control_apply") is None
-    assert hasattr(control_gate_decisions_module, "GateDecisionExecutor")
+    # G2: the GateDecision facade retired; ControlPlane.submit_decision is the entry.
+    assert find_spec("hydramind.control.control_gate_decisions") is None
+    assert not hasattr(ControlPlane, "apply_decision")
     assert not hasattr(ControlPlane, "_apply_node_intent")
     assert not hasattr(ControlPlane, "_apply_workflow_revision_intent")
     assert "ApplyIntent" not in control_api.__all__
@@ -525,11 +527,11 @@ async def test_s3_red_gate_decision_and_transition_are_one_commit(
     monkeypatch.setattr(service._sessions, "put", fail_commit)
     with pytest.raises(RuntimeError, match="injected apply failure"):
         # The missing gate callable is unverifiable (R2): redo is admissible.
-        await plane.apply_decision(
+        await plane.submit_decision(
             session.id,
-            GateDecisionInput(
+            HumanDecision(
                 gate_id=pending.gate.id,
-                action=DecisionAction.REVISE,
+                resolution=NodeResolution.REDO,
                 actor="reviewer",
             ),
         )
@@ -915,7 +917,7 @@ async def test_gate_block_fails_session() -> None:
 
 
 @pytest.mark.asyncio
-async def test_apply_decision_revise_returns_node_to_queued() -> None:
+async def test_submit_decision_redo_returns_node_to_queued() -> None:
     service, session, plane = await _gated_setup(
         name="rev",
         status=CheckStatus.FAILED,
@@ -927,9 +929,9 @@ async def test_apply_decision_revise_returns_node_to_queued() -> None:
     assert first.kind is RuntimeDecisionKind.AWAIT_GATE
     assert first.gate is not None
 
-    second = await plane.apply_decision(
+    second = await plane.submit_decision(
         session.id,
-        GateDecisionInput(gate_id=first.gate.id, action=DecisionAction.REVISE),
+        HumanDecision(gate_id=first.gate.id, resolution=NodeResolution.REDO, actor="reviewer"),
     )
     assert second.kind is RuntimeDecisionKind.CONTINUE
     s = await service.get_session(session.id)
@@ -938,7 +940,9 @@ async def test_apply_decision_revise_returns_node_to_queued() -> None:
     latest = s.nodes["only"].latest_attempt()
     assert latest is not None
     assert latest.status is AttemptStatus.ABORTED
-    assert latest.error == "gate rev requested revise"
+    assert latest.error == "gate rev resolved redo"
+    assert second.session_status is SessionStatus.RUNNING
+    assert second.decision_id == s.decisions[-1].id
 
 
 @pytest.mark.asyncio
@@ -953,42 +957,43 @@ async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
         AgentReport(node_key="only", agent_id="agent-1"),
     )
     assert pending.gate is not None
-    decision = GateDecisionInput(
+    decision = HumanDecision(
         decision_id="dec-stable",
         gate_id=pending.gate.id,
-        action=DecisionAction.APPROVE,
+        resolution=NodeResolution.ACCEPT,
+        accepted_checks=("stable_decision",),
         actor="reviewer",
-        payload={"accepted_checks": ["stable_decision"]},
-        created_at=datetime(2026, 7, 23, tzinfo=UTC),
     )
 
-    await plane.apply_decision(session.id, decision)
+    first = await plane.submit_decision(session.id, decision)
     after_first = await service.get_session(session.id)
     first_version = after_first.version
     first_snapshot = after_first.model_dump(mode="json")
+    assert first.duplicate is False
+    assert [fact.id for fact in after_first.decisions] == ["dec-stable"]
 
-    await plane.apply_decision(session.id, decision)
+    again = await plane.submit_decision(session.id, decision)
     duplicate = await service.get_session(session.id)
+    assert again.duplicate is True
+    assert again.decision_id == "dec-stable"
     assert duplicate.version == first_version
     assert duplicate.model_dump(mode="json") == first_snapshot
 
-    with pytest.raises(
-        session_service_module.InvalidTransitionError,
-        match="already has a different decision",
-    ):
-        await plane.apply_decision(
+    # G2: a conflicting resubmission is a typed refusal, not a transition error.
+    with pytest.raises(DecisionRefusedError, match="already submitted with different content"):
+        await plane.submit_decision(
             session.id,
-            decision.model_copy(update={"action": DecisionAction.REJECT}),
+            decision.model_copy(
+                update={"resolution": NodeResolution.FAIL_SESSION, "accepted_checks": ()}
+            ),
         )
-    with pytest.raises(
-        session_service_module.InvalidTransitionError,
-        match="already has a different decision",
-    ):
-        await plane.apply_decision(
+    with pytest.raises(DecisionRefusedError, match="gate already has a decision"):
+        await plane.submit_decision(
             session.id,
-            GateDecisionInput(
+            HumanDecision(
                 gate_id=pending.gate.id,
-                action=DecisionAction.APPROVE,
+                resolution=NodeResolution.ACCEPT,
+                accepted_checks=("stable_decision",),
                 actor="reviewer",
             ),
         )
@@ -1058,13 +1063,13 @@ async def test_approve_executes_original_non_complete_proposal(
     pending = await plane.consume_execution_outcome(session.id, outcome)
     assert pending.gate is not None
 
-    await plane.apply_decision(
+    await plane.submit_decision(
         session.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=pending.gate.id,
-            action=DecisionAction.APPROVE,
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=(f"approve_{proposal_kind.value}",),
             actor="reviewer",
-            payload={"accepted_checks": [f"approve_{proposal_kind.value}"]},
         ),
     )
 
@@ -1078,8 +1083,8 @@ async def test_approve_executes_original_non_complete_proposal(
 
 
 @pytest.mark.asyncio
-async def test_apply_decision_approve_records_node_but_not_session_completion() -> None:
-    """Approving the final gate via apply_decision does NOT auto-complete the
+async def test_submit_decision_accept_records_node_but_not_session_completion() -> None:
+    """Accepting the final gate via submit_decision does NOT auto-complete the
     session — control records the node-level completion only; the orchestrator
     records session completion (ADR-0008)."""
     service, session, plane = await _gated_setup(
@@ -1092,12 +1097,13 @@ async def test_apply_decision_approve_records_node_but_not_session_completion() 
     )
     assert first.gate is not None
 
-    final = await plane.apply_decision(
+    final = await plane.submit_decision(
         session.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=first.gate.id,
-            action=DecisionAction.APPROVE,
-            payload={"accepted_checks": ["approve_me"]},
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=("approve_me",),
+            actor="reviewer",
         ),
     )
     assert final.kind is RuntimeDecisionKind.CONTINUE

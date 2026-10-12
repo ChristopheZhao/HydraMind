@@ -61,13 +61,6 @@ class EffectRequestStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
-class DecisionAction(StrEnum):
-    APPROVE = "approve"
-    REVISE = "revise"
-    REPLAN = "replan"
-    REJECT = "reject"
-
-
 class SessionOrchestration(StrEnum):
     """Admitted per-session orchestration mode (ADR-0014 D4)."""
 
@@ -89,11 +82,17 @@ class OrchestratorDecisionTrigger(StrEnum):
     READY_SET_EMPTY = "ready_set_empty"
     ACCEPTANCE_FAILED = "acceptance_failed"
     BUDGET_NEAR = "budget_near"
-    HUMAN_REPLAN = "human_replan"
+
+
+class DecisionActorKind(StrEnum):
+    """Who made a session decision fact (ADR-0015 D3)."""
+
+    ORCHESTRATOR = "orchestrator"
+    HUMAN = "human"
 
 
 class NodeResolution(StrEnum):
-    """Orchestrator resolution for a node whose acceptance failed (ADR-0014 D6)."""
+    """Disposition of a node stopped by its gate (ADR-0014 D6, ADR-0015 D2)."""
 
     REDO = "redo"
     REPLACE = "replace"

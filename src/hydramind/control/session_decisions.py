@@ -1,4 +1,4 @@
-"""Orchestrator decision admission helpers used inside atomic ``SessionService`` commits.
+"""Decision admission helpers used inside atomic ``SessionService`` commits.
 
 Every helper validates or mutates one in-memory session; the caller performs the
 single put, so a refusal raised here leaves durable state untouched (ADR-0014).
@@ -15,19 +15,26 @@ from hydramind.control.gate_contracts import (
     EpisodeGateSubject,
     canonical_contract_digest,
 )
-from hydramind.control.gate_routes import GateRoute, decision_refusal, gate_route
+from hydramind.control.gate_routes import (
+    DecisionRefusedError,
+    GateRoute,
+    decision_refusal,
+    gate_route,
+)
 from hydramind.control.models import (
+    DecisionFact,
     EffectiveExecutionProfile,
-    GateDecisionInput,
+    Gate,
     GoalWorkflowProposal,
+    HumanDecision,
+    NodeState,
     OrchestratorDecision,
-    OrchestratorDecisionFact,
     RuntimeSession,
 )
 from hydramind.control.session_gates import GateNotFoundError, find_gate
 from hydramind.control.session_lifecycle import transition_session
 from hydramind.control.states import (
-    DecisionAction,
+    DecisionActorKind,
     NodeResolution,
     NodeStatus,
     OrchestratorDecisionKind,
@@ -38,12 +45,6 @@ from hydramind.control.states import (
 
 ORCHESTRATOR_ACTOR = "orchestrator"
 
-_RESOLUTION_ACTIONS = {
-    NodeResolution.REDO: DecisionAction.REVISE,
-    NodeResolution.REPLACE: DecisionAction.REVISE,
-    NodeResolution.ACCEPT: DecisionAction.APPROVE,
-    NodeResolution.FAIL_SESSION: DecisionAction.REJECT,
-}
 _COMPLETION_TRIGGERS = {
     OrchestratorDecisionTrigger.READY_SET_EMPTY,
     OrchestratorDecisionTrigger.BUDGET_NEAR,
@@ -52,14 +53,22 @@ _COMPLETION_TRIGGERS = {
 InvalidTransition = Callable[[str], None]
 
 
-class OrchestratorDecisionRefusedError(ValueError):
-    """An orchestrator decision is inadmissible; nothing was written."""
-
-
 @dataclass(frozen=True)
 class AdmittedDecision:
     kind: OrchestratorDecisionKind
-    gate_input: GateDecisionInput | None
+    gate_id: str | None
+
+
+def orchestrator_facts(session: RuntimeSession) -> list[DecisionFact]:
+    return [
+        fact
+        for fact in session.decisions
+        if fact.actor_kind is DecisionActorKind.ORCHESTRATOR
+    ]
+
+
+def decision_for_gate(session: RuntimeSession, gate_id: str) -> DecisionFact | None:
+    return next((fact for fact in session.decisions if fact.gate_id == gate_id), None)
 
 
 def admit_orchestration_mode(
@@ -94,8 +103,9 @@ def record_initial_plan(
     """The initial plan is decision round 1, recorded with the session itself."""
 
     session.decision_rounds_used = 1
-    session.orchestrator_decisions.append(
-        OrchestratorDecisionFact(
+    session.decisions.append(
+        DecisionFact(
+            actor_kind=DecisionActorKind.ORCHESTRATOR,
             actor=ORCHESTRATOR_ACTOR,
             kind=OrchestratorDecisionKind.PLAN,
             round=1,
@@ -114,15 +124,15 @@ def reserve_round(
     invalid_transition: InvalidTransition,
 ) -> None:
     if session.orchestration is not SessionOrchestration.AUTONOMOUS:
-        raise OrchestratorDecisionRefusedError("declared session has no orchestrator rounds")
+        raise DecisionRefusedError("declared session has no orchestrator rounds")
     if session.status not in {SessionStatus.RUNNING, SessionStatus.WAITING_GATE}:
-        raise OrchestratorDecisionRefusedError(
+        raise DecisionRefusedError(
             f"session status {session.status} cannot reserve a decision round"
         )
     remaining = session.decision_rounds_remaining
     profile = session.effective_execution_profile
     if remaining is None or profile is None:
-        raise OrchestratorDecisionRefusedError("session has no admitted decision budget")
+        raise DecisionRefusedError("session has no admitted decision budget")
     if remaining == 0:
         transition_session(
             session,
@@ -146,19 +156,19 @@ def admit_decision(
     """Validate a decision against the reserved round before any mutation."""
 
     if session.orchestration is not SessionOrchestration.AUTONOMOUS:
-        raise OrchestratorDecisionRefusedError("declared session admits no orchestrator decision")
+        raise DecisionRefusedError("declared session admits no orchestrator decision")
     if decision.round != session.decision_rounds_used:
-        raise OrchestratorDecisionRefusedError("decision does not answer the reserved round")
-    facts = session.orchestrator_decisions
-    if facts and facts[-1].round >= decision.round:
-        raise OrchestratorDecisionRefusedError("decision round is already admitted")
+        raise DecisionRefusedError("decision does not answer the reserved round")
+    facts = orchestrator_facts(session)
+    if facts and (facts[-1].round or 0) >= decision.round:
+        raise DecisionRefusedError("decision round is already admitted")
     if decision.expected_base_digest != session.workflow_digest:
-        raise OrchestratorDecisionRefusedError("decision base workflow is stale")
+        raise DecisionRefusedError("decision base workflow is stale")
     if decision.complete is not None:
         if decision.revision is not None:
-            raise OrchestratorDecisionRefusedError("complete cannot carry a plan change")
+            raise DecisionRefusedError("complete cannot carry a plan change")
         if decision.trigger not in _COMPLETION_TRIGGERS:
-            raise OrchestratorDecisionRefusedError(
+            raise DecisionRefusedError(
                 f"complete is not admissible on trigger {decision.trigger.value}"
             )
     kind = (
@@ -169,78 +179,92 @@ def admit_decision(
         else OrchestratorDecisionKind.NO_CHANGE
     )
     if decision.trigger is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
-        return AdmittedDecision(kind=kind, gate_input=_resolution_gate_input(session, decision))
+        return AdmittedDecision(kind=kind, gate_id=_admit_orchestrator_resolution(session, decision))
     if decision.resolution is not None or decision.accepted_checks:
-        raise OrchestratorDecisionRefusedError("resolution is only admissible for a failed node")
-    if decision.trigger is OrchestratorDecisionTrigger.HUMAN_REPLAN:
-        human = decision.human_decision
-        if (
-            human is None
-            or human.action is not DecisionAction.REPLAN
-            or human.gate_id != decision.gate_id
-        ):
-            raise OrchestratorDecisionRefusedError("human replan requires the human REPLAN decision")
-        return AdmittedDecision(kind=kind, gate_input=human)
+        raise DecisionRefusedError("resolution is only admissible for a failed node")
     if decision.trigger is OrchestratorDecisionTrigger.INITIAL:
-        raise OrchestratorDecisionRefusedError("the initial plan is admitted with the session")
-    if decision.gate_id is not None or decision.human_decision is not None:
-        raise OrchestratorDecisionRefusedError(
+        raise DecisionRefusedError("the initial plan is admitted with the session")
+    if decision.gate_id is not None:
+        raise DecisionRefusedError(
             f"trigger {decision.trigger.value} carries no gate decision"
         )
     if session.status is not SessionStatus.RUNNING:
-        raise OrchestratorDecisionRefusedError(
+        raise DecisionRefusedError(
             f"trigger {decision.trigger.value} requires a running session"
         )
-    return AdmittedDecision(kind=kind, gate_input=None)
+    return AdmittedDecision(kind=kind, gate_id=None)
 
 
-def _resolution_gate_input(
+def _admit_orchestrator_resolution(
     session: RuntimeSession,
     decision: OrchestratorDecision,
-) -> GateDecisionInput:
-    if decision.human_decision is not None or decision.gate_id is None:
-        raise OrchestratorDecisionRefusedError("acceptance failure decision must name its gate")
-    try:
-        gate, _node = find_gate(session, decision.gate_id)
-    except GateNotFoundError as exc:
-        raise OrchestratorDecisionRefusedError(f"unknown gate {decision.gate_id!r}") from exc
-    if gate.decision is not None:
-        raise OrchestratorDecisionRefusedError("gate already has a decision")
-    if gate_route(gate.result, session.orchestration) is not GateRoute.DELIVERY_FAILED_AUTONOMOUS:
-        raise OrchestratorDecisionRefusedError("gate is not a delivery check failure")
+) -> str:
+    if decision.gate_id is None:
+        raise DecisionRefusedError("acceptance failure decision must name its gate")
     resolution = decision.resolution
     if resolution is None:
-        raise OrchestratorDecisionRefusedError("acceptance failure decision requires a resolution")
-    refusal = decision_refusal(
-        gate.result,
-        session.orchestration,
-        accept=resolution is NodeResolution.ACCEPT,
+        raise DecisionRefusedError("acceptance failure decision requires a resolution")
+    gate, _node = stop_for_decision(session, decision.gate_id)
+    admit_resolution(
+        session,
+        gate,
+        actor_kind=DecisionActorKind.ORCHESTRATOR,
+        resolution=resolution,
         accepted_checks=decision.accepted_checks,
     )
-    if refusal is not None:
-        raise OrchestratorDecisionRefusedError(refusal)
+    # The orchestrator's accept completes the node (ADR-0014 D6).
+    subject = gate.result.subject
+    if resolution is NodeResolution.ACCEPT and (
+        not isinstance(subject, EpisodeGateSubject)
+        or subject.proposal.kind is not ProposedTransitionKind.COMPLETE
+    ):
+        raise DecisionRefusedError("accept requires a completion proposal")
     if resolution is NodeResolution.FAIL_SESSION and decision.revision is not None:
-        raise OrchestratorDecisionRefusedError("fail_session cannot carry a plan change")
-    if resolution is NodeResolution.ACCEPT:
-        subject = gate.result.subject
-        if (
-            not isinstance(subject, EpisodeGateSubject)
-            or subject.proposal.kind is not ProposedTransitionKind.COMPLETE
-        ):
-            raise OrchestratorDecisionRefusedError("accept requires a completion proposal")
+        raise DecisionRefusedError("fail_session cannot carry a plan change")
     if resolution is NodeResolution.REPLACE and decision.revision is None:
-        raise OrchestratorDecisionRefusedError("replace requires a plan change")
-    return GateDecisionInput(
-        gate_id=gate.id,
-        action=_RESOLUTION_ACTIONS[resolution],
-        actor=ORCHESTRATOR_ACTOR,
-        rationale=decision.reason,
-        payload={
-            "resolution": resolution.value,
-            "decision_round": decision.round,
-            "accepted_checks": list(decision.accepted_checks),
-        },
+        raise DecisionRefusedError("replace requires a plan change")
+    return gate.id
+
+
+def stop_for_decision(session: RuntimeSession, gate_id: str) -> tuple[Gate, NodeState]:
+    try:
+        return find_gate(session, gate_id)
+    except GateNotFoundError as exc:
+        raise DecisionRefusedError(f"unknown gate {gate_id!r}") from exc
+
+
+def admit_resolution(
+    session: RuntimeSession,
+    gate: Gate,
+    *,
+    actor_kind: DecisionActorKind,
+    resolution: NodeResolution,
+    accepted_checks: tuple[str, ...],
+) -> GateRoute:
+    """Refuse a resolution its stop's route row does not allow (ADR-0015 D2)."""
+
+    if decision_for_gate(session, gate.id) is not None:
+        raise DecisionRefusedError("gate already has a decision")
+    route = gate_route(gate.result, session.orchestration)
+    refusal = decision_refusal(
+        gate.result,
+        route,
+        actor_kind=actor_kind,
+        resolution=resolution,
+        accepted_checks=accepted_checks,
     )
+    if refusal is not None:
+        raise DecisionRefusedError(refusal)
+    node_status = session.nodes[gate.node_key].status
+    if (
+        session.status is not SessionStatus.WAITING_GATE
+        or node_status is not NodeStatus.PENDING_GATE
+    ):
+        raise DecisionRefusedError(
+            f"gate {gate.id!r} is not pending a decision "
+            f"(session {session.status.value}, node {node_status.value})"
+        )
+    return route
 
 
 def check_resolution_effect(
@@ -257,50 +281,103 @@ def check_resolution_effect(
     if resolution is NodeResolution.REDO and not (
         in_blueprint and node.status is NodeStatus.QUEUED
     ):
-        raise OrchestratorDecisionRefusedError("redo must keep the failed node queued")
+        raise DecisionRefusedError("redo must keep the failed node queued")
     if resolution is NodeResolution.REPLACE and in_blueprint:
-        raise OrchestratorDecisionRefusedError("replace must remove the failed node")
+        raise DecisionRefusedError("replace must remove the failed node")
     if resolution is NodeResolution.ACCEPT and node.status is not NodeStatus.COMPLETED:
-        raise OrchestratorDecisionRefusedError("accept must leave the node completed")
+        raise DecisionRefusedError("accept must leave the node completed")
 
 
 def record_fact(
     session: RuntimeSession,
     decision: OrchestratorDecision,
     *,
+    decision_id: str,
     kind: OrchestratorDecisionKind,
-    gate_decision_id: str | None,
-    node_key: str | None,
+    gate: Gate | None,
     now: datetime,
-) -> None:
-    # A human REPLAN records the human as the actor (ADR-0014 D6).
-    human = decision.human_decision
-    session.orchestrator_decisions.append(
-        OrchestratorDecisionFact(
-            actor=human.actor if human is not None else ORCHESTRATOR_ACTOR,
-            kind=kind,
-            round=decision.round,
-            trigger=decision.trigger,
-            delta_digest=decision.delta_digest,
-            base_workflow_digest=decision.expected_base_digest,
-            result_workflow_digest=session.workflow_digest,
-            node_key=node_key,
-            resolution=decision.resolution,
-            accepted_checks=decision.accepted_checks,
-            gate_decision_id=gate_decision_id,
-            decided_at=now,
-        )
+) -> DecisionFact:
+    gate_id, route, proposal_digest, node_key = _stop(session, gate)
+    fact = DecisionFact(
+        id=decision_id,
+        actor_kind=DecisionActorKind.ORCHESTRATOR,
+        actor=ORCHESTRATOR_ACTOR,
+        kind=kind,
+        round=decision.round,
+        trigger=decision.trigger,
+        delta_digest=decision.delta_digest,
+        base_workflow_digest=decision.expected_base_digest,
+        result_workflow_digest=session.workflow_digest,
+        gate_id=gate_id,
+        route=route,
+        proposal_digest=proposal_digest,
+        node_key=node_key,
+        resolution=decision.resolution,
+        accepted_checks=decision.accepted_checks,
+        reason=decision.reason,
+        decided_at=now,
+    )
+    session.decisions.append(fact)
+    return fact
+
+
+def record_human_fact(
+    session: RuntimeSession,
+    decision: HumanDecision,
+    *,
+    gate: Gate,
+    base_workflow_digest: str,
+    now: datetime,
+) -> DecisionFact:
+    """A human decision is a fact whose actor is the human; it takes no round."""
+
+    fact = DecisionFact(
+        id=decision.decision_id,
+        actor_kind=DecisionActorKind.HUMAN,
+        actor=decision.actor,
+        kind=OrchestratorDecisionKind.NO_CHANGE,
+        delta_digest=decision.content_digest,
+        base_workflow_digest=base_workflow_digest,
+        result_workflow_digest=session.workflow_digest,
+        gate_id=gate.id,
+        route=gate_route(gate.result, session.orchestration),
+        proposal_digest=gate.result.proposal_digest,
+        node_key=gate.node_key,
+        resolution=decision.resolution,
+        accepted_checks=decision.accepted_checks,
+        reason=decision.reason,
+        decided_at=now,
+    )
+    session.decisions.append(fact)
+    return fact
+
+
+def _stop(
+    session: RuntimeSession,
+    gate: Gate | None,
+) -> tuple[str | None, GateRoute | None, str | None, str | None]:
+    if gate is None:
+        return None, None, None, None
+    return (
+        gate.id,
+        gate_route(gate.result, session.orchestration),
+        gate.result.proposal_digest,
+        gate.node_key,
     )
 
 
 __all__ = [
     "ORCHESTRATOR_ACTOR",
     "AdmittedDecision",
-    "OrchestratorDecisionRefusedError",
     "admit_decision",
     "admit_orchestration_mode",
+    "admit_resolution",
     "check_resolution_effect",
+    "decision_for_gate",
+    "orchestrator_facts",
     "record_fact",
+    "record_human_fact",
     "record_initial_plan",
     "reserve_round",
+    "stop_for_decision",
 ]

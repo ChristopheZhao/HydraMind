@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 from hydramind.control.gate_routes import GateRoute
 from hydramind.control.models import Gate
-from hydramind.control.states import NodeStatus
+from hydramind.control.states import NodeStatus, SessionStatus
 
 
 class RuntimeDecisionKind(StrEnum):
@@ -46,6 +46,9 @@ class RuntimeDecision(BaseModel):
     gate_route: GateRoute | None = None  # Control's route-table row for ``gate``
     error: str | None = None
     execution_id: str | None = None
+    session_status: SessionStatus | None = None
+    decision_id: str | None = None  # the decision fact this record reports
+    duplicate: bool = False  # a resubmitted decision that was already applied
 
 
 __all__ = ["RuntimeDecision", "RuntimeDecisionKind"]

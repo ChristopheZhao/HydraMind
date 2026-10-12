@@ -25,7 +25,6 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.control.models import (
     EffectiveExecutionProfile,
-    GateDecisionInput,
     RuntimeSession,
     WorkflowBlueprint,
 )
@@ -283,7 +282,7 @@ class OrchestratorAgent:
                 if last_decision is None:
                     raise RuntimeError(
                         f"session {session_id} is WAITING_GATE but no gate decision "
-                        f"is recorded in this run — call resume_session() with a decision"
+                        f"is recorded in this run — submit a decision to Control first"
                     )
                 return last_decision
 
@@ -412,18 +411,6 @@ class OrchestratorAgent:
         raise RuntimeError(
             f"orchestrator hit max_steps={self._max_steps} without completing session {session_id}"
         )
-
-    async def resume_session(
-        self,
-        session_id: str,
-        decision: GateDecisionInput | None = None,
-    ) -> RuntimeDecision:
-        if decision is not None:
-            await self._get_execution_session(session_id)
-            applied = await self._control.apply_decision(session_id, decision)
-            if applied.kind is not RuntimeDecisionKind.CONTINUE:
-                return applied
-        return await self.run_session(session_id)
 
     # ---- internal ----------------------------------------------------------
 

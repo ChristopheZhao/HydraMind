@@ -43,9 +43,8 @@ from hydramind.control.gate_contracts import (
     SessionGateSubject,
 )
 from hydramind.control.gate_routes import (
-    GateDecisionRefusedError,
+    DecisionRefusedError,
     GateRoute,
-    decision_refusal,
     gate_route,
 )
 from hydramind.control.interaction_state import (
@@ -62,13 +61,13 @@ from hydramind.control.interaction_turn_lease import (
     RecoveredDurableTurn,
 )
 from hydramind.control.models import (
+    DecisionFact,
     EffectiveExecutionProfile,
     EffectRequest,
     EffectRequestScope,
     Gate,
-    GateDecision,
-    GateDecisionInput,
     GoalWorkflowProposal,
+    HumanDecision,
     IdempotencyRecord,
     InteractionLogRecord,
     NodeAttempt,
@@ -81,14 +80,15 @@ from hydramind.control.models import (
     TransitionAuthorizationSource,
     WorkflowBlueprint,
     WorkflowRevision,
+    new_decision_id,
 )
-from hydramind.control.session_decisions import OrchestratorDecisionRefusedError
 from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.session_gates import GateNotFoundError
 from hydramind.control.states import (
     AttemptStatus,
-    DecisionAction,
+    DecisionActorKind,
     ExecutionLeaseMode,
+    NodeResolution,
     NodeStatus,
     SessionOrchestration,
     SessionStatus,
@@ -147,13 +147,13 @@ class ChildExecutionOutcomePreview:
 
 
 @dataclass(frozen=True)
-class GateDecisionCommitResult:
-    """Deep-isolated durable result of one atomic gate-decision commit."""
+class DecisionCommitResult:
+    """Deep-isolated durable result of one atomic human-decision commit."""
 
     session: RuntimeSession
     node: NodeState
-    attempt: NodeAttempt
     gate: Gate
+    fact: DecisionFact
     duplicate: bool
 
 
@@ -170,14 +170,14 @@ def _now() -> datetime:
 
 
 __all__ = [
+    "DecisionCommitResult",
+    "DecisionRefusedError",
     "ExecutionLeaseError",
     "ExecutionOutcomePreview",
-    "GateDecisionCommitResult",
     "GateNotFoundError",
     "InvalidTransitionError",
     "NodeCommitResult",
     "NodeNotFoundError",
-    "OrchestratorDecisionRefusedError",
     "SessionNotFoundError",
     "SessionService",
     "SessionTransitionPreview",
@@ -1162,164 +1162,105 @@ class SessionService:
         )
         return attempt
 
-    # ---- gates -------------------------------------------------------------
+    # ---- decisions on gate stops (ADR-0015 D3) -----------------------------
 
-    async def commit_gate_decision(
+    async def submit_decision(
         self,
         session_id: str,
-        decision_input: GateDecisionInput,
-    ) -> GateDecisionCommitResult:
-        """Validate and commit a gate decision plus its transition in one put."""
+        decision: HumanDecision,
+    ) -> DecisionCommitResult:
+        """Apply one human decision, its fact and its authorization in one put.
+
+        The stop's route row limits the allowed dispositions; a refusal raises
+        ``DecisionRefusedError`` before the put. Resubmitting the same decision
+        id with the same content is a duplicate; with other content, a refusal.
+        """
 
         session = await self.get_session(session_id)
-        gate, node = gate_bookkeeping.find_gate(session, decision_input.gate_id)
-        attempt = node.latest_attempt()
-        if attempt is None:
-            raise InvalidTransitionError("pending gate has no node execution")
-        decision = self._gate_decision_from_input(gate, decision_input)
-        if gate.decision is not None:
-            if gate.decision != decision:
-                raise InvalidTransitionError(
-                    f"gate {gate.id!r} already has a different decision"
+        existing = next(
+            (fact for fact in session.decisions if fact.id == decision.decision_id),
+            None,
+        )
+        if existing is not None:
+            if (
+                existing.actor_kind is not DecisionActorKind.HUMAN
+                or existing.delta_digest != decision.content_digest
+                or existing.gate_id is None
+            ):
+                raise DecisionRefusedError(
+                    f"decision {decision.decision_id!r} was already submitted "
+                    "with different content"
                 )
-            return GateDecisionCommitResult(
+            gate, node = decision_bookkeeping.stop_for_decision(session, existing.gate_id)
+            return DecisionCommitResult(
                 session=session.model_copy(deep=True),
                 node=node.model_copy(deep=True),
-                attempt=attempt.model_copy(deep=True),
                 gate=gate.model_copy(deep=True),
+                fact=existing,
                 duplicate=True,
             )
-        if (
-            decision.action is DecisionAction.REPLAN
-            and session.orchestration is SessionOrchestration.AUTONOMOUS
-        ):
-            raise InvalidTransitionError(
-                "autonomous REPLAN is committed with its orchestrator decision"
-            )
-        now = _now()
-        reason = self._apply_gate_decision(
-            session, node, attempt, gate, decision, now=now
+        gate, node = decision_bookkeeping.stop_for_decision(session, decision.gate_id)
+        decision_bookkeeping.admit_resolution(
+            session,
+            gate,
+            actor_kind=DecisionActorKind.HUMAN,
+            resolution=decision.resolution,
+            accepted_checks=decision.accepted_checks,
         )
-        session.updated_at = now
-        await self._sessions.put(session)
-        await self._emit_gate_decision_commit(
+        attempt = self._stopped_attempt(node, gate)
+        now = _now()
+        base_workflow_digest = session.workflow_digest
+        reason = self._apply_resolution(
             session,
             node,
             attempt,
             gate,
-            decision,
-            reason=reason,
+            resolution=decision.resolution,
+            decision_id=decision.decision_id,
+            now=now,
         )
-        return GateDecisionCommitResult(
+        fact = decision_bookkeeping.record_human_fact(
+            session,
+            decision,
+            gate=gate,
+            base_workflow_digest=base_workflow_digest,
+            now=now,
+        )
+        self._require_decision_fact(session, attempt)
+        session.updated_at = now
+        await self._sessions.put(session)
+        await self._emit_decision_commit(
+            session, node, attempt, gate, fact, reason=reason
+        )
+        return DecisionCommitResult(
             session=session.model_copy(deep=True),
             node=node.model_copy(deep=True),
-            attempt=attempt.model_copy(deep=True),
             gate=gate.model_copy(deep=True),
+            fact=fact,
             duplicate=False,
         )
 
-    @staticmethod
-    def _gate_decision_from_input(
-        gate: Gate,
-        decision_input: GateDecisionInput,
-    ) -> GateDecision:
-        return GateDecision(
-            id=decision_input.decision_id,
-            gate_result_id=gate.result.id,
-            original_proposal_digest=gate.result.proposal_digest,
-            action=decision_input.action,
-            actor=decision_input.actor,
-            rationale=decision_input.rationale,
-            payload=dict(decision_input.payload),
-            created_at=decision_input.created_at,
-        )
-
-    def _apply_gate_decision(
+    def _apply_resolution(
         self,
         session: RuntimeSession,
         node: NodeState,
         attempt: NodeAttempt,
         gate: Gate,
-        decision: GateDecision,
         *,
+        resolution: NodeResolution,
+        decision_id: str,
         now: datetime,
     ) -> str:
-        """Validate and apply one gate decision in memory; the caller puts."""
+        """Apply one admitted resolution in memory; the caller records its fact and puts."""
 
-        self._validate_pending_gate_decision(
-            session,
-            node,
-            attempt,
-            gate,
-            decision,
+        self._validate_decision_target(attempt, gate)
+        attempt.transition_authorizations.append(
+            self._authorization_from_decision(session, attempt, gate, decision_id)
         )
-        subject = gate.result.subject
-        if not isinstance(subject, EpisodeGateSubject):
-            raise InvalidTransitionError(
-                "node gate decision requires an episode GateResult"
-            )
-        proposal = subject.proposal
-        authorization = self._authorization_from_gate_decision(
-            session,
-            attempt,
-            gate,
-            decision,
-        )
-        gate.decision = decision
-        attempt.transition_authorizations.append(authorization)
-        reason = f"gate {gate.name} requested {decision.action.value}"
-
-        if decision.action is DecisionAction.APPROVE:
-            if proposal.kind is ProposedTransitionKind.COMPLETE:
-                self._node_transition(node, NodeStatus.APPROVED)
-                self._node_transition(node, NodeStatus.COMPLETED)
-                completed = node_lifecycle.complete_running_attempt(
-                    node,
-                    output=None,
-                    now=now,
-                    transition_attempt=self._attempt_transition,
-                )
-                if completed is None:
-                    raise InvalidTransitionError(
-                        "approved complete proposal has no running execution"
-                    )
-                self._resume_waiting_session(session, now=now)
-            elif proposal.kind is ProposedTransitionKind.FAIL:
-                self._node_transition(node, NodeStatus.FAILED)
-                failed = node_lifecycle.fail_running_attempt(
-                    node,
-                    error=proposal.reason or "approved failure proposal",
-                    now=now,
-                    transition_attempt=self._attempt_transition,
-                )
-                if failed is None:
-                    raise InvalidTransitionError(
-                        "approved failure proposal has no running execution"
-                    )
-                session_lifecycle.transition_session(
-                    session,
-                    SessionStatus.FAILED,
-                    now=now,
-                    invalid_transition=self._raise_invalid_transition,
-                )
-                session.error_message = (
-                    proposal.reason or "approved failure proposal"
-                )
-            else:
-                self._node_transition(node, NodeStatus.NEEDS_REVISION)
-                aborted = node_lifecycle.abort_and_requeue_node(
-                    node,
-                    reason=proposal.reason or "approved requeue proposal",
-                    now=now,
-                    transition_attempt=self._attempt_transition,
-                    transition_node=self._node_transition,
-                )
-                if aborted is None:
-                    raise InvalidTransitionError(
-                        "approved requeue proposal has no running execution"
-                    )
-                self._resume_waiting_session(session, now=now)
-        elif decision.action in {DecisionAction.REVISE, DecisionAction.REPLAN}:
+        reason = f"gate {gate.name} resolved {resolution.value}"
+        if resolution is NodeResolution.ACCEPT:
+            self._execute_accepted_proposal(session, node, gate, now=now)
+        elif resolution in {NodeResolution.REDO, NodeResolution.REPLACE}:
             self._node_transition(node, NodeStatus.NEEDS_REVISION)
             aborted = node_lifecycle.abort_and_requeue_node(
                 node,
@@ -1329,27 +1270,84 @@ class SessionService:
                 transition_node=self._node_transition,
             )
             if aborted is None:
-                raise InvalidTransitionError("revision gate has no running execution")
+                raise InvalidTransitionError("redo has no running execution")
             self._resume_waiting_session(session, now=now)
         else:
-            self._node_transition(node, NodeStatus.FAILED)
-            failed = node_lifecycle.fail_running_attempt(
+            self._commit_failed_execution(
+                session, node, error=f"gate {gate.name} rejected", now=now
+            )
+        node.updated_at = now
+        return reason
+
+    def _execute_accepted_proposal(
+        self,
+        session: RuntimeSession,
+        node: NodeState,
+        gate: Gate,
+        *,
+        now: datetime,
+    ) -> None:
+        """An accept executes the gated original proposal (ADR-0015 D2)."""
+
+        subject = gate.result.subject
+        if not isinstance(subject, EpisodeGateSubject):
+            raise InvalidTransitionError("node gate decision requires an episode GateResult")
+        proposal = subject.proposal
+        if proposal.kind is ProposedTransitionKind.COMPLETE:
+            self._node_transition(node, NodeStatus.APPROVED)
+            self._node_transition(node, NodeStatus.COMPLETED)
+            completed = node_lifecycle.complete_running_attempt(
                 node,
-                error=f"gate {gate.name} rejected",
+                output=None,
                 now=now,
                 transition_attempt=self._attempt_transition,
             )
-            if failed is None:
-                raise InvalidTransitionError("rejected gate has no running execution")
-            session_lifecycle.transition_session(
-                session,
-                SessionStatus.FAILED,
-                now=now,
-                invalid_transition=self._raise_invalid_transition,
+            if completed is None:
+                raise InvalidTransitionError("accepted proposal has no running execution")
+            self._resume_waiting_session(session, now=now)
+        elif proposal.kind is ProposedTransitionKind.FAIL:
+            self._commit_failed_execution(
+                session, node, error=proposal.reason or "accepted failure proposal", now=now
             )
-            session.error_message = f"gate {gate.name} rejected"
-        node.updated_at = now
-        return reason
+        else:
+            self._node_transition(node, NodeStatus.NEEDS_REVISION)
+            aborted = node_lifecycle.abort_and_requeue_node(
+                node,
+                reason=proposal.reason or "accepted requeue proposal",
+                now=now,
+                transition_attempt=self._attempt_transition,
+                transition_node=self._node_transition,
+            )
+            if aborted is None:
+                raise InvalidTransitionError("accepted requeue proposal has no running execution")
+            self._resume_waiting_session(session, now=now)
+
+    @staticmethod
+    def _stopped_attempt(node: NodeState, gate: Gate) -> NodeAttempt:
+        attempt = node.latest_attempt()
+        if attempt is None or attempt.id != gate.execution_id:
+            raise InvalidTransitionError("pending gate has no node execution")
+        return attempt
+
+    @staticmethod
+    def _require_decision_fact(session: RuntimeSession, attempt: NodeAttempt) -> None:
+        """A DECISION authorization must resolve to its fact in this session."""
+
+        authorization = attempt.transition_authorizations[-1]
+        fact = next(
+            (item for item in session.decisions if item.id == authorization.decision_id),
+            None,
+        )
+        if (
+            authorization.source is not TransitionAuthorizationSource.DECISION
+            or fact is None
+            or fact.gate_id != authorization.gate_result_id
+            or fact.proposal_digest != authorization.proposal_digest
+            or fact.node_key != authorization.node_key
+        ):
+            raise InvalidTransitionError(
+                "decision authorization does not resolve to its decision fact"
+            )
 
     # ---- orchestrator decisions (durable, control-owned) ------------------
 
@@ -1401,21 +1399,24 @@ class SessionService:
             )
         now = _now()
         applied = decision_bookkeeping.admit_decision(session, decision)
-        gate_decision: GateDecision | None = None
+        decision_id = new_decision_id()
         gate_node: NodeState | None = None
         gate_attempt: NodeAttempt | None = None
         gate: Gate | None = None
         reason = ""
-        if applied.gate_input is not None:
-            gate, gate_node = gate_bookkeeping.find_gate(
-                session, applied.gate_input.gate_id
-            )
-            gate_attempt = gate_node.latest_attempt()
-            if gate_attempt is None or gate.decision is not None:
-                raise OrchestratorDecisionRefusedError("gate is not pending a decision")
-            gate_decision = self._gate_decision_from_input(gate, applied.gate_input)
-            reason = self._apply_gate_decision(
-                session, gate_node, gate_attempt, gate, gate_decision, now=now
+        if applied.gate_id is not None:
+            gate, gate_node = gate_bookkeeping.find_gate(session, applied.gate_id)
+            gate_attempt = self._stopped_attempt(gate_node, gate)
+            if decision.resolution is None:
+                raise InvalidTransitionError("admitted gate decision lost its resolution")
+            reason = self._apply_resolution(
+                session,
+                gate_node,
+                gate_attempt,
+                gate,
+                resolution=decision.resolution,
+                decision_id=decision_id,
+                now=now,
             )
         if decision.revision is not None:
             admission = self._goal_workflow_admission
@@ -1425,9 +1426,9 @@ class SessionService:
                 admission(decision.revision)
                 validate_workflow_blueprint(decision.revision.blueprint)
             except WorkflowAdmissionError as exc:
-                raise OrchestratorDecisionRefusedError(str(exc)) from exc
+                raise DecisionRefusedError(str(exc)) from exc
             if decision.revision.goal != session.goal:
-                raise OrchestratorDecisionRefusedError(
+                raise DecisionRefusedError(
                     "orchestrator revision cannot change the session goal"
                 )
             self._apply_workflow_revision(
@@ -1443,32 +1444,29 @@ class SessionService:
         decision_bookkeeping.check_resolution_effect(session, decision)
         if decision.complete is not None:
             if completion_gate_result is None:
-                raise OrchestratorDecisionRefusedError("complete requires its session gate result")
+                raise DecisionRefusedError("complete requires its session gate result")
             self._apply_session_completion(
                 session, decision.complete, completion_gate_result, now=now
             )
-        decision_bookkeeping.record_fact(
+        fact = decision_bookkeeping.record_fact(
             session,
             decision,
+            decision_id=decision_id,
             kind=applied.kind,
-            gate_decision_id=gate_decision.id if gate_decision is not None else None,
-            node_key=gate_node.key if gate_node is not None else None,
+            gate=gate,
             now=now,
         )
+        if gate_attempt is not None:
+            self._require_decision_fact(session, gate_attempt)
         session.updated_at = now
         await self._sessions.put(session)
-        if (
-            gate_decision is not None
-            and gate_node is not None
-            and gate_attempt is not None
-            and gate is not None
-        ):
-            await self._emit_gate_decision_commit(
+        if gate_node is not None and gate_attempt is not None and gate is not None:
+            await self._emit_decision_commit(
                 session,
                 gate_node,
                 gate_attempt,
                 gate,
-                gate_decision,
+                fact,
                 reason=reason,
             )
         if decision.complete is not None:
@@ -2047,66 +2045,34 @@ class SessionService:
         )
 
     @staticmethod
-    def _authorization_from_gate_decision(
+    def _authorization_from_decision(
         session: RuntimeSession,
         attempt: NodeAttempt,
         gate: Gate,
-        decision: GateDecision,
+        decision_id: str,
     ) -> TransitionAuthorization:
         if attempt.admitted_outcome_digest is None:
             raise InvalidTransitionError("gate decision has no admitted outcome")
         return TransitionAuthorization(
-            source=TransitionAuthorizationSource.GATE_DECISION,
+            source=TransitionAuthorizationSource.DECISION,
             session_id=session.id,
             node_key=gate.node_key,
             execution_id=attempt.id,
             outcome_digest=attempt.admitted_outcome_digest,
             proposal_digest=gate.result.proposal_digest,
             gate_result_id=gate.result.id,
-            gate_decision_id=decision.id,
+            decision_id=decision_id,
         )
 
-    def _validate_pending_gate_decision(
-        self,
-        session: RuntimeSession,
-        node: NodeState,
-        attempt: NodeAttempt,
-        gate: Gate,
-        decision: GateDecision,
-    ) -> None:
-        if session.status is not SessionStatus.WAITING_GATE:
-            raise InvalidTransitionError("gate decision requires a waiting session")
-        if node.status is not NodeStatus.PENDING_GATE:
-            raise InvalidTransitionError("gate decision requires a pending node")
+    @staticmethod
+    def _validate_decision_target(attempt: NodeAttempt, gate: Gate) -> None:
         if gate.result.disposition is not GateDisposition.SAFETY_HALT:
             raise InvalidTransitionError("gate decision must target a safety halt")
-        if gate_route(gate.result, session.orchestration) is GateRoute.LEGALITY_FAILED:
-            raise InvalidTransitionError("a failed legality check cannot await a decision")
-        accepted = decision.payload.get("accepted_checks", [])
-        if not isinstance(accepted, list) or not all(
-            isinstance(item, str) for item in accepted
-        ):
-            raise GateDecisionRefusedError("accepted_checks must be a list of check ids")
-        refusal = decision_refusal(
-            gate.result,
-            session.orchestration,
-            accept=decision.action is DecisionAction.APPROVE,
-            accepted_checks=accepted,
-        )
-        if refusal is not None:
-            raise GateDecisionRefusedError(refusal)
         if attempt.status is not AttemptStatus.RUNNING:
             raise InvalidTransitionError("gate decision execution is not running")
         if attempt.committed_gate_result != gate.result:
             raise InvalidTransitionError(
                 "gate decision does not target the committed GateResult"
-            )
-        if (
-            decision.gate_result_id != gate.result.id
-            or decision.original_proposal_digest != gate.result.proposal_digest
-        ):
-            raise InvalidTransitionError(
-                "gate decision identity does not match result and proposal"
             )
 
     def _commit_failed_execution(
@@ -2243,22 +2209,20 @@ class SessionService:
                 reason=reason,
             )
 
-    async def _emit_gate_decision_commit(
+    async def _emit_decision_commit(
         self,
         session: RuntimeSession,
         node: NodeState,
         attempt: NodeAttempt,
         gate: Gate,
-        decision: GateDecision,
+        decision: DecisionFact,
         *,
         reason: str,
     ) -> None:
-        await self._events.gate_decision_applied(
+        await self._events.decision_applied(
             session.id,
             node=node,
-            gate_id=gate.id,
-            action=decision.action.value,
-            actor=decision.actor,
+            fact=decision,
             target_node_status=node.status.value,
         )
         if node.status is NodeStatus.COMPLETED:

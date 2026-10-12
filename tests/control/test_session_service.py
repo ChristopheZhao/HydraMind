@@ -18,19 +18,20 @@ from hydramind.control import (
     AgentReport,
     AttemptStatus,
     ControlPlane,
-    DecisionAction,
+    DecisionRefusedError,
     EffectRequestScope,
     ExecutionEpisodeOutcome,
     ExecutionLeaseError,
     ExecutionLeaseMode,
     FailureCategory,
-    GateDecisionInput,
     GatePolicyMode,
     GoalWorkflowProposal,
+    HumanDecision,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
     NodeGatePolicy,
+    NodeResolution,
     NodeStatus,
     OrchestratorDecision,
     OrchestratorDecisionTrigger,
@@ -119,7 +120,8 @@ def test_session_observability_boundary_is_internal() -> None:
     assert hasattr(session_observability_module, "node_correlation")
     assert hasattr(session_observability_module, "node_execution_completed_detail")
     assert hasattr(session_observability_module, "execution_lease_detail")
-    assert hasattr(session_observability_module, "gate_decision_detail")
+    assert hasattr(session_observability_module, "decision_detail")
+    assert not hasattr(session_observability_module, "gate_decision_detail")
     assert not hasattr(SessionService, "_emit")
     assert not hasattr(SessionService, "_node_correlation")
     assert "session_observability" not in control_api.__all__
@@ -343,18 +345,22 @@ async def test_gate_recorded_and_decision_revises(service: SessionService) -> No
     )
     pending = await plane.consume_execution_outcome(session.id, outcome)
     assert pending.gate is not None
-    await plane.apply_decision(
+    await plane.submit_decision(
         session.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=pending.gate.id,
-            action=DecisionAction.REVISE,
+            resolution=NodeResolution.REDO,
             actor="reviewer",
         ),
     )
     node = await service.get_node(session.id, "plan")
     assert node.status is NodeStatus.QUEUED
-    assert node.gates[-1].decision is not None
-    assert node.gates[-1].decision.action is DecisionAction.REVISE
+    fact = (await service.get_session(session.id)).decisions[-1]
+    assert (fact.gate_id, fact.resolution, fact.actor) == (
+        node.gates[-1].id,
+        NodeResolution.REDO,
+        "reviewer",
+    )
 
 
 @pytest.mark.asyncio
@@ -754,7 +760,7 @@ async def test_goal_revision_rejects_goal_change_without_pollution() -> None:
     session = await _goal_session_with_reserved_round(service, proposal)
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
-    with pytest.raises(ValueError, match="cannot change"):
+    with pytest.raises(DecisionRefusedError, match="cannot change"):
         await service.commit_orchestrator_decision(
             session.id,
             _revision_decision(
@@ -891,7 +897,7 @@ async def test_goal_revision_rejects_invalid_proposal_without_pollution(
     before = (await service.get_session(session.id)).model_dump(mode="json")
     events_before = list(observer.events)
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(DecisionRefusedError, match=error):
         await service.commit_orchestrator_decision(
             session.id,
             _revision_decision(session, _goal_proposal_variant(kind)),

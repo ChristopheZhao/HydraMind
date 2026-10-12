@@ -11,9 +11,10 @@ from hydramind.control import (
     BUILTIN_REQUIRED_GATE_POLICY,
     CheckStatus,
     ControlPlane,
-    DecisionAction,
+    DecisionActorKind,
     FailureCategory,
-    GateDecisionInput,
+    GateRoute,
+    HumanDecision,
     InMemorySessionStore,
     NodeResolution,
     NodeStatus,
@@ -161,9 +162,9 @@ class StubGoalPlanner:
         )
 
 
-class FeedbackReplanPlanner(StubGoalPlanner):
+class RecordingStubPlanner(StubGoalPlanner):
     def __init__(self) -> None:
-        self.feedback_seen: tuple[str, ...] = ()
+        self.triggers: list[OrchestratorDecisionTrigger | None] = []
 
     async def revise_plan(
         self,
@@ -174,21 +175,9 @@ class FeedbackReplanPlanner(StubGoalPlanner):
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan
-        if decision is None or decision.trigger is not OrchestratorDecisionTrigger.HUMAN_REPLAN:
-            return self._settle(decision, feedback)
-        self.feedback_seen = feedback
-        return PlanDelta(
-            add_tasks=(
-                PlanTaskSpec(
-                    key="review",
-                    role="reviewer",
-                    requires=("work",),
-                ),
-            ),
-            rationale="add review after verifier feedback",
-            feedback_refs=feedback,
-        )
+        del goal, current_plan, node_facts
+        self.triggers.append(decision.trigger if decision is not None else None)
+        return self._settle(decision, feedback)
 
 
 class UpdateResearchPlanner(StubGoalPlanner):
@@ -664,9 +653,10 @@ async def test_orchestrator_accept_listing_the_failed_check_completes_the_node(t
     gate = work.latest_gate()
     assert planner.accepted == ("verifier_feedback",)
     assert gate is not None and gate.result.proposal.kind is ProposedTransitionKind.COMPLETE
-    assert gate.decision is not None and gate.decision.action is DecisionAction.APPROVE
     assert work.status is NodeStatus.COMPLETED
-    accept = next(fact for fact in session.orchestrator_decisions if fact.resolution is not None)
+    accept = next(fact for fact in session.decisions if fact.resolution is not None)
+    assert accept.gate_id == gate.id
+    assert accept.actor_kind is DecisionActorKind.ORCHESTRATOR
     assert accept.resolution is NodeResolution.ACCEPT
     assert accept.accepted_checks == ("verifier_feedback",)
     assert session.status is SessionStatus.COMPLETED
@@ -718,18 +708,24 @@ async def test_goal_verifier_feedback_gate_halts_missing_artifact(tmp_path) -> N
         "delivery",
         CheckStatus.FAILED,
     )
-    assert gate.decision is not None
-    assert gate.decision.action is DecisionAction.REJECT
-    assert gate.decision.actor == "orchestrator"
-    assert gate.decision.payload["resolution"] == "fail_session"
+    fact = session.decisions[-1]
+    assert (fact.gate_id, fact.actor_kind, fact.actor) == (
+        gate.id,
+        DecisionActorKind.ORCHESTRATOR,
+        "orchestrator",
+    )
+    assert fact.resolution is NodeResolution.FAIL_SESSION
     assert output["_verifier_results"][0]["proof_status"] == "failed"
-    assert output["_feedback"][0]["suggested_action"] == "revise"
+    # G2: verifier feedback carries no suggested next step (ADR-0015 D1).
+    assert "suggested_action" not in output["_feedback"][0]
 
 
 @pytest.mark.asyncio
-async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
+async def test_human_redo_on_unverifiable_stop_reruns_without_orchestrator(tmp_path) -> None:
+    # G2 (ADR-0015 D2 R2): the human's redo is applied directly; the
+    # orchestrator is not invoked for it and no round is consumed.
     service = goal_session_service()
-    planner = FeedbackReplanPlanner()
+    planner = RecordingStubPlanner()
     write_turn = ScriptedTurn(
         content="",
         tool_calls=(
@@ -747,17 +743,17 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
             ScriptedTurn(content='{"draft": "v1"}'),
             write_turn,
             ScriptedTurn(content='{"done": true}'),
-            ScriptedTurn(content='{"reviewed": true}'),
         ]
     )
     tools = build_default_tool_registry(
         context=ToolContext(artifact_root=tmp_path, dry_run=True)
     )
+    control = ControlPlane(service, gate_fn=human_review_gate_fn("work"))
     agent = GoalDrivenOrchestratorAgent(
         provider=backend,
         # An unverifiable first-attempt check on "work" routes to the operator
-        # (ADR-0015 R2); the operator's REPLAN is a human round.
-        control=ControlPlane(service, gate_fn=human_review_gate_fn("work")),
+        # (ADR-0015 R2).
+        control=control,
         planner=planner,
         tool_provider=tools,
         tool_runner=tools,
@@ -784,29 +780,39 @@ async def test_goal_replan_decision_applies_delta_and_resumes(tmp_path) -> None:
     halted = await agent.run_goal_session(session.id)
     assert halted.kind is RuntimeDecisionKind.AWAIT_GATE
     assert halted.gate is not None
+    assert halted.gate_route is GateRoute.UNVERIFIABLE
+    rounds_before = (await service.get_session(session.id)).decision_rounds_used
 
-    decision = await agent.resume_goal_session(
+    applied = await control.submit_decision(
         session.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=halted.gate.id,
-            action=DecisionAction.REPLAN,
+            resolution=NodeResolution.REDO,
             actor="operator",
-            payload={"feedback": "operator requested a review step"},
+            reason="re-run after review",
         ),
     )
+    after_submit = await service.get_session(session.id)
+    assert applied.kind is RuntimeDecisionKind.CONTINUE
+    assert applied.node_status is NodeStatus.QUEUED
+    assert planner.triggers == []
+    assert after_submit.decision_rounds_used == rounds_before
+
+    decision = await agent.run_goal_session(session.id)
     stored = await service.get_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert stored.status is SessionStatus.COMPLETED
-    assert set(stored.nodes) == {"work", "review"}
-    assert stored.nodes["review"].latest_attempt().output == {"reviewed": True}
-    assert recover_goal_execution_plan(stored).tasks[1].key == "review"
-    assert "operator requested a review step" in planner.feedback_seen
-    assert "human_review: human review required" in planner.feedback_seen
-    replan_fact = stored.orchestrator_decisions[1]
-    assert replan_fact.trigger is OrchestratorDecisionTrigger.HUMAN_REPLAN
-    assert replan_fact.actor == "operator"
-    assert stored.nodes["work"].gates[0].decision.action is DecisionAction.REPLAN
+    assert stored.nodes["work"].latest_attempt().output["done"] is True
+    assert len(stored.nodes["work"].attempts) == 2
+    assert planner.triggers == [OrchestratorDecisionTrigger.READY_SET_EMPTY]
+    plan_fact, human_fact, complete_fact = stored.decisions
+    assert (human_fact.actor_kind, human_fact.actor) == (DecisionActorKind.HUMAN, "operator")
+    assert (human_fact.round, human_fact.trigger) == (None, None)
+    assert human_fact.resolution is NodeResolution.REDO
+    assert human_fact.route is GateRoute.UNVERIFIABLE
+    # The human fact takes no round: the next orchestrator round follows round 1.
+    assert (plan_fact.round, complete_fact.round) == (1, 2)
 
 
 @pytest.mark.asyncio
@@ -866,10 +872,9 @@ async def test_agent_repair_replans_verifier_gate(tmp_path) -> None:
     first_gate = work.gates[0]
     assert session.status is SessionStatus.COMPLETED
     assert len(work.attempts) == 2
-    assert first_gate.decision is not None
-    assert first_gate.decision.action is DecisionAction.REVISE
-    assert first_gate.decision.actor == "orchestrator"
-    assert first_gate.decision.payload["resolution"] == "redo"
+    redo = next(fact for fact in session.decisions if fact.gate_id == first_gate.id)
+    assert (redo.actor_kind, redo.actor) == (DecisionActorKind.ORCHESTRATOR, "orchestrator")
+    assert redo.resolution is NodeResolution.REDO
     assert "missing expected artifact" in planner.feedback_seen[0]
     assert (tmp_path / "reports" / "done.txt").exists()
     assert (
@@ -947,9 +952,9 @@ async def test_decision_without_resolution_is_refused_and_exhausts_budget(tmp_pa
     assert session.decision_rounds_used == GOAL_MAX_DECISION_ROUNDS
     # Only the initial plan was admitted; the refused rounds wrote no fact,
     # no gate decision and no extra attempt.
-    assert [fact.round for fact in session.orchestrator_decisions] == [1]
+    assert [fact.round for fact in session.decisions] == [1]
     assert len(work.attempts) == 1
-    assert work.gates[0].decision is None
+    assert all(fact.gate_id is None for fact in session.decisions)
 
 
 @pytest.mark.asyncio
@@ -994,7 +999,7 @@ async def test_budget_exhausted_before_invocation_fails_session(tmp_path) -> Non
     assert session.status is SessionStatus.FAILED
     assert session.error_message == "orchestrator decision budget exhausted: 1 rounds used"
     assert len(work.attempts) == 1
-    assert work.gates[0].decision is None
+    assert all(fact.gate_id is None for fact in session.decisions)
     assert planner.feedback_seen == ()
 
 
@@ -1164,7 +1169,7 @@ async def test_goal_session_applies_plan_delta_and_runs_added_task() -> None:
     assert set(stored.nodes) == {"research", "write"}
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
     assert recover_goal_execution_plan(stored).tasks[1].key == "write"
-    assert [(fact.kind.value, fact.trigger.value) for fact in stored.orchestrator_decisions] == [
+    assert [(fact.kind.value, fact.trigger.value) for fact in stored.decisions] == [
         ("plan", "initial"),
         ("revise", "ready_set_empty"),
         ("complete", "ready_set_empty"),
@@ -1207,7 +1212,10 @@ async def test_goal_plan_delta_removes_task_without_losing_node_history(tmp_path
     assert decision.kind is RuntimeDecisionKind.COMPLETE
     assert stored.nodes["research"].status is NodeStatus.STALE
     assert len(stored.nodes["research"].attempts) == 1
-    assert stored.nodes["research"].gates[0].decision.payload["resolution"] == "replace"
+    replace = next(
+        fact for fact in stored.decisions if fact.gate_id == stored.nodes["research"].gates[0].id
+    )
+    assert replace.resolution is NodeResolution.REPLACE
     assert stored.nodes["write"].latest_attempt().output == {"report": "done"}
     assert [task.key for task in recover_goal_execution_plan(stored).tasks] == ["write"]
     assert stored.metadata["workflow_revisions"][-1]["removed_node_keys"] == [
@@ -1254,7 +1262,10 @@ async def test_goal_plan_delta_update_requeues_changed_node_after_gate(tmp_path)
     stored = await service.get_session(session.id)
 
     assert decision.kind is RuntimeDecisionKind.COMPLETE
-    assert stored.nodes["research"].gates[0].decision.payload["resolution"] == "redo"
+    redo = next(
+        fact for fact in stored.decisions if fact.gate_id == stored.nodes["research"].gates[0].id
+    )
+    assert redo.resolution is NodeResolution.REDO
     assert [
         attempt.output["research"] for attempt in stored.nodes["research"].attempts
     ] == ["v1", "v2"]

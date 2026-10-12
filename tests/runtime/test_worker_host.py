@@ -1341,9 +1341,9 @@ async def test_worker_goal_once_containment_failure_is_resolved_by_orchestrator(
     gate = work_node.latest_gate()
     assert gate is not None
     assert gate.name == "verifier_feedback"
-    assert gate.decision is not None
-    assert gate.decision.actor == "orchestrator"
-    assert gate.decision.payload["resolution"] == "fail_session"
+    fact = next(item for item in refreshed.decisions if item.gate_id == gate.id)
+    assert fact.actor == "orchestrator"
+    assert fact.resolution.value == "fail_session"
     failed_names = {
         item.evaluator_ref
         for item in gate.result.consumed_verifier_evidence

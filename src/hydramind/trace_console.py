@@ -187,7 +187,7 @@ def _detail_oneline(event: ObservationEvent) -> str:
     if kind is _K.DECISION_APPLIED:
         # `actor` is a first-class event field, not part of detail.
         bits = [f"actor={event.actor}"] if event.actor else []
-        rest = pick("action", "target_node_status")
+        rest = pick("resolution", "actor_kind", "route", "target_node_status")
         if rest:
             bits.append(rest)
         return " ".join(bits)

@@ -12,7 +12,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.states import DecisionAction, SessionOrchestration
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.orchestration import TaskContractVerifierRunner
 
@@ -80,7 +80,7 @@ async def test_task_contract_verifier_feedback_for_missing_artifacts(tmp_path) -
     feedback = verified.feedback[0]
     assert feedback.source == "verifier.artifact_exists"
     assert feedback.target_node_key == "write"
-    assert feedback.suggested_action is DecisionAction.REVISE
+    assert "suggested_action" not in type(feedback).model_fields
     assert "missing expected artifact" in feedback.message
 
 
