@@ -362,7 +362,8 @@ class PlanDelta(BaseModel):
 
     ``resolution`` answers an acceptance failure; Control applies it as given.
     An ``accept`` names the failed delivery checks it accepts in ``accepted_checks``.
-    An empty delta is a no-change decision, never completion (ADR-0014 D1).
+    An empty delta is a no-change decision, never completion (ADR-0014 D1);
+    ``complete`` names in ``result_nodes`` the tasks whose output is the result.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -373,6 +374,7 @@ class PlanDelta(BaseModel):
     rationale: str = ""
     feedback_refs: tuple[str, ...] = ()
     complete: bool = False
+    result_nodes: tuple[str, ...] = ()
     resolution: NodeResolution | None = None
     accepted_checks: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)

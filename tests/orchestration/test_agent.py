@@ -250,9 +250,9 @@ async def test_run_session_drives_linear_workflow_to_completion() -> None:
     assert s.status is SessionStatus.COMPLETED
     assert s.nodes["plan"].status is NodeStatus.COMPLETED
     assert s.nodes["write"].status is NodeStatus.COMPLETED
-    # Completion summary is the last completed node's output, threaded through
-    # the orchestrator-driven record (ADR-0008): control did not synthesize it.
-    assert s.summary_output == {"text": "full draft"}
+    # O7: a declared session's result is its DAG sink ("write"), fixed by the
+    # admitted recipe; Control derives the summary from that node's output.
+    assert s.summary_output == {"write": {"text": "full draft"}}
 
 
 @pytest.mark.asyncio

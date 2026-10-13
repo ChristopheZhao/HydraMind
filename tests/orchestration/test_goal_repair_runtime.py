@@ -164,7 +164,7 @@ class CountingPlanner:
             raise self._raises
         if self._revise is not None:
             return self._revise
-        return PlanDelta(rationale="all tasks done", complete=True)
+        return PlanDelta(rationale="all tasks done", complete=True, result_nodes=("write",))
 
 
 # ---- triggers (D5) ------------------------------------------------------------
@@ -606,12 +606,12 @@ async def test_only_a_typed_completion_refusal_is_a_refused_round(
     request = DecisionRequest(
         trigger=OrchestratorDecisionTrigger.READY_SET_EMPTY, round=2, rounds_remaining=2
     )
-    complete = PlanDelta(rationale="done", complete=True)
+    complete = PlanDelta(rationale="done", complete=True, result_nodes=("work",))
 
     with pytest.raises(DecisionRefusedError, match="lacks committed transition"):
         runtime._decision(session, request, complete, None)
 
-    def defect(_session: RuntimeSession) -> object:
+    def defect(_session: RuntimeSession, _result_nodes: tuple[str, ...]) -> object:
         raise RuntimeError("completion defect")
 
     monkeypatch.setattr(OrchestratorAgent, "session_completion_proposal", defect)

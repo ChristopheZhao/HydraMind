@@ -280,7 +280,7 @@ async def test_sqlite_round_trip_preserves_session_transition_evidence(
                 ),
             ),
         ),
-        summary={"result": "persisted"},
+        result_nodes=("plan",),
     )
     await plane.consume_session_transition_proposal(session.id, proposal)
 
@@ -289,7 +289,7 @@ async def test_sqlite_round_trip_preserves_session_transition_evidence(
     )
     commit = reloaded.committed_session_transition
     assert reloaded.status is SessionStatus.COMPLETED
-    assert reloaded.summary_output == {"result": "persisted"}
+    assert reloaded.summary_output == {"plan": attempt.output}
     assert commit is not None
     assert commit.proposal == proposal
     assert commit.gate_result.id == commit.authorization.gate_result_id

@@ -490,7 +490,9 @@ async def test_orchestrator_plan_and_revise_each_emit_one_countable_event() -> N
             ),
             ScriptedTurn(content='{"draft": "done"}'),
             ScriptedTurn(
-                content=json.dumps({"rationale": "all done", "complete": True}),
+                content=json.dumps(
+                    {"rationale": "all done", "complete": True, "result_nodes": ["draft"]}
+                ),
                 usage=Usage(input_tokens=5, output_tokens=3),
             ),
         ]

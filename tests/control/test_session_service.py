@@ -308,6 +308,7 @@ async def test_invalid_session_transition_raises(service: SessionService) -> Non
                 workflow_version=session.workflow_version,
                 workflow_digest=session.workflow_digest,
                 committed_nodes=(),
+                result_nodes=(),
             ),
         )
 

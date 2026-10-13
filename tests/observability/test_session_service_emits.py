@@ -122,8 +122,6 @@ async def _commit_session_complete(
     plane: ControlPlane,
     service: SessionService,
     session_id: str,
-    *,
-    summary: dict,
 ) -> None:
     session = await service.get_session(session_id)
     attempt = session.nodes["a"].latest_attempt()
@@ -147,7 +145,7 @@ async def _commit_session_complete(
                 ),
             ),
         ),
-        summary=summary,
+        result_nodes=("a",),
     )
     await plane.consume_session_transition_proposal(session.id, proposal)
 
@@ -194,7 +192,6 @@ async def test_happy_path_emits_full_lifecycle() -> None:
         plane,
         service,
         s.id,
-        summary={"all": "good"},
     )
 
     kinds = obs.kinds()
@@ -225,7 +222,6 @@ async def test_control_events_carry_execution_correlation() -> None:
         plane,
         service,
         s.id,
-        summary={"all": "good"},
     )
 
     correlated = {

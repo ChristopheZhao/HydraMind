@@ -1864,7 +1864,11 @@ class SessionService:
             gate_result=gate_result,
             authorization=authorization,
         )
-        session.summary_output = dict(proposal.summary)
+        session.summary_output = {
+            key: dict(attempt.output)
+            for key in proposal.result_nodes
+            if (attempt := session.nodes[key].latest_attempt()) is not None
+        }
         session_lifecycle.transition_session(
             session,
             SessionStatus.COMPLETED,
@@ -1895,6 +1899,15 @@ class SessionService:
             raise InvalidTransitionError(
                 "session proposal does not exactly cover committed node transitions"
             )
+        # Every result node is a committed COMPLETED blueprint node (checked
+        # above for the whole blueprint); a non-empty workflow names at least one.
+        blueprint_keys = {spec.key for spec in session.workflow_blueprint.nodes}
+        results = proposal.result_nodes
+        if (blueprint_keys and not results) or len(set(results)) != len(results):
+            raise DecisionRefusedError("completion must name distinct result nodes")
+        unknown = [key for key in results if key not in blueprint_keys]
+        if unknown:
+            raise DecisionRefusedError(f"result nodes {unknown} are not in the workflow")
 
     @staticmethod
     def _committed_node_transition_refs(

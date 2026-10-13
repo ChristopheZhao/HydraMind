@@ -117,7 +117,7 @@ def _two_node_blueprint() -> WorkflowBlueprint:
 def _session_completion_proposal(
     session: RuntimeSession,
     *,
-    summary: dict[str, object] | None = None,
+    result_nodes: tuple[str, ...] | None = None,
 ) -> SessionTransitionProposal:
     refs: list[CommittedNodeTransitionRef] = []
     for spec in session.workflow_blueprint.nodes:
@@ -143,7 +143,11 @@ def _session_completion_proposal(
         workflow_version=session.workflow_version,
         workflow_digest=session.workflow_digest,
         committed_nodes=tuple(refs),
-        summary=dict(summary or {}),
+        result_nodes=(
+            result_nodes
+            if result_nodes is not None
+            else (session.workflow_blueprint.nodes[-1].key,)
+        ),
     )
 
 
@@ -178,7 +182,7 @@ async def test_node_apply_records_completion_without_completing_session(
     assert s.nodes["only"].status is NodeStatus.COMPLETED
 
     # The orchestrator-driven record is the only path to COMPLETED.
-    proposal = _session_completion_proposal(s, summary={"result": "ok"})
+    proposal = _session_completion_proposal(s, result_nodes=("only",))
     recorded = await plane.consume_session_transition_proposal(
         session.id,
         proposal,
@@ -186,7 +190,8 @@ async def test_node_apply_records_completion_without_completing_session(
     assert recorded.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.COMPLETED
-    assert s.summary_output == {"result": "ok"}
+    # O7: Control derives the summary from the named result nodes' outputs.
+    assert s.summary_output == {"only": s.nodes["only"].latest_attempt().output}
 
 
 @pytest.mark.asyncio
@@ -267,7 +272,7 @@ async def test_session_transition_duplicate_is_idempotent(
         AgentReport(node_key="only", agent_id="agent-1"),
     )
     running = await service.get_session(session.id)
-    proposal = _session_completion_proposal(running, summary={"result": "ok"})
+    proposal = _session_completion_proposal(running, result_nodes=("only",))
 
     await plane.consume_session_transition_proposal(session.id, proposal)
     after_first = await service.get_session(session.id)
@@ -279,7 +284,8 @@ async def test_session_transition_duplicate_is_idempotent(
     duplicate = await service.get_session(session.id)
     assert duplicate.version == first_version
     assert duplicate.committed_session_transition == first_commit
-    assert duplicate.summary_output == {"result": "ok"}
+    assert duplicate.summary_output == after_first.summary_output
+    assert set(duplicate.summary_output) == {"only"}
 
 
 @pytest.mark.asyncio

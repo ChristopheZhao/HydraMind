@@ -42,6 +42,12 @@ async def _run_example(artifact_root: Path):
     )
 
 
+def _single_result(session):  # type: ignore[no-untyped-def]
+    """The one result node output; O7 keys summary_output by result node."""
+    [output] = session.summary_output.values()
+    return output
+
+
 def _artifact_verifier_passed(session) -> bool:
     """True when the TaskContract artifact-existence verifier passed.
 
@@ -188,7 +194,7 @@ async def test_native_team_example_delivers_verified_artifact_e2e(
     # The artifact is produced by the TEAM (the writer's tool call drained
     # through the real tool runner), evidenced by a drained tool call on the
     # writer member's collaboration result.
-    collaboration = session.summary_output["collaboration"]
+    collaboration = _single_result(session)["collaboration"]
     writer = next(member for member in collaboration["results"] if member["agent_id"] == "writer")
     assert writer["tool_call_count"] == 1
 
@@ -249,7 +255,7 @@ async def test_same_native_team_swaps_execution_harness_with_fixed_layers(
     assert (artifact_root / ARTIFACT_NAME).exists()
 
     for session in (default_session, submit_session):
-        collaboration = session.summary_output["collaboration"]
+        collaboration = _single_result(session)["collaboration"]
         assert collaboration["team_id"] == "swap-team"
         assert collaboration["protocol"]["topology"] == "pipeline"
         assert collaboration["aggregation"] == {"strategy": "collect"}
@@ -270,8 +276,8 @@ async def test_same_native_team_swaps_execution_harness_with_fixed_layers(
 
     # The selected Harness recursively reaches every member without a separate
     # orchestration-owned member strategy.
-    default_members = default_session.summary_output["collaboration"]["results"]
-    submit_members = submit_session.summary_output["collaboration"]["results"]
+    default_members = _single_result(default_session)["collaboration"]["results"]
+    submit_members = _single_result(submit_session)["collaboration"]["results"]
     assert {m["execution_harness"] for m in default_members} == {
         "HydraMindExecutionHarness"
     }

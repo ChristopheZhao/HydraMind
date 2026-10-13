@@ -317,7 +317,9 @@ class OrchestratorAgent:
                 # orchestrator DECIDES no work remains and RECORDS session
                 # completion via control (ADR-0008). DAG readiness is a declared
                 # structural recipe (config), not a control-made decision.
-                proposal = self.session_completion_proposal(session)
+                proposal = self.session_completion_proposal(
+                    session, self.declared_result_nodes(session.workflow_blueprint)
+                )
                 return await self._control.consume_session_transition_proposal(
                     session_id,
                     proposal,
@@ -484,27 +486,21 @@ class OrchestratorAgent:
         }
 
     @staticmethod
-    def _completion_summary(session: RuntimeSession) -> dict[str, Any] | None:
-        """Summary for the recorded session completion: last completed node output.
+    def declared_result_nodes(blueprint: WorkflowBlueprint) -> tuple[str, ...]:
+        """A declared recipe's results are its DAG sinks, in blueprint order.
 
-        The summary is the persisted output of the most recently updated
-        committed COMPLETED node.
+        This is fixed by the admitted recipe's structure, never by run timing.
         """
-        completed = [node for node in session.nodes.values() if node.status is NodeStatus.COMPLETED]
-        if not completed:
-            return None
-        last = max(completed, key=lambda node: node.updated_at)
-        attempt = last.latest_attempt()
-        if attempt is None or not attempt.output:
-            return None
-        return dict(attempt.output)
 
-    @classmethod
+        required = {key for spec in blueprint.nodes for key in spec.requires}
+        return tuple(spec.key for spec in blueprint.nodes if spec.key not in required)
+
+    @staticmethod
     def session_completion_proposal(
-        cls,
         session: RuntimeSession,
+        result_nodes: tuple[str, ...],
     ) -> SessionTransitionProposal:
-        """Propose DAG completion from already committed node transitions."""
+        """Propose completion naming the result nodes the decider chose."""
 
         refs: list[CommittedNodeTransitionRef] = []
         for spec in session.workflow_blueprint.nodes:
@@ -538,7 +534,7 @@ class OrchestratorAgent:
             workflow_version=session.workflow_version,
             workflow_digest=session.workflow_digest,
             committed_nodes=tuple(refs),
-            summary=cls._completion_summary(session) or {},
+            result_nodes=result_nodes,
         )
 
     async def _invoke_for_node(

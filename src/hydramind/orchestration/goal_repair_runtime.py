@@ -206,7 +206,9 @@ class GoalDecisionRuntime:
         complete = None
         if delta.complete:
             try:
-                complete = OrchestratorAgent.session_completion_proposal(session)
+                complete = OrchestratorAgent.session_completion_proposal(
+                    session, delta.result_nodes
+                )
             except SessionCompletionRefusedError as exc:
                 raise DecisionRefusedError(str(exc)) from exc
         return OrchestratorDecision(

@@ -113,21 +113,30 @@ class StubGoalPlanner:
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan, node_facts
-        return self._settle(decision, feedback)
+        del goal, node_facts
+        return self._settle(decision, feedback, current_plan)
 
     @staticmethod
     def _settle(
         decision: DecisionRequest | None,
         feedback: tuple[str, ...],
+        current_plan: ExecutionPlan,
     ) -> PlanDelta:
-        """Complete on an empty ready set; fail the session on a failed check."""
+        """Complete on an empty ready set naming the plan's sink tasks as the
+        result; fail the session on a failed check."""
 
         trigger = decision.trigger if decision is not None else None
+        complete = trigger is OrchestratorDecisionTrigger.READY_SET_EMPTY
+        required = {key for task in current_plan.tasks for key in task.requires}
         return PlanDelta(
             rationale="stub orchestrator does not mutate the plan",
             feedback_refs=feedback,
-            complete=trigger is OrchestratorDecisionTrigger.READY_SET_EMPTY,
+            complete=complete,
+            result_nodes=(
+                tuple(task.key for task in current_plan.tasks if task.key not in required)
+                if complete
+                else ()
+            ),
             resolution=(
                 NodeResolution.FAIL_SESSION
                 if trigger is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
@@ -175,9 +184,9 @@ class RecordingStubPlanner(StubGoalPlanner):
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan, node_facts
+        del goal, node_facts
         self.triggers.append(decision.trigger if decision is not None else None)
-        return self._settle(decision, feedback)
+        return self._settle(decision, feedback, current_plan)
 
 
 class UpdateResearchPlanner(StubGoalPlanner):
@@ -190,9 +199,9 @@ class UpdateResearchPlanner(StubGoalPlanner):
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan
+        del goal
         if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
-            return self._settle(decision, feedback)
+            return self._settle(decision, feedback, current_plan)
         return PlanDelta(
             update_tasks=(
                 PlanTaskSpec(
@@ -220,9 +229,9 @@ class ArtifactRepairPlanner(StubGoalPlanner):
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan
+        del goal
         if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
-            return self._settle(decision, feedback)
+            return self._settle(decision, feedback, current_plan)
         self.feedback_seen = feedback
         return PlanDelta(
             resolution=NodeResolution.REDO,
@@ -303,7 +312,7 @@ class RequiredToolRoutingPlanner(StubGoalPlanner):
                     ),
                     feedback_refs=feedback,
                 )
-        return self._settle(decision, feedback)
+        return self._settle(decision, feedback, current_plan)
 
 
 class NoResolutionPlanner(StubGoalPlanner):
@@ -340,7 +349,7 @@ class AddWriterPlanner(StubGoalPlanner):
     ) -> PlanDelta:
         del goal, node_facts
         if any(task.key == "write" for task in current_plan.tasks):
-            return self._settle(decision, feedback)
+            return self._settle(decision, feedback, current_plan)
         return PlanDelta(
             add_tasks=(
                 PlanTaskSpec(key="write", role="writer", requires=("research",)),
@@ -361,9 +370,9 @@ class ReplaceResearchPlanner(StubGoalPlanner):
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan, node_facts
+        del goal, node_facts
         if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
-            return self._settle(decision, feedback)
+            return self._settle(decision, feedback, current_plan)
         return PlanDelta(
             remove_task_keys=("research",),
             update_tasks=(PlanTaskSpec(key="write", role="writer"),),
@@ -605,9 +614,9 @@ class AcceptListedChecksPlanner(StubGoalPlanner):
         node_facts: tuple[ReplanNodeFacts, ...] = (),
         decision: DecisionRequest | None = None,
     ) -> PlanDelta:
-        del goal, current_plan
+        del goal
         if decision is None or decision.trigger is not OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
-            return self._settle(decision, feedback)
+            return self._settle(decision, feedback, current_plan)
         self.accepted = tuple(
             check.check_id
             for facts in node_facts
