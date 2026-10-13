@@ -71,6 +71,23 @@ def decision_for_gate(session: RuntimeSession, gate_id: str) -> DecisionFact | N
     return next((fact for fact in session.decisions if fact.gate_id == gate_id), None)
 
 
+def undecided_stops(session: RuntimeSession) -> list[tuple[Gate, NodeState]]:
+    """Stops awaiting a decision, computed from gates and facts only."""
+
+    if session.status is not SessionStatus.WAITING_GATE:
+        return []
+    stops: list[tuple[Gate, NodeState]] = []
+    for node in session.nodes.values():
+        gate = node.latest_gate()
+        if (
+            node.status is NodeStatus.PENDING_GATE
+            and gate is not None
+            and decision_for_gate(session, gate.id) is None
+        ):
+            stops.append((gate, node))
+    return stops
+
+
 def admit_orchestration_mode(
     orchestration: object,
     *,
@@ -380,4 +397,5 @@ __all__ = [
     "record_initial_plan",
     "reserve_round",
     "stop_for_decision",
+    "undecided_stops",
 ]

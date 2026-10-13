@@ -43,6 +43,7 @@ from hydramind.control.models import (
     RuntimeSession,
     WorkflowRevision,
 )
+from hydramind.control.session_decisions import undecided_stops
 from hydramind.control.session_service import SessionService
 from hydramind.control.states import (
     ExecutionLeaseMode,
@@ -680,6 +681,24 @@ class ControlPlane:
             session_id=session_id,
             node_key="",
             node_status=node_status,
+        )
+
+    async def pending_stops(self, session_id: str) -> tuple[RuntimeDecision, ...]:
+        """Durable stops still awaiting a decision, each with its route row."""
+
+        session = await self._service.get_session(session_id)
+        return tuple(
+            RuntimeDecision(
+                kind=RuntimeDecisionKind.AWAIT_GATE,
+                session_id=session_id,
+                node_key=node.key,
+                node_status=node.status,
+                gate=gate,
+                gate_route=gate_route(gate.result, session.orchestration),
+                execution_id=gate.execution_id,
+                session_status=session.status,
+            )
+            for gate, node in undecided_stops(session)
         )
 
     async def submit_decision(self, session_id: str, decision: HumanDecision) -> RuntimeDecision:

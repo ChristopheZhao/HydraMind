@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 
 from hydramind import __version__
+from hydramind.cli_decisions import run_decision
 from hydramind.cli_doctor import run_doctor
 from hydramind.cli_parser import build_parser
 from hydramind.cli_runtime import handle_goal, handle_run, handle_worker
@@ -35,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_doctor(parsed, provider_factory=create_provider)
     if parsed.command == "trace":
         return run_trace(parsed)
+    if parsed.command == "decision":
+        return run_decision(parsed)
     parser.print_help()
     return 0
 

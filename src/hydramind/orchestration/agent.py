@@ -279,12 +279,16 @@ class OrchestratorAgent:
                     error=session.error_message,
                 )
             if session.status is SessionStatus.WAITING_GATE:
-                if last_decision is None:
+                if last_decision is not None:
+                    return last_decision
+                # A re-entry (redelivery, or a run before the decision) reports
+                # the durable stop Control holds; it is still waiting, not an error.
+                stops = await self._control.pending_stops(session_id)
+                if not stops:
                     raise RuntimeError(
-                        f"session {session_id} is WAITING_GATE but no gate decision "
-                        f"is recorded in this run — submit a decision to Control first"
+                        f"session {session_id} is WAITING_GATE without an undecided stop"
                     )
-                return last_decision
+                return stops[0]
 
             recovered = await self._control.recover_expired_node_executions(
                 session_id,
