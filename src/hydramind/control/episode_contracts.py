@@ -14,8 +14,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hydramind.control.states import DecisionAction
-
 
 class VerifierProofStatus(StrEnum):
     """Canonical proof semantics emitted by a verifier."""
@@ -84,7 +82,6 @@ class FeedbackRecord(BaseModel):
     message: str
     target_node_key: str | None = None
     severity: str = "info"
-    suggested_action: DecisionAction | None = None
     evidence_refs: tuple[str, ...] = ()
 
 
@@ -225,7 +222,8 @@ class SessionTransitionProposal(BaseModel):
     workflow_version: str = Field(min_length=1)
     workflow_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     committed_nodes: tuple[CommittedNodeTransitionRef, ...]
-    summary: dict[str, Any] = Field(default_factory=dict)
+    # Named by the decider (ADR-0014 D1); Control derives the summary from them.
+    result_nodes: tuple[str, ...]
 
     def canonical_digest(self) -> str:
         serialized = json.dumps(

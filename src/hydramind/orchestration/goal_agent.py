@@ -5,7 +5,6 @@ from __future__ import annotations
 from hydramind.control import (
     ControlPlane,
     EffectiveExecutionProfile,
-    GateDecisionInput,
     OrchestratorDecisionTrigger,
     RuntimeDecision,
     RuntimeSession,
@@ -193,13 +192,6 @@ class GoalDrivenOrchestratorAgent:
             lease_ttl_seconds=lease_ttl_seconds,
             lease_heartbeat_interval_seconds=lease_heartbeat_interval_seconds,
         )
-
-    async def resume_goal_session(
-        self,
-        session_id: str,
-        decision: GateDecisionInput,
-    ) -> RuntimeDecision:
-        return await self._decisions.resume(session_id, decision)
 
     async def run_goal(
         self,

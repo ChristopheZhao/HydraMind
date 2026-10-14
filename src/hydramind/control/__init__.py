@@ -3,7 +3,7 @@
 See ``docs/architecture/20-control-plane.md``. Public surface:
 
     Data models:
-        RuntimeSession, NodeState, NodeExecution, NodeAttempt, Gate, GateDecision,
+        RuntimeSession, NodeState, NodeExecution, NodeAttempt, Gate, DecisionFact,
         ToolExecution, AgentReport, TransitionAuthorization, TaskContract,
         VerifierResult, FeedbackRecord,
         GoalArtifactQualityContract, InteractionLogEventKind, InteractionLogRecord,
@@ -11,7 +11,7 @@ See ``docs/architecture/20-control-plane.md``. Public surface:
 
     Enums:
         SessionStatus, NodeStatus, AttemptStatus, ToolExecutionStatus,
-        DecisionAction, CheckCategory, CheckStatus
+        DecisionActorKind, NodeResolution, CheckCategory, CheckStatus
 
     Services:
         SessionService, SessionStore, SessionStoreConflictError, InMemorySessionStore
@@ -61,7 +61,7 @@ from hydramind.control.gate_contracts import (
     SafetyHalt,
     SessionGateSubject,
 )
-from hydramind.control.gate_routes import GateDecisionRefusedError, GateRoute
+from hydramind.control.gate_routes import DecisionRefusedError, GateRoute
 from hydramind.control.interaction_state import (
     DurableInteraction,
     DurableMessage,
@@ -75,15 +75,15 @@ from hydramind.control.interaction_turn_lease import (
 )
 from hydramind.control.models import (
     AgentReport,
+    DecisionFact,
     EffectiveExecutionProfile,
     EffectRequest,
     EffectRequestScope,
     FeedbackRecord,
     Gate,
-    GateDecision,
-    GateDecisionInput,
     GoalArtifactQualityContract,
     GoalWorkflowProposal,
+    HumanDecision,
     IdempotencyRecord,
     InteractionLogEventKind,
     InteractionLogRecord,
@@ -91,7 +91,6 @@ from hydramind.control.models import (
     NodeExecution,
     NodeState,
     OrchestratorDecision,
-    OrchestratorDecisionFact,
     RuntimeSession,
     TaskContract,
     ToolExecution,
@@ -103,7 +102,6 @@ from hydramind.control.models import (
     WorkflowNodeSpec,
     WorkflowRevision,
 )
-from hydramind.control.session_decisions import OrchestratorDecisionRefusedError
 from hydramind.control.session_service import (
     ExecutionLeaseError,
     InvalidTransitionError,
@@ -111,7 +109,7 @@ from hydramind.control.session_service import (
 )
 from hydramind.control.states import (
     AttemptStatus,
-    DecisionAction,
+    DecisionActorKind,
     EffectRequestStatus,
     ExecutionLeaseMode,
     NodeResolution,
@@ -144,7 +142,9 @@ __all__ = [
     "CheckStatus",
     "CommittedNodeTransitionRef",
     "ControlPlane",
-    "DecisionAction",
+    "DecisionActorKind",
+    "DecisionFact",
+    "DecisionRefusedError",
     "DurableInteraction",
     "DurableMessage",
     "DurableProtocolOutcome",
@@ -165,9 +165,6 @@ __all__ = [
     "FailureCategory",
     "FeedbackRecord",
     "Gate",
-    "GateDecision",
-    "GateDecisionInput",
-    "GateDecisionRefusedError",
     "GateDisposition",
     "GateEvaluatorResult",
     "GateFn",
@@ -177,6 +174,7 @@ __all__ = [
     "GoalArtifactQualityContract",
     "GoalWorkflowAdmission",
     "GoalWorkflowProposal",
+    "HumanDecision",
     "IdempotencyRecord",
     "InMemorySessionStore",
     "InteractionLogEventKind",
@@ -190,9 +188,7 @@ __all__ = [
     "NodeState",
     "NodeStatus",
     "OrchestratorDecision",
-    "OrchestratorDecisionFact",
     "OrchestratorDecisionKind",
-    "OrchestratorDecisionRefusedError",
     "OrchestratorDecisionTrigger",
     "ProposedStateTransition",
     "ProposedTransitionKind",

@@ -100,7 +100,7 @@ def test_goal_agent_factory_builds_agent_from_plan() -> None:
 
     assert hasattr(agent, "start_session")
     assert hasattr(agent, "run_session")
-    assert hasattr(agent, "resume_session")
+    assert not hasattr(agent, "resume_session")
 
 
 def test_goal_agent_factory_rejects_plan_outside_goal_tool_scope() -> None:

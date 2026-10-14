@@ -10,12 +10,12 @@ rule repair-policy matrix is intentionally NOT reconstructed here.
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from hydramind.control import (
     CheckStatus,
+    DecisionActorKind,
     EpisodeGateSubject,
     Gate,
     GateEvaluatorResult,
@@ -76,13 +76,10 @@ class ReplanNodeFacts(BaseModel):
     turn_facts_omitted: int = 0
 
 
-def feedback_for_replan(
-    gate: Gate,
-    payload: dict[str, Any],
-) -> tuple[str, ...]:
+def feedback_for_replan(gate: Gate) -> tuple[str, ...]:
+    """Feedback strings read from the gate's committed check facts only."""
+
     feedback: list[str] = []
-    _extend_feedback(feedback, payload.get("feedback"))
-    _extend_feedback(feedback, payload.get("feedback_refs"))
     for evaluator_result in gate.result.evaluator_results:
         for record in evaluator_result.feedback:
             prefix = f"{record.source}: " if record.source else ""
@@ -113,9 +110,19 @@ def node_facts_for_replan(session: RuntimeSession, gate: Gate) -> ReplanNodeFact
 
 
 def returned_node_facts(session: RuntimeSession) -> tuple[ReplanNodeFacts, ...]:
-    """Facts for every node that returned since the last admitted decision."""
+    """Facts for every node that returned since the last orchestrator decision.
 
-    last = next(reversed(session.orchestrator_decisions), None)
+    A human decision is not an orchestrator round and does not move the window.
+    """
+
+    last = next(
+        (
+            fact
+            for fact in reversed(session.decisions)
+            if fact.actor_kind is DecisionActorKind.ORCHESTRATOR
+        ),
+        None,
+    )
     since = last.decided_at if last is not None else None
     facts: list[ReplanNodeFacts] = []
     for node in session.nodes.values():
@@ -251,18 +258,6 @@ def _bounded(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[: limit - len(TRUNCATION_MARKER)] + TRUNCATION_MARKER, True
-
-
-def _extend_feedback(items: list[str], raw: Any) -> None:
-    if raw is None:
-        return
-    if isinstance(raw, str):
-        items.append(raw)
-        return
-    if isinstance(raw, list | tuple):
-        for item in raw:
-            if isinstance(item, str):
-                items.append(item)
 
 
 def _dedupe(items: list[str]) -> tuple[str, ...]:

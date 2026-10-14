@@ -12,7 +12,6 @@ from hydramind.control.control_decisions import (
     RuntimeDecision,
     RuntimeDecisionKind,
 )
-from hydramind.control.control_gate_decisions import GateDecisionExecutor
 from hydramind.control.control_reports import (
     GateFn,
     evaluate_gate_result,
@@ -36,14 +35,15 @@ from hydramind.control.models import (
     EffectiveExecutionProfile,
     EffectRequest,
     EffectRequestScope,
-    GateDecisionInput,
     GoalWorkflowProposal,
+    HumanDecision,
     InteractionLogRecord,
     NodeAttempt,
     OrchestratorDecision,
     RuntimeSession,
     WorkflowRevision,
 )
+from hydramind.control.session_decisions import undecided_stops
 from hydramind.control.session_service import SessionService
 from hydramind.control.states import (
     ExecutionLeaseMode,
@@ -90,7 +90,6 @@ class ControlPlane:
     ) -> None:
         self._service = service
         self._gate_fn = gate_fn
-        self._gate_decision_executor = GateDecisionExecutor(service)
 
     @property
     def service(self) -> SessionService:
@@ -519,7 +518,7 @@ class ControlPlane:
             kind = RuntimeDecisionKind.FAIL
         else:
             kind = RuntimeDecisionKind.CONTINUE
-        fact = next(reversed(committed.orchestrator_decisions))
+        fact = next(reversed(committed.decisions))
         node = committed.nodes.get(fact.node_key) if fact.node_key else None
         return RuntimeDecision(
             kind=kind,
@@ -533,6 +532,8 @@ class ControlPlane:
                 else NodeStatus.QUEUED
             ),
             error=committed.error_message,
+            session_status=committed.status,
+            decision_id=fact.id,
         )
 
     async def consume_execution_outcome(
@@ -682,9 +683,45 @@ class ControlPlane:
             node_status=node_status,
         )
 
-    async def apply_decision(self, session_id: str, decision: GateDecisionInput) -> RuntimeDecision:
-        """Atomically apply an external decision to its immutable GateResult."""
-        return await self._gate_decision_executor.apply_decision(session_id, decision)
+    async def pending_stops(self, session_id: str) -> tuple[RuntimeDecision, ...]:
+        """Durable stops still awaiting a decision, each with its route row."""
+
+        session = await self._service.get_session(session_id)
+        return tuple(
+            RuntimeDecision(
+                kind=RuntimeDecisionKind.AWAIT_GATE,
+                session_id=session_id,
+                node_key=node.key,
+                node_status=node.status,
+                gate=gate,
+                gate_route=gate_route(gate.result, session.orchestration),
+                execution_id=gate.execution_id,
+                session_status=session.status,
+            )
+            for gate, node in undecided_stops(session)
+        )
+
+    async def submit_decision(self, session_id: str, decision: HumanDecision) -> RuntimeDecision:
+        """Atomically apply a human decision limited by its stop's route row."""
+
+        committed = await self._service.submit_decision(session_id, decision)
+        return RuntimeDecision(
+            kind=(
+                RuntimeDecisionKind.FAIL
+                if committed.session.status is SessionStatus.FAILED
+                else RuntimeDecisionKind.CONTINUE
+            ),
+            session_id=session_id,
+            node_key=committed.node.key,
+            node_status=committed.node.status,
+            gate=committed.gate,
+            gate_route=committed.fact.route,
+            error=committed.session.error_message,
+            execution_id=committed.gate.execution_id,
+            session_status=committed.session.status,
+            decision_id=committed.fact.id,
+            duplicate=committed.duplicate,
+        )
 
     async def apply_workflow_revision(
         self,

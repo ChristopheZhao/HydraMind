@@ -9,13 +9,13 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     CheckStatus,
     ControlPlane,
-    DecisionAction,
     ExecutionEpisodeOutcome,
-    GateDecisionInput,
     GateEvaluatorResult,
     GatePolicyMode,
+    HumanDecision,
     InMemorySessionStore,
     NodeGatePolicy,
+    NodeResolution,
     NodeState,
     RuntimeDecisionKind,
     RuntimeSession,
@@ -171,9 +171,10 @@ async def test_multiround_gate_revision_trace_and_console(tmp_path) -> None:
         ]
     )
     gate_registry = _revision_gate_registry()
+    control = ControlPlane(service, gate_fn=gate_registry.to_gate_fn())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service, gate_fn=gate_registry.to_gate_fn()),
+        control=control,
         workflow=_single_node(
             role="writer",
             gate_policy=_policy_for(gate_registry),
@@ -186,12 +187,13 @@ async def test_multiround_gate_revision_trace_and_console(tmp_path) -> None:
     assert halted.kind is RuntimeDecisionKind.AWAIT_GATE
     assert halted.gate is not None
 
-    await agent.resume_session(
+    await control.submit_decision(
         session.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=halted.gate.id,
-            action=DecisionAction.REVISE,
-            rationale="needs another pass",
+            resolution=NodeResolution.REDO,
+            actor="reviewer",
+            reason="needs another pass",
         ),
     )
     final = await agent.run_session(session.id)

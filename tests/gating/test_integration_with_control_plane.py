@@ -12,14 +12,14 @@ from hydramind.control import (
     CheckCategory,
     CheckStatus,
     ControlPlane,
-    DecisionAction,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
-    GateDecisionInput,
     GateEvaluatorResult,
     GatePolicyMode,
+    HumanDecision,
     InMemorySessionStore,
     NodeGatePolicy,
+    NodeResolution,
     NodeState,
     NodeStatus,
     ProposedStateTransition,
@@ -145,13 +145,13 @@ async def test_schema_pass_then_human_review_uses_one_bound_profile() -> None:
     assert publish.gate.name == "review_check:final_review"
     assert (await service.get_session(session.id)).status is SessionStatus.WAITING_GATE
 
-    approval = await plane.apply_decision(
+    approval = await plane.submit_decision(
         session.id,
-        GateDecisionInput(
+        HumanDecision(
             gate_id=publish.gate.id,
-            action=DecisionAction.APPROVE,
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=("review_check:final_review",),
             actor="reviewer-1",
-            payload={"accepted_checks": ["review_check:final_review"]},
         ),
     )
     final = await service.get_session(session.id)
@@ -177,9 +177,9 @@ async def test_schema_failure_persists_typed_feedback_then_revises() -> None:
     schema_result = bad.gate.result.evaluator_results[-1]
     assert schema_result.feedback[0].message == "_Required validation failed"
 
-    revised = await plane.apply_decision(
+    revised = await plane.submit_decision(
         session.id,
-        GateDecisionInput(gate_id=bad.gate.id, action=DecisionAction.REVISE),
+        HumanDecision(gate_id=bad.gate.id, resolution=NodeResolution.REDO, actor="reviewer"),
     )
     stored = await service.get_session(session.id)
     assert revised.kind is RuntimeDecisionKind.CONTINUE

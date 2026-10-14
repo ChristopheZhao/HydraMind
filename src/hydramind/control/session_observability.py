@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from hydramind.control.models import NodeAttempt, NodeState, RuntimeSession
+from hydramind.control.models import DecisionFact, NodeAttempt, NodeState, RuntimeSession
 from hydramind.control.states import NodeStatus, SessionStatus
 from hydramind.observability.emitter import Emitter
 from hydramind.observability.events import ObservationEvent, ObservationEventKind
@@ -405,14 +405,12 @@ class SessionEventReporter:
             ),
         )
 
-    async def gate_decision_applied(
+    async def decision_applied(
         self,
         session_id: str,
         *,
         node: NodeState,
-        gate_id: str,
-        action: str,
-        actor: str,
+        fact: DecisionFact,
         target_node_status: str,
     ) -> None:
         trace_id, execution_id = node_correlation(node)
@@ -422,10 +420,13 @@ class SessionEventReporter:
             node_key=node.key,
             trace_id=trace_id,
             execution_id=execution_id,
-            actor=actor,
-            detail=gate_decision_detail(
-                gate_id=gate_id,
-                action=action,
+            actor=fact.actor,
+            detail=decision_detail(
+                gate_id=fact.gate_id or "",
+                decision_id=fact.id,
+                resolution=fact.resolution.value if fact.resolution else "",
+                actor_kind=fact.actor_kind.value,
+                route=fact.route.value if fact.route else "",
                 target_node_status=target_node_status,
             ),
         )
@@ -566,15 +567,21 @@ def gate_recorded_detail(
     return {"gate_id": gate_id, "gate_name": gate_name, "outcome": outcome}
 
 
-def gate_decision_detail(
+def decision_detail(
     *,
     gate_id: str,
-    action: str,
+    decision_id: str,
+    resolution: str,
+    actor_kind: str,
+    route: str,
     target_node_status: str,
 ) -> dict[str, Any]:
     return {
         "gate_id": gate_id,
-        "action": action,
+        "decision_id": decision_id,
+        "resolution": resolution,
+        "actor_kind": actor_kind,
+        "route": route,
         "target_node_status": target_node_status,
     }
 

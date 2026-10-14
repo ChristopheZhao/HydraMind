@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 
+from hydramind.cli_decisions import register_decision_command
 from hydramind.cli_doctor import register_doctor_commands
 from hydramind.cli_trace import register_trace_command
 
@@ -750,6 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_queue_arguments(goal_daemon)
     register_doctor_commands(sub)
     register_trace_command(sub)
+    register_decision_command(sub, _add_queue_arguments)
     return parser
 
 

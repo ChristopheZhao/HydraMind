@@ -8,7 +8,6 @@ from typing import Any
 
 from hydramind.control import (
     ArtifactVerificationEvidence,
-    DecisionAction,
     FeedbackRecord,
     TaskContract,
     VerifierProofStatus,
@@ -120,7 +119,6 @@ def artifact_feedback(node_key: str, result: VerifierResult) -> FeedbackRecord:
         message=feedback_message(missing_items, invalid_items),
         target_node_key=node_key,
         severity="error",
-        suggested_action=DecisionAction.REVISE,
         evidence_refs=tuple(str(item) for item in missing_items + invalid_items),
     )
 
@@ -158,7 +156,6 @@ def content_feedback(
         message=f"{name}: {message}",
         target_node_key=node_key,
         severity="error",
-        suggested_action=DecisionAction.REVISE,
     )
 
 

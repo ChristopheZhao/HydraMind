@@ -37,6 +37,7 @@ from tests.goal_control import (
     GOAL_BUDGET,
     GOAL_BUDGET_CLI_ARGS,
     ORCHESTRATOR_COMPLETE_CONTENT,
+    orchestrator_complete_content,
 )
 from tests.queue.fake_redis_streams import FakeRedisStreams
 
@@ -96,7 +97,7 @@ class AutoModelPlannerProvider(ModelProvider):
             # The orchestrator completes once its single task has returned.
             return InvocationResult(
                 provider_id=self.name,
-                content=ORCHESTRATOR_COMPLETE_CONTENT,
+                content=orchestrator_complete_content("write"),
                 stop_reason=StopReason.END_TURN,
                 model_id="planner-model",
             )
@@ -826,9 +827,9 @@ def test_cli_goal_enqueue_only_then_worker_goal_loop_inherits_memory_store(
             _plan_turn({"key": "first", "role": "writer"}),
             _plan_turn({"key": "second", "role": "writer"}),
             ScriptedTurn(content='{"goal": 1}'),
-            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
+            ScriptedTurn(content=orchestrator_complete_content("first")),
             ScriptedTurn(content='{"goal": 2}'),
-            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
+            ScriptedTurn(content=orchestrator_complete_content("second")),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -1967,7 +1968,7 @@ def test_cli_goal_supports_model_planner_with_mock_backend(capsys, monkeypatch) 
                 """
             ),
             ScriptedTurn(content='{"note": "done"}'),
-            ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
+            ScriptedTurn(content=orchestrator_complete_content("write")),
         ]
     )
     monkeypatch.setattr(runtime_module, "_create_provider", lambda _name: provider)
@@ -2112,8 +2113,8 @@ def test_runtime_goal_missing_artifact_is_resolved_by_orchestrator() -> None:
     gate = session.nodes["work"].latest_gate()
     assert gate is not None
     assert gate.name == "verifier_feedback"
-    assert gate.decision is not None
-    assert gate.decision.payload["resolution"] == "fail_session"
+    fact = next(item for item in session.decisions if item.gate_id == gate.id)
+    assert fact.resolution.value == "fail_session"
 
 
 def test_cli_doctor_providers_with_mock_backend(capsys) -> None:

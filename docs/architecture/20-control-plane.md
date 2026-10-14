@@ -127,17 +127,28 @@ reports. On redelivery, the orchestrator asks control to recover expired
 7. Commits the admitted outcome, `GateResult`, `TransitionAuthorization`, and
    attempt/node/session transition through one `SessionService` put bound to the
    exact session version evaluated by the gate.
-8. Applies a stable external `GateDecisionInput` through one atomic commit.
-   `APPROVE` executes the halted result's original COMPLETE, FAIL, or REQUEUE
-   proposal; it never substitutes unconditional completion. The route row limits it
-   (ADR-0015 D2): no decision after a legality failure, no `APPROVE` on an
-   unverifiable stop, and an `APPROVE` of a delivery failure must list exactly the
-   failed checks in `payload["accepted_checks"]`; otherwise `GateDecisionRefusedError`
-   and nothing is written.
+8. Applies a decision on a stop as one session `DecisionFact` (ADR-0015 D3): a
+   human submits a typed `HumanDecision` through `submit_decision`, the
+   orchestrator through `consume_orchestrator_decision`; both share one admission
+   (`gate_routes.ALLOWED_DISPOSITIONS`, the row x actor table: R2 human
+   redo/fail_session, R3 orchestrator redo/replace/accept/fail_session, R4 human
+   redo/accept/fail_session, nothing on R1/R5) and one apply function. The fact,
+   the resolution and a `DECISION` `TransitionAuthorization` referencing the fact
+   are written in one put. `accept` executes the halted result's original
+   proposal and must list exactly the failed delivery checks in
+   `accepted_checks`. Anything else is a zero-write `DecisionRefusedError`. A
+   human fact has no round and does not move the orchestrator's returned-facts
+   window. Resubmitting the same decision id with the same content is a
+   duplicate; with other content, a refusal. `pending_stops` lists undecided stops
+   (computed from gates and facts). After a submission the runtime/CLI layer
+   re-enqueues the session (`hydramind decision submit`); Control never imports
+   the queue.
 9. Accepts terminal success only as a typed `SessionTransitionProposal` emitted
-   by Orchestration after DAG exhaustion. Control validates exact workflow and
-   committed-node evidence, produces the session-scoped `GateResult`, and writes
-   the terminal session commit once.
+   by Orchestration after DAG exhaustion. It names `result_nodes` (the
+   orchestrator's complete decision, or a declared recipe's DAG sinks); Control
+   validates exact workflow and committed-node evidence and the result nodes,
+   derives `summary_output = {node_key: committed output}` from them, produces
+   the session-scoped `GateResult`, and writes the terminal session commit once.
 10. Emits transition events only after the durable write; observers remain
     projections rather than an alternate state path.
 
@@ -157,9 +168,11 @@ class ControlPlane:
         self, session_id: str, outcome: ExecutionEpisodeOutcome
     ) -> RuntimeDecision: ...
 
-    async def apply_decision(
-        self, session_id: str, decision: GateDecisionInput
+    async def submit_decision(
+        self, session_id: str, decision: HumanDecision
     ) -> RuntimeDecision: ...
+
+    async def pending_stops(self, session_id: str) -> tuple[RuntimeDecision, ...]: ...
 
     async def consume_session_transition_proposal(
         self, session_id: str, proposal: SessionTransitionProposal

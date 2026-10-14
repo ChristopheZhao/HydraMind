@@ -1,7 +1,8 @@
 """Control's fixed route table from gate check facts (ADR-0015 D2).
 
 Rows are evaluated top-down and the first match wins. The gate never names a
-route; rows are added only by ADR. This is the single fact-to-route mapping.
+route; rows are added only by ADR. This is the single fact-to-route mapping and
+the single row x actor -> disposition table.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 
 from hydramind.control.gate_contracts import CheckCategory, CheckStatus, GateResult
-from hydramind.control.states import SessionOrchestration
+from hydramind.control.states import DecisionActorKind, NodeResolution, SessionOrchestration
 
 
 class GateRoute(StrEnum):
@@ -39,8 +40,24 @@ def gate_route(result: GateResult, orchestration: SessionOrchestration) -> GateR
     return GateRoute.AUTHORIZED
 
 
-class GateDecisionRefusedError(Exception):
-    """A decision is not allowed on its stop's route row; nothing was written."""
+class DecisionRefusedError(Exception):
+    """A submitted decision is inadmissible; nothing was written."""
+
+
+_HUMAN = DecisionActorKind.HUMAN
+_ORCHESTRATOR = DecisionActorKind.ORCHESTRATOR
+
+# Row x actor -> allowed dispositions (ADR-0015 D2). A cell absent here admits
+# no decision; R1 and R5 have no stop to decide.
+ALLOWED_DISPOSITIONS: dict[tuple[GateRoute, DecisionActorKind], frozenset[NodeResolution]] = {
+    (GateRoute.UNVERIFIABLE, _HUMAN): frozenset(
+        {NodeResolution.REDO, NodeResolution.FAIL_SESSION}
+    ),
+    (GateRoute.DELIVERY_FAILED_AUTONOMOUS, _ORCHESTRATOR): frozenset(NodeResolution),
+    (GateRoute.DELIVERY_FAILED_DECLARED, _HUMAN): frozenset(
+        {NodeResolution.REDO, NodeResolution.ACCEPT, NodeResolution.FAIL_SESSION}
+    ),
+}
 
 
 def failed_delivery_checks(result: GateResult) -> tuple[str, ...]:
@@ -51,29 +68,36 @@ def failed_delivery_checks(result: GateResult) -> tuple[str, ...]:
     )
 
 
+def allowed_dispositions(
+    route: GateRoute,
+    actor_kind: DecisionActorKind,
+) -> tuple[NodeResolution, ...]:
+    allowed = ALLOWED_DISPOSITIONS.get((route, actor_kind), frozenset())
+    return tuple(item for item in NodeResolution if item in allowed)
+
+
 def decision_refusal(
     result: GateResult,
-    orchestration: SessionOrchestration,
+    route: GateRoute,
     *,
-    accept: bool,
+    actor_kind: DecisionActorKind,
+    resolution: NodeResolution,
     accepted_checks: Sequence[str],
 ) -> str | None:
-    """Why a decision is not allowed on this row, or None (ADR-0015 D2).
+    """Why this actor's disposition is not allowed on the stop's row, or None.
 
-    Only a delivery failure (R3/R4) can be accepted, and an accept names exactly
-    the failed delivery checks it accepts; R2 allows redo / fail only.
+    An accept names exactly the failed delivery checks it accepts (ADR-0015 D2).
     """
 
-    route = gate_route(result, orchestration)
-    if route is GateRoute.LEGALITY_FAILED:
-        return "a failed legality check admits no decision"
-    if not accept:
+    allowed = allowed_dispositions(route, actor_kind)
+    if resolution not in allowed:
+        permitted = [item.value for item in allowed] or "no decision"
+        return (
+            f"route {route.value} allows {actor_kind.value} {permitted}; "
+            f"not {resolution.value}"
+        )
+    if resolution is not NodeResolution.ACCEPT:
         return "only an accept names accepted checks" if accepted_checks else None
-    if route not in {
-        GateRoute.DELIVERY_FAILED_AUTONOMOUS,
-        GateRoute.DELIVERY_FAILED_DECLARED,
-    }:
-        return f"route {route.value} cannot be accepted; only redo or fail"
     failed = sorted(failed_delivery_checks(result))
     if len(set(accepted_checks)) != len(accepted_checks) or sorted(accepted_checks) != failed:
         return f"accept must name exactly the failed delivery checks {failed}"
@@ -81,8 +105,10 @@ def decision_refusal(
 
 
 __all__ = [
-    "GateDecisionRefusedError",
+    "ALLOWED_DISPOSITIONS",
+    "DecisionRefusedError",
     "GateRoute",
+    "allowed_dispositions",
     "decision_refusal",
     "failed_delivery_checks",
     "gate_route",

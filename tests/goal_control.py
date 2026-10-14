@@ -37,8 +37,15 @@ GOAL_BUDGET_CLI_ARGS = [
     "--decision-rounds-threshold",
     str(GOAL_DECISION_ROUNDS_THRESHOLD),
 ]
-# The orchestrator's explicit completion once every task returned (ADR-0014 D1).
-ORCHESTRATOR_COMPLETE_CONTENT = json.dumps({"rationale": "all tasks done", "complete": True})
+def orchestrator_complete_content(*result_nodes: str) -> str:
+    """The orchestrator's explicit completion naming its result nodes (ADR-0014 D1)."""
+
+    return json.dumps(
+        {"rationale": "all tasks done", "complete": True, "result_nodes": list(result_nodes)}
+    )
+
+
+ORCHESTRATOR_COMPLETE_CONTENT = orchestrator_complete_content("work")
 
 
 def goal_execution_profile() -> EffectiveExecutionProfile:
@@ -132,5 +139,6 @@ __all__ = [
     "goal_execution_profile",
     "goal_session_service",
     "human_review_gate_fn",
+    "orchestrator_complete_content",
     "verifier_gate_fn",
 ]

@@ -7,7 +7,6 @@ from typing import Protocol
 from hydramind.control import (
     ControlPlane,
     EffectiveExecutionProfile,
-    GateDecisionInput,
     RuntimeDecision,
     SessionOrchestration,
 )
@@ -45,12 +44,6 @@ class GoalSessionAgent(Protocol):
         execution_owner: str | None = None,
         lease_ttl_seconds: int = 300,
         lease_heartbeat_interval_seconds: float | None = None,
-    ) -> RuntimeDecision: ...
-
-    async def resume_session(
-        self,
-        session_id: str,
-        decision: GateDecisionInput,
     ) -> RuntimeDecision: ...
 
 

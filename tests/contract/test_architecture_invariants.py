@@ -1667,7 +1667,7 @@ def test_control_plane_delegates_report_decision_helpers() -> None:
 def test_control_plane_delegates_gate_decision_apply() -> None:
     control_plane = CONTROL_ROOT / "control_plane.py"
     tree = _parse(control_plane)
-    method = _class_method(tree, "ControlPlane", "apply_decision")
+    method = _class_method(tree, "ControlPlane", "submit_decision")
     violations: list[str] = []
     for node in ast.walk(method):
         if isinstance(node, ast.Call):
@@ -1708,18 +1708,9 @@ def test_cross_layer_contracts_are_control_owned_without_orchestration_dependenc
     assert violations == []
 
 
-def test_control_gate_decision_helpers_stay_control_local() -> None:
-    tree = _parse(CONTROL_GATE_DECISION)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        for module in _imported_modules(node):
-            if any(
-                module == forbidden or module.startswith(f"{forbidden}.")
-                for forbidden in CONTROL_REPORT_FORBIDDEN_IMPORTS
-            ):
-                violations.append(f"{_relative(CONTROL_GATE_DECISION)}:{node.lineno} {module}")
-
-    assert violations == []
+def test_gate_decision_facade_is_retired() -> None:
+    # G2 (ADR-0015 D3): ControlPlane.submit_decision replaces the facade.
+    assert not CONTROL_GATE_DECISION.exists()
 
 
 def test_session_service_delegates_node_lifecycle_helpers() -> None:

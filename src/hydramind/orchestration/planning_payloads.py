@@ -117,6 +117,7 @@ def plan_delta_from_payload(
         or "model planner delta"
     )
     complete = _optional_bool(payload.get("complete"), owner="planner delta complete")
+    result_nodes = string_tuple(payload.get("result_nodes"))
     resolution = _resolution_from_payload(payload.get("resolution"))
     accepted_checks = string_tuple(payload.get("accepted_checks"))
     try:
@@ -127,6 +128,7 @@ def plan_delta_from_payload(
             rationale=rationale,
             feedback_refs=feedback_refs,
             complete=complete,
+            result_nodes=result_nodes,
             resolution=resolution,
             accepted_checks=accepted_checks,
         )

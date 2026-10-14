@@ -71,7 +71,8 @@ PLANNER_SYSTEM = (
     "and arbitration explicitly; omitted fields are not defaulted and make the plan "
     "unexecutable. "
     "When revising, an empty delta means no change and never completes the session; "
-    "set complete=true only when every task is completed and nothing else is needed. "
+    "set complete=true only when every task is completed and nothing else is needed, "
+    "and list in result_nodes the key of every task whose output is the session result. "
     "When decision.resolution_required_for names a failed task, set resolution to "
     "redo (run it again, optionally updated), replace (remove it and add replacement "
     "work), accept (keep its output as done) or fail_session. An accept must list in "
@@ -133,6 +134,7 @@ _PLAN_DELTA_RESPONSE_SHAPE: dict[str, Any] = {
     "update_tasks": [],
     "remove_task_keys": [],
     "complete": "boolean; true only when every task is done and no plan change is made",
+    "result_nodes": ["task key whose output is the session result; required with complete"],
     "resolution": (
         "redo|replace|accept|fail_session; required exactly when "
         "decision.resolution_required_for names a failed task, omitted otherwise"

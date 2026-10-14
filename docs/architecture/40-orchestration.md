@@ -54,15 +54,14 @@ class OrchestratorAgent:
     ) -> RuntimeSession: ...
 
     async def run_session(self, session_id: str) -> RuntimeDecision: ...
-
-    async def resume_session(
-        self, session_id: str, decision: GateDecisionInput | None = None
-    ) -> RuntimeDecision: ...
 ```
 
 `start_session` creates a fresh session from the blueprint. `run_session`
 loops until the session reaches a terminal state or a gate halts it.
-`resume_session` (optionally with a `GateDecisionInput`) restarts a halted run.
+A halted run continues after a decision is submitted to Control
+(`ControlPlane.submit_decision`, or `hydramind decision submit`, which re-enqueues
+the session); `run_session` on a session still waiting returns its durable stop as
+`AWAIT_GATE`, so a redelivery is acknowledged as still waiting.
 
 ## 3. Algorithm
 
@@ -70,11 +69,12 @@ loops until the session reaches a terminal state or a gate halts it.
 loop step 1..max_steps:
     session = control.service.get_session(session_id)
     if session.status in {COMPLETED, FAILED, CANCELLED}: return last_decision
-    if session.status is WAITING_GATE: return AWAIT_GATE (caller must apply_decision)
+    if session.status is WAITING_GATE: return the undecided stop as AWAIT_GATE
     next_node = first node in topological order with status == QUEUED and all `requires` COMPLETED
     if next_node is None:
-        build SessionTransitionProposal from exact workflow identity
-        and every committed node transition reference
+        build SessionTransitionProposal from exact workflow identity, every
+        committed node transition reference and result_nodes = the DAG sinks in
+        blueprint order (declared; fixed by the admitted recipe, not by timing)
         return control.consume_session_transition_proposal(session_id, proposal)
     role_prompt = prompts.lookup(blueprint.node_spec(next_node).role)
     tools = tool_provider.tools_for(next_node) if tool_provider else None
@@ -289,7 +289,7 @@ There is one orchestrator identity (actor `orchestrator`; plan/revise calls stil
 use the `planner` model route) with two entry points today: **session scope** — `ModelGoalPlanner.initial_plan` / `revise_plan`,
 each emitting one `orchestrator_planning_completed` event with usage; and **node
 scope** — the team turn of §7.1. A `revise_plan` triggered at a decision point (an orchestrator
-decision or a human REPLAN) receives typed, bounded `ReplanNodeFacts`
+decision; a human decides R2/R4 stops directly and never invokes it) receives typed, bounded `ReplanNodeFacts`
 (`orchestration/goal_repair.py`) read only from Control durable state: the gate's
 check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
 node-output summary that excludes the team wire payload, the durable

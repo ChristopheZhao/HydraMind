@@ -14,15 +14,15 @@ from hydramind.control import (
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
     ControlPlane,
-    DecisionAction,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
     FailureCategory,
-    GateDecisionInput,
     GatePolicyMode,
+    HumanDecision,
     InMemorySessionStore,
     InteractionLogEventKind,
     NodeGatePolicy,
+    NodeResolution,
     NodeStatus,
     ProposedStateTransition,
     ProposedTransitionKind,
@@ -250,9 +250,9 @@ async def test_run_session_drives_linear_workflow_to_completion() -> None:
     assert s.status is SessionStatus.COMPLETED
     assert s.nodes["plan"].status is NodeStatus.COMPLETED
     assert s.nodes["write"].status is NodeStatus.COMPLETED
-    # Completion summary is the last completed node's output, threaded through
-    # the orchestrator-driven record (ADR-0008): control did not synthesize it.
-    assert s.summary_output == {"text": "full draft"}
+    # O7: a declared session's result is its DAG sink ("write"), fixed by the
+    # admitted recipe; Control derives the summary from that node's output.
+    assert s.summary_output == {"write": {"text": "full draft"}}
 
 
 @pytest.mark.asyncio
@@ -360,9 +360,10 @@ async def test_gate_halts_run_and_resume_continues() -> None:
         profile_digest=registry.profile.digest,
     )
     service = SessionService(InMemorySessionStore())
+    control = ControlPlane(service, gate_fn=registry.to_gate_fn())
     agent = OrchestratorAgent(
         provider=backend,
-        control=ControlPlane(service, gate_fn=registry.to_gate_fn()),
+        control=control,
         workflow=WorkflowBlueprint(
             name="review-flow",
             nodes=(
@@ -389,14 +390,17 @@ async def test_gate_halts_run_and_resume_continues() -> None:
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.WAITING_GATE
 
-    resumed = await agent.resume_session(
+    # G2: the decision goes to Control's entry; the agent then runs on.
+    await control.submit_decision(
         session.id,
-        decision=GateDecisionInput(
+        HumanDecision(
             gate_id=halted.gate.id,
-            action=DecisionAction.APPROVE,
-            payload={"accepted_checks": [halted.gate.name]},
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=(halted.gate.name,),
+            actor="reviewer",
         ),
     )
+    resumed = await agent.run_session(session.id)
     assert resumed.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)
     assert s.status is SessionStatus.COMPLETED

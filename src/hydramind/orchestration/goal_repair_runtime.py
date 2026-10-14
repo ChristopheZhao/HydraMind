@@ -11,14 +11,11 @@ from collections.abc import Awaitable, Callable
 
 from hydramind.control import (
     ControlPlane,
-    DecisionAction,
+    DecisionRefusedError,
     Gate,
-    GateDecisionInput,
     GateRoute,
-    InvalidTransitionError,
     NodeStatus,
     OrchestratorDecision,
-    OrchestratorDecisionRefusedError,
     OrchestratorDecisionTrigger,
     RuntimeDecision,
     RuntimeDecisionKind,
@@ -26,7 +23,6 @@ from hydramind.control import (
     SessionStatus,
 )
 from hydramind.control.gate_contracts import canonical_contract_digest
-from hydramind.control.session_gates import find_gate
 from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.mas import UnexecutedProtocolError
 from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind
@@ -47,9 +43,10 @@ from hydramind.orchestration.planning import (
 )
 from hydramind.orchestration.planning_invocation import PlannerOutputError
 
-# Only explicit refusals of the orchestrator's output consume a round and loop;
-# every other exception is a defect and propagates (never swallowed).
-_REFUSALS = (OrchestratorDecisionRefusedError, InvalidTransitionError)
+# Only an explicit refusal of the orchestrator's output consumes a round and
+# loops; every other exception, InvalidTransitionError included, is a defect
+# and propagates (never swallowed).
+_REFUSALS = (DecisionRefusedError,)
 
 AgentForSessionFn = Callable[[str], Awaitable[GoalSessionAgent]]
 
@@ -114,36 +111,12 @@ class GoalDecisionRuntime:
             if decision.kind is not RuntimeDecisionKind.CONTINUE:
                 return decision
 
-    async def resume(
-        self,
-        session_id: str,
-        decision: GateDecisionInput,
-    ) -> RuntimeDecision:
-        """Apply a human gate decision; a human REPLAN is an orchestrator round."""
-
-        await self._agent_for_session(session_id)
-        if decision.action is DecisionAction.REPLAN:
-            session = await self._control.service.get_session(session_id)
-            gate, _node = find_gate(session, decision.gate_id)
-            applied = await self.decide(
-                session_id,
-                OrchestratorDecisionTrigger.HUMAN_REPLAN,
-                gate=gate,
-                human_decision=decision,
-            )
-        else:
-            applied = await self._control.apply_decision(session_id, decision)
-        if applied.kind is not RuntimeDecisionKind.CONTINUE:
-            return applied
-        return await self.run(session_id)
-
     async def decide(
         self,
         session_id: str,
         trigger: OrchestratorDecisionTrigger,
         *,
         gate: Gate | None = None,
-        human_decision: GateDecisionInput | None = None,
     ) -> RuntimeDecision:
         node_key = gate.node_key if gate is not None else None
         while True:
@@ -163,13 +136,13 @@ class GoalDecisionRuntime:
             invocation: object = None
             try:
                 try:
-                    delta = await self._revise(session, request, gate, human_decision)
+                    delta = await self._revise(session, request, gate)
                 except PlannerOutputError as exc:
                     # Unparseable orchestrator output is a refused round; any
                     # other planning error is a defect and propagates.
-                    raise OrchestratorDecisionRefusedError(str(exc)) from exc
+                    raise DecisionRefusedError(str(exc)) from exc
                 invocation = delta.metadata.get(ORCHESTRATOR_INVOCATION_KEY)
-                decision = self._decision(session, request, delta, gate, human_decision)
+                decision = self._decision(session, request, delta, gate)
                 result = await self._control.consume_orchestrator_decision(
                     session_id, decision
                 )
@@ -197,17 +170,9 @@ class GoalDecisionRuntime:
         session: RuntimeSession,
         request: DecisionRequest,
         gate: Gate | None,
-        human_decision: GateDecisionInput | None,
     ) -> PlanDelta:
         current = self._session_state.plan_from_session(session)
-        feedback = (
-            feedback_for_replan(
-                gate,
-                dict(human_decision.payload) if human_decision is not None else {},
-            )
-            if gate is not None
-            else ()
-        )
+        feedback = feedback_for_replan(gate) if gate is not None else ()
         return await self._planner.revise_plan(
             current.goal,
             current,
@@ -222,7 +187,6 @@ class GoalDecisionRuntime:
         request: DecisionRequest,
         delta: PlanDelta,
         gate: Gate | None,
-        human_decision: GateDecisionInput | None,
     ) -> OrchestratorDecision:
         revision = None
         if delta.has_changes:
@@ -237,14 +201,16 @@ class GoalDecisionRuntime:
                 WorkflowAdmissionError,
                 UnexecutedProtocolError,
             ) as exc:
-                raise OrchestratorDecisionRefusedError(str(exc)) from exc
+                raise DecisionRefusedError(str(exc)) from exc
             revision = updated.to_goal_workflow_proposal()
         complete = None
         if delta.complete:
             try:
-                complete = OrchestratorAgent.session_completion_proposal(session)
+                complete = OrchestratorAgent.session_completion_proposal(
+                    session, delta.result_nodes
+                )
             except SessionCompletionRefusedError as exc:
-                raise OrchestratorDecisionRefusedError(str(exc)) from exc
+                raise DecisionRefusedError(str(exc)) from exc
         return OrchestratorDecision(
             round=request.round,
             trigger=request.trigger,
@@ -257,7 +223,6 @@ class GoalDecisionRuntime:
             gate_id=gate.id if gate is not None else None,
             resolution=delta.resolution,
             accepted_checks=delta.accepted_checks,
-            human_decision=human_decision,
             reason=delta.rationale,
             feedback_refs=delta.feedback_refs,
         )

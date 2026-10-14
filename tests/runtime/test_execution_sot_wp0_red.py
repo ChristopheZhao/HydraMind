@@ -16,8 +16,8 @@ import pytest
 import hydramind.runtime as runtime_module
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
-    DecisionAction,
-    GateDecisionInput,
+    HumanDecision,
+    NodeResolution,
     OrchestratorDecision,
     OrchestratorDecisionTrigger,
     RuntimeSession,
@@ -185,17 +185,15 @@ def _durable_effect_snapshot(session: RuntimeSession) -> dict[str, Any]:
                         ),
                         "disposition": gate.result.disposition.value,
                         "proposal_digest": gate.result.proposal_digest,
-                        "decision": (
+                        "decision": tuple(
                             {
-                                "id": gate.decision.id,
-                                "action": gate.decision.action.value,
-                                "gate_result_id": gate.decision.gate_result_id,
-                                "original_proposal_digest": (
-                                    gate.decision.original_proposal_digest
-                                ),
+                                "id": fact.id,
+                                "resolution": fact.resolution,
+                                "gate_id": fact.gate_id,
+                                "proposal_digest": fact.proposal_digest,
                             }
-                            if gate.decision is not None
-                            else None
+                            for fact in session.decisions
+                            if fact.gate_id == gate.result.id
                         ),
                     }
                     for gate in node.gates
@@ -652,7 +650,6 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
     assert at_gate is not None
     gate = at_gate.nodes["review"].latest_gate()
     assert gate is not None
-    before = _durable_effect_snapshot(at_gate)
 
     _write_two_node_gate_workflow(
         workflow,
@@ -667,16 +664,23 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
         session_store_kind="sqlite",
         store_path=store_path,
     )
+    # G2: the decision is a Control fact, submitted without any runtime binding;
+    # the second runtime's semantics are checked when it executes.
+    await second_bundle.control.submit_decision(
+        session.id,
+        HumanDecision(
+            gate_id=gate.id,
+            resolution=NodeResolution.ACCEPT,
+            accepted_checks=(gate.name,),
+            actor="reviewer",
+        ),
+    )
+    decided = await SqliteSessionStore(store_path).get(session.id)
+    assert decided is not None
+    before = _durable_effect_snapshot(decided)
     error: Exception | None = None
     try:
-        await second_bundle.agent.resume_session(
-            session.id,
-            GateDecisionInput(
-                gate_id=gate.id,
-                action=DecisionAction.APPROVE,
-                payload={"accepted_checks": [gate.name]},
-            ),
-        )
+        await second_bundle.agent.run_session(session.id)
     except Exception as exc:  # typed pre-effect rejection is an allowed repair
         error = exc
     after = await SqliteSessionStore(store_path).get(session.id)
@@ -695,7 +699,8 @@ async def test_r06_cross_runtime_resume_preserves_prior_facts_and_semantics(
         return
     assert isinstance(error, StaticExecutionBindingError)
     assert _durable_effect_snapshot(after) == before
-    assert after == at_gate
+    assert after == decided
+    assert after.nodes["finish"].attempts == at_gate.nodes["finish"].attempts
 
 
 @pytest.mark.asyncio

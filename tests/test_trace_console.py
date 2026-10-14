@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from hydramind.control.session_observability import (
-    gate_decision_detail,
+    decision_detail,
     gate_recorded_detail,
     node_error_detail,
 )
@@ -99,8 +99,13 @@ def _sample_session() -> list[ObservationEvent]:
             event_id="e-dec",
             second=4,
             actor="simulated-human",
-            detail=gate_decision_detail(
-                gate_id="g-policy", action="reject", target_node_status="failed"
+            detail=decision_detail(
+                gate_id="g-policy",
+                decision_id="dec-1",
+                resolution="fail_session",
+                actor_kind="human",
+                route="unverifiable",
+                target_node_status="failed",
             ),
         ),
         _evt(ObservationEventKind.SESSION_FAILED, event_id="e-end", second=5),
@@ -258,7 +263,8 @@ def test_decision_summary_shows_actor_from_event_field() -> None:
     dec_line = next(line for line in lines if "decision_applied" in line)
     # actor is a first-class event field, NOT in detail
     assert "simulated-human" in dec_line
-    assert "reject" in dec_line
+    assert "fail_session" in dec_line
+    assert "human" in dec_line
 
 
 def test_node_failure_summary_shows_error() -> None:

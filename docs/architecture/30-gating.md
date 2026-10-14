@@ -100,10 +100,11 @@ passed). Otherwise it does not authorize, and Control routes by the fixed table:
 | all passed | execute original proposal | — |
 
 An accept names exactly the failed delivery facts it accepts (by `evaluator_ref`, the
-fact identity) and is recorded in the decision; a human APPROVE carries them in
-`payload["accepted_checks"]`. A decision outside its row is a typed zero-write refusal
-(`GateDecisionRefusedError`, or `OrchestratorDecisionRefusedError` for a counted
-orchestrator round). A new row needs an ADR. The table is `control/gate_routes.py`, the
+fact identity) in `accepted_checks` of the decision fact, for a human or the
+orchestrator alike. A decision outside its row (which actor may choose which
+disposition is `ALLOWED_DISPOSITIONS` in the same module) is a typed zero-write
+`DecisionRefusedError`; for the orchestrator the refused round stays counted.
+A new row needs an ADR. The table is `control/gate_routes.py`, the
 only fact-to-route mapping; `RuntimeDecision.gate_route` carries the row to Orchestration
 (ADR-0015 D1/D2).
 
