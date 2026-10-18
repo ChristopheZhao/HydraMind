@@ -67,7 +67,7 @@ class ModelGoalPlanner:
         *,
         role: str = PLANNING_ROUTE_ROLE,
         model_hint: ModelHint = ModelHint.POWERFUL,
-        max_tokens: int | None = 2048,
+        max_tokens: int | None = None,
         max_json_repairs: int = 1,
         max_invoke_retries: int = 1,
         retry_backoff_seconds: float = 0.0,
