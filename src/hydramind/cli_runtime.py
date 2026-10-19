@@ -218,6 +218,8 @@ def handle_goal(args: argparse.Namespace) -> int:
         "expected_artifacts": list(expected_artifacts),
         "approved_tools": list(approved_tools),
     }
+    if session.error_message is not None:
+        payload["error"] = session.error_message
     if args.artifact_root is not None:
         payload["artifact_root"] = str(args.artifact_root)
     if allowed_process_commands:
@@ -290,6 +292,8 @@ def handle_run(args: argparse.Namespace) -> int:
         "summary_output": session.summary_output,
         "queued_only": bool(args.enqueue_only),
     }
+    if session.error_message is not None:
+        payload["error"] = session.error_message
     artifact_root = getattr(args, "artifact_root", None)
     if artifact_root is not None:
         payload["artifact_root"] = str(artifact_root)

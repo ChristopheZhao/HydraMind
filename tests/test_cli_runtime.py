@@ -1676,6 +1676,7 @@ def test_cli_goal_fails_when_orchestrator_resolves_missing_artifact(
     payload = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert payload["status"] == "failed", payload
+    assert payload["error"], payload
     assert payload["expected_artifacts"] == ["reports/missing.md"]
     assert not (artifact_root / "reports" / "missing.md").exists()
 
