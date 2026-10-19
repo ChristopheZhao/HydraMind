@@ -122,6 +122,24 @@ async def test_model_goal_planner_builds_execution_plan_from_json() -> None:
 
 
 @pytest.mark.asyncio
+async def test_model_goal_planner_sets_no_output_cap_of_its_own() -> None:
+    """The output cap comes from the route config, never from a planner default."""
+
+    backend = MockProvider(
+        scripted=[
+            ScriptedTurn(
+                content='{"name": "p", "tasks": [{"key": "t", "role": "r", '
+                '"execution_mode": "direct", "description": "d"}]}'
+            )
+        ]
+    )
+
+    await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="write"))
+
+    assert backend.invocations[0]["max_tokens"] is None
+
+
+@pytest.mark.asyncio
 async def test_model_goal_planner_injects_opted_in_memory_context() -> None:
     store = InMemoryMemoryStore()
     await store.append(
