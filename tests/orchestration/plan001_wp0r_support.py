@@ -50,7 +50,7 @@ from hydramind.control import (
 )
 from hydramind.control.control_plane import RuntimeDecision
 from hydramind.control.interaction_state import DurableInteraction
-from hydramind.control.states import SessionOrchestration
+from hydramind.control.states import NodeStatus, SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
@@ -399,6 +399,10 @@ class HubSession:
     async def interaction(self) -> DurableInteraction | None:
         return await self.control.get_durable_interaction(self.session_id, self.interaction_id)
 
+    async def node_status(self) -> NodeStatus:
+        session = await self.service.get_session(self.session_id)
+        return session.nodes[NODE_KEY].status
+
     async def parent_execution_id(self) -> str:
         session = await self.service.get_session(self.session_id)
         attempt = session.nodes[NODE_KEY].latest_attempt()
@@ -417,7 +421,10 @@ class HubSession:
 class AttemptRun:
     log: EffectLog
     decision: RuntimeDecision | None
+    # ``error`` is a killed worker (HardCrash); ``runtime_error`` is an error the
+    # episode raised, which Control aborts and re-raises (ADR-0015 D6).
     error: BaseException | None
+    runtime_error: Exception | None = None
 
 
 async def open_hub_session(team: TeamSpec) -> HubSession:
@@ -558,6 +565,8 @@ async def run_attempt(
         )
     except HardCrash as exc:
         return AttemptRun(log=log, decision=None, error=exc)
+    except Exception as exc:
+        return AttemptRun(log=log, decision=None, error=None, runtime_error=exc)
     finally:
         hub.crash_before_admission = frozenset()
         hub.crash_before_admission_at = frozenset()

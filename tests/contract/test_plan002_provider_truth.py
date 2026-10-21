@@ -169,7 +169,14 @@ async def run_provider_episode(provider: OpenAICompatibleProvider) -> dict[str, 
         tool_runner=registry,
     )
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
-    decision = await agent.run_session(session.id)
+    # A provider rejection is a runtime error, never an episode result
+    # (ADR-0015 D6): it propagates and Control aborts the execution.
+    raised: ProviderInvocationError | None = None
+    decision = None
+    try:
+        decision = await agent.run_session(session.id)
+    except ProviderInvocationError as exc:
+        raised = exc
     stored = await service.get_session(session.id)
     node = stored.nodes["work"]
     attempt = node.latest_attempt()
@@ -178,7 +185,9 @@ async def run_provider_episode(provider: OpenAICompatibleProvider) -> dict[str, 
     gate = attempt.committed_gate_result
     return {
         "effects": effects,
-        "decision": decision.kind.value,
+        "decision": None if decision is None else decision.kind.value,
+        "raised": None if raised is None else raised.failure.kind.value,
+        "attempt": attempt.status.value,
         "session": stored.status.value,
         "node": node.status.value,
         "authorized": None
@@ -208,9 +217,19 @@ async def test_invalid_wire_never_becomes_success(case: str) -> None:
     assert facts["complete_proposals"] == [], facts
     assert facts["effects"] == [], facts
     assert facts["provider_calls"] == 1, facts
-    assert facts["proposals"] == ["fail"], facts
-    assert facts["gate_recorded"], facts
-    assert facts["transition_authorizations"] > 0, facts
+    assert_aborted_by_response_failure(facts)
+
+
+def assert_aborted_by_response_failure(facts: dict[str, Any]) -> None:
+    """The rejection propagates; Control aborts and requeues, writing no result."""
+
+    assert facts["raised"] == ProviderFailureKind.RESPONSE.value, facts
+    assert facts["session"] == "running", facts
+    assert facts["node"] == "queued", facts
+    assert facts["attempt"] == "aborted", facts
+    assert facts["proposals"] == [], facts
+    assert not facts["gate_recorded"], facts
+    assert facts["transition_authorizations"] == 0, facts
 
 
 @pytest.mark.asyncio
@@ -329,9 +348,7 @@ async def test_http200_decoder_rejection_never_becomes_success(
     assert facts["authorized"] is None, facts
     assert facts["complete_proposals"] == [], facts
     assert facts["effects"] == [], facts
-    assert facts["proposals"] == ["fail"], facts
-    assert facts["gate_recorded"], facts
-    assert facts["transition_authorizations"] > 0, facts
+    assert_aborted_by_response_failure(facts)
     assert len(calls) == 1, facts
 
 

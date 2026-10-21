@@ -72,7 +72,7 @@ from hydramind.control import (
     SessionStatus,
 )
 from hydramind.control.interaction_state import InteractionStatus, TurnStatus, durable_message_id
-from hydramind.control.states import SessionOrchestration
+from hydramind.control.states import NodeStatus, SessionOrchestration
 from hydramind.control.workflow_contract import validate_workflow_blueprint
 from hydramind.mas import (
     CollaborationMode,
@@ -134,7 +134,7 @@ async def test_control_base_trajectory_follows_the_coordinator_decisions(recipe:
     interaction = await hub.interaction()
     expected_order = (ORCHESTRATOR, WORKER_B, ORCHESTRATOR)
 
-    assert run.error is None
+    assert run.error is None and run.runtime_error is None
     assert run.log.model_actors() == expected_order, _facts(trajectory=run.log.trajectory())
     assert interaction is not None and interaction.status is InteractionStatus.COMPLETED
     assert tuple(turn.agent_id for turn in interaction.turns) == expected_order
@@ -511,7 +511,7 @@ async def test_control_resume_reuses_committed_coordinator_turn_without_replay()
     resumed = await run_attempt(hub, script={ORCHESTRATOR: [conclude()]}, owner="attempt-2")
     interaction = await hub.interaction()
 
-    assert resumed.error is None
+    assert resumed.error is None and resumed.runtime_error is None
     assert resumed.log.model_actors() == (WORKER_B, ORCHESTRATOR), _facts(
         resumed_trajectory=resumed.log.trajectory()
     )
@@ -580,9 +580,11 @@ async def test_r08_invalid_durable_coordination_fact_fails_closed_before_worker_
         )
         interaction = await hub.interaction()
         durable_before = durable_summary(interaction)
-        assert first.error is None and first.decision is not None
-        assert first.decision.kind.value == "fail", durable_before
-        assert "not a declared member" in (first.decision.error or ""), first.decision
+        # The refusal is a raised error, not a FAIL decision (ADR-0015 D6):
+        # Control aborts the attempt and requeues the node.
+        assert first.error is None and first.decision is None
+        assert "not a declared member" in str(first.runtime_error), durable_before
+        assert await hub.node_status() is NodeStatus.QUEUED
         assert interaction is not None and interaction.decisions == ()
         assert durable_before["messages"] == ()
         # The only durable turn is the coordinator's admitted (uncommitted) claim.
@@ -716,7 +718,7 @@ async def test_r09_control_static_team_recipes_stay_executable(topology: str) ->
     hub, run = await run_fresh_hub(team)
     interaction = await hub.interaction()
 
-    assert run.error is None
+    assert run.error is None and run.runtime_error is None
     assert run.log.model_actors() == ("m1", "m2", "m3")
     assert interaction is not None and interaction.status is InteractionStatus.COMPLETED
     assert len(interaction.turns) == len(interaction.messages) == 3
@@ -745,7 +747,7 @@ async def test_r10_every_child_effect_is_admitted_gated_and_committed(recipe: st
     records = run.log.records
     interaction = await hub.interaction()
 
-    assert run.error is None
+    assert run.error is None and run.runtime_error is None
     model_effects = [index for index, record in enumerate(records) if record.kind == "model"]
     assert len(model_effects) == 3
     for position in model_effects:

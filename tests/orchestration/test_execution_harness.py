@@ -20,6 +20,7 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
+    AttemptStatus,
     ControlPlane,
     ExecutionLeaseMode,
     InMemorySessionStore,
@@ -1020,7 +1021,9 @@ async def test_both_harnesses_admit_all_team_member_tool_evidence(
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_catch_all_admits_failure_fact_without_recovery_policy() -> None:
+async def test_harness_exception_is_not_admitted_as_an_episode_outcome() -> None:
+    # ADR-0015 D6: the orchestrator no longer catches a Harness exception into
+    # an UNKNOWN/FAIL outcome; it aborts the execution and re-raises.
     service = SessionService(InMemorySessionStore())
     control = _no_gate_control(service)
     agent = OrchestratorAgent(
@@ -1039,30 +1042,18 @@ async def test_orchestrator_catch_all_admits_failure_fact_without_recovery_polic
         execution_harness_factory=_exploding_factory,
     )
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
-    decision = await agent.run_session(session.id)
-    assert decision.kind is RuntimeDecisionKind.FAIL
+    with pytest.raises(RuntimeError, match="harness exploded"):
+        await agent.run_session(session.id)
 
     stored = await service.get_session(session.id)
+    assert stored.status is SessionStatus.RUNNING
+    assert stored.nodes["work"].status is NodeStatus.QUEUED
     attempt = stored.nodes["work"].latest_attempt()
     assert attempt is not None
-    assert attempt.admitted_outcome is not None
-    outcome = attempt.admitted_outcome
-    assert outcome.session_id == stored.id
-    assert outcome.node_key == "work"
-    assert outcome.execution_id == attempt.id
-    assert outcome.trace_id == attempt.trace_id
-    assert outcome.harness_id == _ExplodingHarness.name
-    assert outcome.report.execution_id == attempt.id
-    assert outcome.report.error == "harness exploded"
-    assert outcome.failure is FailureCategory.UNKNOWN
-    assert outcome.proposed_transitions == (
-        ProposedStateTransition(
-            node_key="work",
-            kind=ProposedTransitionKind.FAIL,
-            reason="harness exploded",
-        ),
-    )
-    assert outcome.recovery_signals == ()
+    assert attempt.status is AttemptStatus.ABORTED
+    assert attempt.error == "RuntimeError: harness exploded"
+    assert attempt.admitted_outcome is None
+    assert attempt.committed_gate_result is None
 
 
 @pytest.mark.asyncio

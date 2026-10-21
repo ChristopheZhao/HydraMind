@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from hydramind.control import BUILTIN_NO_GATE_POLICY
-from hydramind.control.states import SessionStatus
+from hydramind.control import BUILTIN_NO_GATE_POLICY, InMemorySessionStore
+from hydramind.control.states import NodeStatus, SessionStatus
 from hydramind.harness import StopReason, ToolCall
 from hydramind.runtime import (
     build_runtime_bundle,
@@ -272,10 +272,17 @@ nodes:
         ]
     )
 
-    session = await run_workflow_file(workflow, provider=backend, env_file=None)
+    store = InMemorySessionStore()
+    # ADR-0015 D6: the unresolved call raises and aborts the execution; it is
+    # not rewritten into a FAILED session.
+    with pytest.raises(RuntimeError, match=r"unresolved tool calls: artifact\.write_text"):
+        await run_workflow_file(workflow, provider=backend, env_file=None, session_store=store)
+    (session_id,) = await store.all_ids()
+    session = await store.get(session_id)
+    assert session is not None
 
-    assert session.status is SessionStatus.FAILED
-    assert session.error_message == "unresolved tool calls: artifact.write_text"
+    assert session.status is SessionStatus.RUNNING
+    assert session.nodes["work"].status is NodeStatus.QUEUED
     assert backend.invocations[0]["tools"] == []
     assert len(backend.invocations) == 1
     attempt = session.nodes["work"].latest_attempt()

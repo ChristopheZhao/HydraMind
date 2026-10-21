@@ -533,6 +533,78 @@ class SessionService:
             )
         return tuple(recovered_execution.attempt for recovered_execution in recovered)
 
+    async def abort_node_execution(
+        self,
+        session_id: str,
+        execution_id: str,
+        *,
+        lease_token: str | None,
+        reason: str,
+    ) -> NodeAttempt | None:
+        """Abort a running execution on a runtime error, as lease expiry would.
+
+        The attempt is ABORTED, its node QUEUED, its dispatched effects UNKNOWN
+        and its child-turn leases reverted for resume. No gate, decision or
+        session status is written. An execution no longer running is a no-op.
+        """
+
+        session = await self.get_session(session_id)
+        now = _now()
+        attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if attempt.status is not AttemptStatus.RUNNING:
+            return None
+        if attempt.lease_mode is ExecutionLeaseMode.LEASED:
+            execution_bookkeeping.assert_execution_lease(
+                attempt,
+                lease_token or "",
+                as_of=now,
+                allow_expired=True,
+            )
+        if node.latest_attempt() is not attempt:
+            raise InvalidTransitionError(
+                f"execution {execution_id!r} is not the latest attempt of {node.key!r}"
+            )
+        aborted = node_lifecycle.abort_and_requeue_node(
+            node,
+            reason=reason,
+            now=now,
+            transition_attempt=self._attempt_transition,
+            transition_node=self._node_transition,
+        )
+        if aborted is None:
+            raise InvalidTransitionError(f"execution {execution_id!r} did not abort")
+        turns = turn_lease_bookkeeping.recover_execution_turn_leases(
+            session,
+            execution_id=execution_id,
+            now=now,
+        )
+        turn_execution_ids = {
+            turn.attempt_id
+            for item in turns
+            if (
+                turn := session.durable_interactions[
+                    item.interaction_id
+                ].turn_by_index(item.turn_index)
+            )
+            is not None
+            and turn.attempt_id is not None
+        }
+        effect_request_bookkeeping.mark_dispatched_requests_unknown(
+            session,
+            {execution_id, *turn_execution_ids},
+            now=now,
+        )
+        session.updated_at = now
+        await self._sessions.put(session)
+        await self._events.node_execution_aborted(
+            session_id,
+            node_key=node.key,
+            attempt=aborted,
+            reason=reason,
+        )
+        await self._events.node_revised(session_id, node=node, reason=reason)
+        return aborted
+
     async def prepare_effect_request(
         self,
         session_id: str,

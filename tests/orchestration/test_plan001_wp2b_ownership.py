@@ -26,6 +26,7 @@ import pytest
 
 from hydramind.control import SessionStatus
 from hydramind.control.interaction_state import InteractionStatus, durable_message_id
+from hydramind.control.states import NodeStatus
 from hydramind.harness import Message
 from hydramind.mas import AgentSpec, CollaborationProtocol, TeamSpec
 from hydramind.orchestration import collaboration_runtime
@@ -113,7 +114,7 @@ async def test_three_decision_trajectory_matches_the_durable_sequence(recipe: st
         script={ORCHESTRATOR: [assignment(WORKER_A), relay_from_seed, conclude("both accepted")]},
     )
     interaction = await hub.interaction()
-    assert run.error is None and interaction is not None
+    assert run.error is None and run.runtime_error is None and interaction is not None
     assert relayed == [a_message]
     relay_b = _relay(WORKER_B, [a_message])
 
@@ -209,7 +210,7 @@ async def test_unreferenced_peer_return_is_never_relayed_to_a_worker() -> None:
         hub_team(TEAM_AUTONOMOUS),
         script={ORCHESTRATOR: [assignment(WORKER_A), assignment(WORKER_B), conclude()]},
     )
-    assert run.error is None
+    assert run.error is None and run.runtime_error is None
     assert _seen(run, WORKER_B) == [[(ORCHESTRATOR, json.loads(assignment(WORKER_B)))]]
 
 
@@ -221,9 +222,10 @@ async def test_relay_of_an_uncommitted_ref_is_rejected_with_zero_worker_effects(
     run = await run_attempt(hub, script={ORCHESTRATOR: [_relay(WORKER_B, [bogus])]})
     interaction = await hub.interaction()
 
-    assert run.error is None and run.decision is not None
-    assert run.decision.kind.value == "fail"
-    assert "context_ref" in (run.decision.error or "")
+    # The refusal is a raised error, not a FAIL decision (ADR-0015 D6).
+    assert run.error is None and run.decision is None
+    assert "context_ref" in str(run.runtime_error)
+    assert await hub.node_status() is NodeStatus.QUEUED
     assert run.log.worker_model_actors() == ()
     assert interaction is not None and interaction.decisions == () and interaction.messages == ()
 
@@ -274,7 +276,7 @@ async def test_resume_after_assign_commit_runs_exactly_the_assigned_worker(
     resumed = await run_attempt(hub, script={ORCHESTRATOR: [conclude("b accepted")]}, owner="attempt-2")
     interaction = await hub.interaction()
 
-    assert resumed.error is None
+    assert resumed.error is None and resumed.runtime_error is None
     assert resumed.log.model_actors() == (WORKER_B, ORCHESTRATOR)
     assert [(r.actor, r.turn_index) for r in resumed.log.of_kind("admit")] == [
         (WORKER_B, 1),
@@ -309,7 +311,7 @@ async def test_resume_after_worker_commit_returns_to_the_orchestrator(
     resumed = await run_attempt(hub, script={ORCHESTRATOR: [conclude("a accepted")]}, owner="attempt-2")
     interaction = await hub.interaction()
 
-    assert resumed.error is None
+    assert resumed.error is None and resumed.runtime_error is None
     assert resumed.log.model_actors() == (ORCHESTRATOR,)
     assert [(r.actor, r.turn_index) for r in resumed.log.of_kind("admit")] == [(ORCHESTRATOR, 2)]
     # The resumed orchestrator reads the committed assign and A's return.
@@ -343,7 +345,7 @@ async def test_resume_after_conclude_commits_completion_without_any_child_effect
     resumed = await run_attempt(hub, owner="attempt-2")
     interaction = await hub.interaction()
 
-    assert resumed.error is None and resumed.decision is not None
+    assert resumed.error is None and resumed.runtime_error is None and resumed.decision is not None
     assert resumed.log.model_actors() == ()
     assert resumed.log.of_kind("admit") == () and resumed.log.of_kind("child_episode") == ()
     assert [r.actor for r in resumed.log.of_kind("complete")] == ["completion"]
@@ -386,7 +388,7 @@ async def test_static_recipes_keep_their_visibility_and_carry_no_return_edge(top
     hub, run = await run_fresh_hub(team)
     interaction = await hub.interaction()
 
-    assert run.error is None and interaction is not None
+    assert run.error is None and run.runtime_error is None and interaction is not None
     assert run.log.model_actors() == ("m1", "m2", "m3")
     if topology == "pipeline":
         assert run.log.peer_senders_seen_by("m3") == (("m1", "m2"),)

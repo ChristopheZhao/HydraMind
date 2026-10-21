@@ -13,10 +13,10 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
+    AttemptStatus,
     ControlPlane,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
-    FailureCategory,
     GatePolicyMode,
     HumanDecision,
     InMemorySessionStore,
@@ -560,7 +560,7 @@ async def test_missing_prompt_uses_builtin_prompt_fallback() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unresolved_tool_calls_fail_session() -> None:
+async def test_unresolved_tool_calls_abort_without_failing_session() -> None:
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -573,15 +573,17 @@ async def test_unresolved_tool_calls_fail_session() -> None:
     )
     agent, service = _wire(provider=backend)
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
-    decision = await agent.run_session(session.id)
+    with pytest.raises(RuntimeError, match="unresolved tool calls: search"):
+        await agent.run_session(session.id)
 
-    assert decision.kind is RuntimeDecisionKind.FAIL
     s = await service.get_session(session.id)
-    assert s.status is SessionStatus.FAILED
-    admitted = s.nodes["plan"].latest_attempt().admitted_outcome
-    assert admitted is not None
-    assert admitted.failure is FailureCategory.UNKNOWN
-    assert "unresolved tool calls: search" in (admitted.report.error or "")
+    assert s.status is SessionStatus.RUNNING
+    assert s.nodes["plan"].status is NodeStatus.QUEUED
+    attempt = s.nodes["plan"].latest_attempt()
+    assert attempt.status is AttemptStatus.ABORTED
+    assert attempt.admitted_outcome is None
+    assert s.nodes["plan"].gates == [] and s.decisions == []
+    assert attempt.committed_gate_result is None
 
 
 @pytest.mark.asyncio
@@ -1303,7 +1305,9 @@ async def test_subagent_path_stamps_speaker_name_and_threads_context() -> None:
     provider = MockProvider(scripted=[ScriptedTurn(content='{"captured": true}')])
     agent = OrchestratorAgent(
         provider=provider,
-        control=ControlPlane(SessionService(InMemorySessionStore())),
+        # The child turn needs a gate to be authorized; an unauthorized child
+        # now propagates instead of failing the node (ADR-0015 D6).
+        control=ControlPlane(SessionService(InMemorySessionStore()), gate_fn=_default_gate_fn()),
         workflow=WorkflowBlueprint(
             name="speaker-name-flow",
             nodes=(
