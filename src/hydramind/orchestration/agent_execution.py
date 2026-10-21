@@ -47,6 +47,10 @@ ChildInvocation = Callable[
 ]
 
 
+class ChildExecutionRefusedError(RuntimeError):
+    """Control committed the child turn without authorizing it (a recorded refusal)."""
+
+
 @dataclass(frozen=True)
 class AgentExecutionRuntime:
     """Owns harness invocation telemetry and execution lease heartbeats."""
@@ -270,7 +274,7 @@ class AgentExecutionRuntime:
                 if gate is not None
                 else "missing"
             )
-            raise RuntimeError(
+            raise ChildExecutionRefusedError(
                 f"child execution {spawned.id!r} was not authorized: {facts}"
             )
         return outcome

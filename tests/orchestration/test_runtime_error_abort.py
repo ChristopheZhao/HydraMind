@@ -30,6 +30,7 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.interaction_state import InteractionStatus, TurnStatus
 from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.store import SessionStoreConflictError
@@ -46,6 +47,16 @@ from hydramind.orchestration import OrchestratorAgent
 from hydramind.queue import InMemoryQueueAdapter
 from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
+from tests.orchestration.plan001_wp0r_support import (
+    ORCHESTRATOR,
+    TEAM_AUTONOMOUS,
+    WORKER_A,
+    assignment,
+    conclude,
+    hub_team,
+    open_hub_session,
+    run_attempt,
+)
 
 
 class _FailingProvider(MockProvider):
@@ -315,3 +326,43 @@ async def test_persistent_runtime_error_dead_letters_without_a_fabricated_termin
         AttemptStatus.ABORTED,
         AttemptStatus.ABORTED,
     ]
+
+
+def _explode(_messages: list[Message]) -> str:
+    raise RuntimeError("model service timed out")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owners", [(None, None), ("attempt-1", "attempt-2")], ids=["no-lease", "leased"])
+async def test_team_member_runtime_error_resumes_on_the_next_attempt(
+    owners: tuple[str | None, str | None],
+) -> None:
+    hub = await open_hub_session(hub_team(TEAM_AUTONOMOUS))
+
+    first = await run_attempt(
+        hub,
+        script={ORCHESTRATOR: [assignment(WORKER_A)], WORKER_A: [_explode]},
+        owner=owners[0],
+    )
+
+    assert first.error is None and first.decision is None
+    assert str(first.runtime_error) == "model service timed out"
+    assert await hub.node_status() is NodeStatus.QUEUED
+    interaction = await hub.interaction()
+    assert interaction is not None
+    assert interaction.status is InteractionStatus.RUNNING
+    assert interaction.error is None
+    worker_turn = interaction.turn_by_index(1)
+    assert worker_turn is not None
+    assert worker_turn.status is TurnStatus.PENDING
+    assert worker_turn.turn_lease_token is None
+    assert interaction.recovered_from_turn_index == 1
+
+    resumed = await run_attempt(hub, script={ORCHESTRATOR: [conclude()]}, owner=owners[1])
+
+    assert resumed.error is None and resumed.runtime_error is None
+    assert resumed.decision is not None
+    assert resumed.decision.kind is RuntimeDecisionKind.COMPLETE
+    assert resumed.log.model_actors() == (WORKER_A, ORCHESTRATOR)
+    completed = await hub.interaction()
+    assert completed is not None and completed.status is InteractionStatus.COMPLETED

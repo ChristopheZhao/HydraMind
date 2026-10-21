@@ -16,7 +16,10 @@ from hydramind.mas import (
     TeamSpec,
     require_executed_team,
 )
-from hydramind.orchestration.agent_execution import AgentExecutionRuntime
+from hydramind.orchestration.agent_execution import (
+    AgentExecutionRuntime,
+    ChildExecutionRefusedError,
+)
 from hydramind.orchestration.builtin_prompts import render_orchestrator_instructions
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
@@ -84,7 +87,7 @@ class NativeTeamExecutor:
         # the built-in coordination prompt) assigns one sub-agent at a time and
         # concludes; a sub-agent reads only its assign and the relayed refs and
         # returns to the orchestrator. No decision -> Control rejects with zero
-        # writes and the interaction FAILS; nothing is defaulted or fabricated.
+        # writes and the error propagates; nothing is defaulted or fabricated.
         # Resume (S5b): the durable interaction belongs to the NODE, so a fresh
         # attempt reloads the committed facts and the same functions resolve the
         # exact pending operation instead of replaying the node.
@@ -214,12 +217,8 @@ class NativeTeamExecutor:
             )
             # The durable commit is the authoritative completion fact and it is
             # Control's last chance to reject the aggregate (a forged or
-            # unsupported outcome).
-            # It therefore sits INSIDE the failure path: any rejection lands the
-            # durable interaction in FAILED through the same seam as a member
-            # failure, and the original exception keeps propagating unchanged
-            # (PLAN-20260809-001 WP1 group C). Completion is only announced
-            # after Control has accepted the result.
+            # unsupported outcome). Completion is only announced after Control
+            # has accepted the result.
             if self._durable is not None:
                 await self._durable.commit_interaction_result(
                     request.session_id,
@@ -235,18 +234,15 @@ class NativeTeamExecutor:
                 workspace_id=runtime.workspace_id,
                 error=exc,
             )
-            if self._durable is not None:
-                try:
-                    await self._durable.fail_interaction(
-                        request.session_id,
-                        interaction_id=runtime.interaction_id,
-                        error=str(exc),
-                    )
-                except KeyError:
-                    # Rejected before the durable aggregate existed (an admission
-                    # conflict at the first claim, G-01/G-02): there is nothing to
-                    # mark FAILED, and the conflict error below is the truth (WP4d).
-                    pass
+            # Only a refusal Control already recorded fails the interaction. A
+            # runtime error leaves it RUNNING: the aborted attempt is a crash,
+            # and the next attempt resumes from the committed turns (S5b).
+            if self._durable is not None and isinstance(exc, ChildExecutionRefusedError):
+                await self._durable.fail_interaction(
+                    request.session_id,
+                    interaction_id=runtime.interaction_id,
+                    error=str(exc),
+                )
             raise
         await self._events.invocation_completed(
             request=request,

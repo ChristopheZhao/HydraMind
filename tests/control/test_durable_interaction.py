@@ -46,6 +46,7 @@ from hydramind.harness import (
 from hydramind.harness.provider import ModelProvider
 from hydramind.mas import ORCHESTRATOR_ACTOR_ID, AgentSpec, SharedWorkspace, TeamSpec
 from hydramind.orchestration.agent import OrchestratorAgent
+from hydramind.orchestration.agent_execution import ChildExecutionRefusedError
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
@@ -426,8 +427,12 @@ async def test_team_result_cannot_complete_without_gated_child_facts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interaction_failure_records_durable_failed_status() -> None:
-    """A team that raises mid-run records FAILED durable state through control."""
+async def test_member_runtime_error_leaves_the_interaction_running() -> None:
+    """A team that raises mid-run is a crash, not a recorded failure (WP2a).
+
+    The error propagates; the durable interaction stays RUNNING so the next
+    attempt resumes it instead of conflicting with a FAILED record.
+    """
 
     team = TeamSpec(
         id="boom-team",
@@ -463,9 +468,37 @@ async def test_interaction_failure_records_durable_failed_status() -> None:
 
     interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
     assert interaction is not None
+    assert interaction.status is InteractionStatus.RUNNING
+    assert interaction.error is None
+
+
+@pytest.mark.asyncio
+async def test_recorded_child_refusal_records_durable_failed_status() -> None:
+    """A child turn Control committed without authorizing fails the interaction."""
+
+    team = TeamSpec(
+        id="refused-team",
+        members=(AgentSpec(id="writer", role="writer"),),
+        protocol={"topology": "pipeline"},
+    )
+    service = SessionService(InMemorySessionStore())
+    # No gate callable: the child GateResult is recorded but cannot authorize.
+    control = ControlPlane(service)
+    session = await service.create_session(_blueprint(team), orchestration=SessionOrchestration.DECLARED)
+
+    with pytest.raises(ChildExecutionRefusedError, match="was not authorized"):
+        await _run_team(
+            control=control,
+            session_id=session.id,
+            team=team,
+            provider=_ContentHarness({"writer": "draft"}),
+        )
+
+    interaction = await control.get_durable_interaction(session.id, durable_interaction_id(session.id, NODE_KEY))
+    assert interaction is not None
     assert interaction.status is InteractionStatus.FAILED
-    assert interaction.error is not None
-    assert "member exploded" in interaction.error
+    assert interaction.turns[0].committed_gate_result is not None
+    assert "was not authorized" in (interaction.error or "")
 
 
 @pytest.mark.asyncio
