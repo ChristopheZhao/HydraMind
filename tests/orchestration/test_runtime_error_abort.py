@@ -452,13 +452,14 @@ async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None
     assert interaction is not None and interaction.status is InteractionStatus.FAILED
 
 
-class _BrokenOnceCheck:
-    """A declared check whose evaluator raises on its first evaluation only."""
+class _BrokenCheck:
+    """A declared check whose evaluator raises on its first ``failures`` evaluations."""
 
-    name = "broken-once"
-    contract = GateContract(ref="test.gate.broken-once")
+    name = "broken"
+    contract = GateContract(ref="test.gate.broken")
 
-    def __init__(self) -> None:
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
         self.calls = 0
 
     async def evaluate(
@@ -466,7 +467,7 @@ class _BrokenOnceCheck:
     ) -> GateEvaluatorResult:
         del session, node
         self.calls += 1
-        if self.calls == 1:
+        if self.calls <= self.failures:
             raise RuntimeError("evaluator defect")
         return GateEvaluatorResult(
             evaluator_ref=self.name,
@@ -482,8 +483,7 @@ class _BrokenOnceCheck:
 
 @pytest.mark.asyncio
 async def test_gate_evaluator_error_aborts_and_the_redelivery_reruns() -> None:
-    check = _BrokenOnceCheck()
-    registry = GateRegistry((check,), profile_ref="test.gate-profile.broken-once")
+    registry = GateRegistry((_BrokenCheck(failures=1),), profile_ref="test.gate-profile.broken")
     policy = NodeGatePolicy(
         mode=GatePolicyMode.REQUIRED,
         profile_ref=registry.profile.ref,
@@ -537,3 +537,47 @@ async def test_gate_evaluator_error_aborts_and_the_redelivery_reruns() -> None:
         AttemptStatus.SUCCEEDED,
     ]
     assert await queue.dead_letters() == ()
+
+
+@pytest.mark.asyncio
+async def test_persistent_gate_evaluator_error_dead_letters_without_a_fabricated_terminal() -> None:
+    registry = GateRegistry((_BrokenCheck(failures=99),), profile_ref="test.gate-profile.broken")
+    policy = NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=registry.profile.ref,
+        profile_version=registry.profile.version,
+        profile_digest=registry.profile.digest,
+    )
+    service = SessionService(InMemorySessionStore())
+    agent = OrchestratorAgent(
+        MockProvider(scripted=[ScriptedTurn(content='{"done": 1}')]),
+        ControlPlane(service, gate_fn=registry.to_gate_fn()),
+        WorkflowBlueprint(
+            name="always-broken-evaluator",
+            nodes=(WorkflowNodeSpec(key="work", role="worker", gate_policy=policy),),
+        ),
+    )
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    queue = InMemoryQueueAdapter(max_delivery_attempts=2)
+    await queue.enqueue(session.id)
+    host = QueueExecutionHost(
+        queue=queue, orchestrator=agent, worker_id="worker-1", lease_ttl_seconds=300
+    )
+
+    results = [await host.run_once(timeout=0) for _ in range(3)]
+
+    assert [item.delivery_action for item in results] == [
+        WorkerDeliveryAction.NACK_RETRY,
+        WorkerDeliveryAction.NACK_RETRY,
+        WorkerDeliveryAction.IDLE,
+    ]
+    assert len(await queue.dead_letters()) == 1
+    stored = await service.get_session(session.id)
+    assert stored.status is SessionStatus.RUNNING
+    assert stored.nodes["work"].status is NodeStatus.QUEUED
+    assert stored.nodes["work"].gates == []
+    # Both deliveries re-ran the node (the lease never blocked the second).
+    assert [item.status for item in stored.nodes["work"].attempts] == [
+        AttemptStatus.ABORTED,
+        AttemptStatus.ABORTED,
+    ]
