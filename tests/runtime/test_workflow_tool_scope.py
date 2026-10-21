@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from hydramind.control import BUILTIN_NO_GATE_POLICY, InMemorySessionStore
-from hydramind.control.states import NodeStatus, SessionStatus
+from hydramind.control import BUILTIN_NO_GATE_POLICY
+from hydramind.control.states import SessionStatus
 from hydramind.harness import StopReason, ToolCall
 from hydramind.runtime import (
     build_runtime_bundle,
@@ -272,17 +272,19 @@ nodes:
         ]
     )
 
-    store = InMemorySessionStore()
-    # ADR-0015 D6: the unresolved call raises and aborts the execution; it is
-    # not rewritten into a FAILED session.
-    with pytest.raises(RuntimeError, match=r"unresolved tool calls: artifact\.write_text"):
-        await run_workflow_file(workflow, provider=backend, env_file=None, session_store=store)
-    (session_id,) = await store.all_ids()
-    session = await store.get(session_id)
-    assert session is not None
+    session = await run_workflow_file(workflow, provider=backend, env_file=None)
 
-    assert session.status is SessionStatus.RUNNING
-    assert session.nodes["work"].status is NodeStatus.QUEUED
+    # The undeclared call ends the loop unexecuted; the report states it.
+    assert session.status is SessionStatus.COMPLETED
+    attempt = session.nodes["work"].latest_attempt()
+    assert attempt is not None and attempt.admitted_outcome is not None
+    assert attempt.admitted_outcome.report.output["unexecuted_tool_calls"] == [
+        {
+            "id": "tool-1",
+            "name": "artifact.write_text",
+            "arguments": {"path": "blocked/out.txt", "content": "should not write"},
+        }
+    ]
     assert backend.invocations[0]["tools"] == []
     assert len(backend.invocations) == 1
     attempt = session.nodes["work"].latest_attempt()

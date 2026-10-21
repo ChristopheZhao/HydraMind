@@ -404,10 +404,10 @@ class HydraMindExecutionHarness:
     :class:`ExecutionEpisodeOutcome` with a typed failure classification plus the
     typed broad outputs populated from already-available report data.
 
-    Exceptions from ``node_invoker.invoke`` propagate UNCHANGED so that the
-    worker/control error handling is preserved (e.g. the "unresolved tool calls"
-    ``RuntimeError`` is not swallowed). Failure classification is derived only
-    from a report that completed normally.
+    Exceptions from ``node_invoker.invoke`` propagate UNCHANGED: a runtime
+    error is not an episode result, and Control aborts the execution (ADR-0015
+    D6). Reaching the tool-turn limit ends the loop with the calls it did not
+    execute recorded in the report.
 
     BEHAVIOR-PRESERVING: ``request.policy``/``request.resume`` are accepted but
     the default harness drives the SAME ``AgentNodeInvoker`` path as before; the

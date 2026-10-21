@@ -387,10 +387,6 @@ class AgentToolLoop:
         return self.tool_runner.tool_execution_metadata(call, context=context)
 
 
-def tool_call_names(tool_calls: tuple[ToolCall, ...]) -> str:
-    return ", ".join(call.name for call in tool_calls) or "<unknown>"
-
-
 def _model_evidence(
     invocation: InvocationResult,
     *,
