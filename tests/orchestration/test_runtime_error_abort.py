@@ -16,13 +16,16 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     AgentReport,
     AttemptStatus,
+    CheckStatus,
     ControlPlane,
     EffectRequestScope,
     EffectRequestStatus,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
     FailureCategory,
+    GatePolicyMode,
     InMemorySessionStore,
+    NodeGatePolicy,
     NodeStatus,
     ProposedStateTransition,
     ProposedTransitionKind,
@@ -35,11 +38,12 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.gate_contracts import GateEvaluatorResult
 from hydramind.control.interaction_state import InteractionStatus, TurnStatus
 from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.store import SessionStoreConflictError
-from hydramind.gating import GateRegistry
+from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness import (
     Message,
     ProviderFailure,
@@ -446,3 +450,90 @@ async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None
     assert "was not authorized" in (outcome.report.error or "")
     interaction = await hub.interaction()
     assert interaction is not None and interaction.status is InteractionStatus.FAILED
+
+
+class _BrokenOnceCheck:
+    """A declared check whose evaluator raises on its first evaluation only."""
+
+    name = "broken-once"
+    contract = GateContract(ref="test.gate.broken-once")
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def evaluate(
+        self, session: Any, node: Any, outcome: ExecutionEpisodeOutcome
+    ) -> GateEvaluatorResult:
+        del session, node
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("evaluator defect")
+        return GateEvaluatorResult(
+            evaluator_ref=self.name,
+            contract_ref=self.contract.ref,
+            contract_version=self.contract.version,
+            contract_digest=self.contract.digest,
+            category=self.contract.category,
+            status=CheckStatus.PASSED,
+            evidence_refs=outcome.trace_event_refs,
+            reason_code="passed",
+        )
+
+
+@pytest.mark.asyncio
+async def test_gate_evaluator_error_aborts_and_the_redelivery_reruns() -> None:
+    check = _BrokenOnceCheck()
+    registry = GateRegistry((check,), profile_ref="test.gate-profile.broken-once")
+    policy = NodeGatePolicy(
+        mode=GatePolicyMode.REQUIRED,
+        profile_ref=registry.profile.ref,
+        profile_version=registry.profile.version,
+        profile_digest=registry.profile.digest,
+    )
+    service = SessionService(InMemorySessionStore())
+    agent = OrchestratorAgent(
+        MockProvider(
+            scripted=[ScriptedTurn(content='{"done": 1}'), ScriptedTurn(content='{"done": 2}')]
+        ),
+        ControlPlane(service, gate_fn=registry.to_gate_fn()),
+        WorkflowBlueprint(
+            name="broken-evaluator",
+            nodes=(WorkflowNodeSpec(key="work", role="worker", gate_policy=policy),),
+        ),
+    )
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    queue = InMemoryQueueAdapter(max_delivery_attempts=3)
+    await queue.enqueue(session.id)
+    host = QueueExecutionHost(
+        queue=queue, orchestrator=agent, worker_id="worker-1", lease_ttl_seconds=300
+    )
+
+    first = await host.run_once(timeout=0)
+
+    assert first.delivery_action is WorkerDeliveryAction.NACK_RETRY
+    assert first.error == "evaluator defect"
+    between = await service.get_session(session.id)
+    assert between.status is SessionStatus.RUNNING
+    node = between.nodes["work"]
+    assert node.status is NodeStatus.QUEUED and node.gates == []
+    attempt = node.latest_attempt()
+    assert attempt is not None
+    assert attempt.status is AttemptStatus.ABORTED
+    assert attempt.committed_gate_result is None
+    assert (attempt.lease_token, attempt.lease_owner, attempt.lease_expires_at) == (
+        None,
+        None,
+        None,
+    )
+
+    # The 300s lease is already released: the redelivery re-runs at once.
+    second = await host.run_once(timeout=0)
+
+    assert second.delivery_action is WorkerDeliveryAction.ACK
+    completed = await service.get_session(session.id)
+    assert completed.status is SessionStatus.COMPLETED
+    assert [item.status for item in completed.nodes["work"].attempts] == [
+        AttemptStatus.ABORTED,
+        AttemptStatus.SUCCEEDED,
+    ]
+    assert await queue.dead_letters() == ()

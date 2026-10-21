@@ -363,10 +363,16 @@ class OrchestratorAgent:
                     lease_ttl_seconds=lease_ttl_seconds,
                     lease_heartbeat_interval_seconds=lease_heartbeat_interval_seconds,
                 )
+                last_decision = await self._control.consume_execution_outcome(
+                    session_id,
+                    outcome,
+                )
             except Exception as exc:
-                # ADR-0015 D6: a runtime error is not an episode result. Control
-                # aborts the execution as lease expiry would, and the error
-                # propagates for the caller (or queue) to retry.
+                # ADR-0015 D6: a runtime error (in the episode, or while Control
+                # admits and gates its outcome) is not an episode result. Control
+                # aborts the execution as lease expiry would (a no-op once the
+                # outcome committed), and the error propagates for the caller
+                # (or queue) to retry.
                 await self._execution.emit_trace(
                     ObservationEventKind.NODE_EXECUTION_FAILED,
                     session_id=session_id,
@@ -387,10 +393,6 @@ class OrchestratorAgent:
                     reason=f"{type(exc).__name__}: {exc}",
                 )
                 raise
-            last_decision = await self._control.consume_execution_outcome(
-                session_id,
-                outcome,
-            )
             if last_decision.kind is not RuntimeDecisionKind.CONTINUE:
                 return last_decision
             if _decision_budget_near(session):
