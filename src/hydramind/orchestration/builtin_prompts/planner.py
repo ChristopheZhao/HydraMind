@@ -118,10 +118,7 @@ _INITIAL_PLAN_RESPONSE_SHAPE: dict[str, Any] = {
             "tools": ["tool.name"],
             "execution_mode": _advertised(NodeExecutionMode),
             "goal_quality_target": False,
-            "acceptance_criteria": ["criterion"],
             "expected_artifacts": ["artifact/path"],
-            "negative_cases": ["case"],
-            "verifier_refs": ["verifier"],
             "config": {},
         }
     ],

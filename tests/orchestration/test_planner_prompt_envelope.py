@@ -84,3 +84,17 @@ def test_planner_system_prompt_names_supported_mode_topology_pairs() -> None:
     supported = planner.PLANNER_SYSTEM.split(marker, 1)[1].split(".", 1)[0]
 
     assert set(supported.split("|")) == expected
+
+
+def test_planner_prompt_advertises_no_proof_obligation_without_a_producer() -> None:
+    """A field the planner is invited to fill must not be refused at admission.
+
+    acceptance_criteria, negative_cases and free verifier_refs create proof
+    obligations no verifier produces, so a plan that follows the prompt would be
+    refused before its first node runs.
+    """
+
+    task_shape = planner._INITIAL_PLAN_RESPONSE_SHAPE["tasks"][0]
+    for field in ("acceptance_criteria", "negative_cases", "verifier_refs"):
+        assert field not in task_shape
+        assert field not in planner.PLANNER_SYSTEM
