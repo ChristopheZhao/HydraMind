@@ -40,7 +40,9 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutor,
 )
 from hydramind.orchestration.execution_harness import (
+    ChildExecutionRefusedError,
     ExecutionEpisodeRequest,
+    child_refused_outcome,
 )
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
@@ -97,9 +99,14 @@ class ExplicitSubmitExecutionHarness:
                 mode=NodeExecutionMode.DIRECT,
             )
         mode = resolve_node_execution_mode(request.node_config)
-        if mode is NodeExecutionMode.TEAM:
-            return await self._run_team(request)
-        return await self._run_submit_loop(request, mode=mode)
+        try:
+            if mode is NodeExecutionMode.TEAM:
+                return await self._run_team(request)
+            return await self._run_submit_loop(request, mode=mode)
+        except ChildExecutionRefusedError as exc:
+            return child_refused_outcome(
+                request, harness_id=self.name, lease_token=request.lease_token, error=exc
+            )
 
     async def _run_team(
         self, request: ExecutionEpisodeRequest

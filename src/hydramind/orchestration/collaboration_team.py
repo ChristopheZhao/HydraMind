@@ -16,10 +16,7 @@ from hydramind.mas import (
     TeamSpec,
     require_executed_team,
 )
-from hydramind.orchestration.agent_execution import (
-    AgentExecutionRuntime,
-    ChildExecutionRefusedError,
-)
+from hydramind.orchestration.agent_execution import AgentExecutionRuntime
 from hydramind.orchestration.builtin_prompts import render_orchestrator_instructions
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
@@ -43,6 +40,7 @@ from hydramind.orchestration.collaboration_runtime import (
 from hydramind.orchestration.coordination_projection import (
     project_coordination_decision_from_outcome,
 )
+from hydramind.orchestration.execution_harness import ChildExecutionRefusedError
 
 
 class NativeTeamExecutor:

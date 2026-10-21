@@ -14,13 +14,18 @@ import pytest
 
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
+    AgentReport,
     AttemptStatus,
     ControlPlane,
     EffectRequestScope,
     EffectRequestStatus,
+    ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
+    FailureCategory,
     InMemorySessionStore,
     NodeStatus,
+    ProposedStateTransition,
+    ProposedTransitionKind,
     RuntimeDecisionKind,
     SessionService,
     SessionStatus,
@@ -44,14 +49,20 @@ from hydramind.harness import (
 from hydramind.harness.base import InvocationResult
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import OrchestratorAgent
+from hydramind.orchestration.execution_harness import (
+    ExecutionEpisodeRequest,
+    HydraMindExecutionHarness,
+)
 from hydramind.queue import InMemoryQueueAdapter
 from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.orchestration.plan001_wp0r_support import (
+    NODE_KEY,
     ORCHESTRATOR,
     TEAM_AUTONOMOUS,
     WORKER_A,
     assignment,
+    blueprint,
     conclude,
     hub_team,
     open_hub_session,
@@ -366,3 +377,72 @@ async def test_team_member_runtime_error_resumes_on_the_next_attempt(
     assert resumed.log.model_actors() == (WORKER_A, ORCHESTRATOR)
     completed = await hub.interaction()
     assert completed is not None and completed.status is InteractionStatus.COMPLETED
+
+
+class _RefusedChildHarness(HydraMindExecutionHarness):
+    """Every child episode returns a failure, so Control records its turn unauthorized."""
+
+    async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeOutcome:
+        if request.delegation is None:
+            return await super().run_episode(request)
+        report = AgentReport(
+            node_key=request.node_key,
+            agent_id=request.agent_role,
+            harness_id=self.name,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            lease_token=request.lease_token,
+            error="child gave up",
+        )
+        return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=request.lease_token,
+            report=report,
+            failure=FailureCategory.UNKNOWN,
+            proposed_transitions=(
+                ProposedStateTransition(
+                    node_key=request.node_key, kind=ProposedTransitionKind.FAIL
+                ),
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None:
+    # Transitional (WP2a): a recorded child refusal ends the node as before
+    # (R1 FAILED), never an abort that redelivery would turn into a conflict.
+    hub = await open_hub_session(hub_team(TEAM_AUTONOMOUS))
+    agent = OrchestratorAgent(
+        MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
+        hub.control,
+        blueprint(hub.team),
+        execution_harness_factory=lambda deps: _RefusedChildHarness(
+            node_invoker=deps.node_invoker
+        ),
+    )
+    queue = InMemoryQueueAdapter(max_delivery_attempts=3)
+    await queue.enqueue(hub.session_id)
+    host = QueueExecutionHost(queue=queue, orchestrator=agent, worker_id="worker-1")
+
+    first = await host.run_once(timeout=0)
+    second = await host.run_once(timeout=0)
+
+    assert first.delivery_action is WorkerDeliveryAction.ACK
+    assert first.decision_kind == RuntimeDecisionKind.FAIL.value
+    assert second.delivery_action is WorkerDeliveryAction.IDLE
+    assert await queue.dead_letters() == ()
+    stored = await hub.service.get_session(hub.session_id)
+    assert stored.status is SessionStatus.FAILED
+    node = stored.nodes[NODE_KEY]
+    assert node.status is NodeStatus.FAILED
+    assert len(node.attempts) == 1
+    outcome = node.attempts[0].admitted_outcome
+    assert outcome is not None
+    assert outcome.failure is FailureCategory.UNKNOWN
+    assert "was not authorized" in (outcome.report.error or "")
+    interaction = await hub.interaction()
+    assert interaction is not None and interaction.status is InteractionStatus.FAILED

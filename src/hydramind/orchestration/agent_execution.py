@@ -33,6 +33,7 @@ from hydramind.observability import (
 )
 from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
+    ChildExecutionRefusedError,
     ExecutionEpisodeRequest,
     ExecutionHarness,
     SubagentContext,
@@ -45,10 +46,6 @@ ChildInvocation = Callable[
     [],
     Coroutine[Any, Any, ExecutionEpisodeOutcome],
 ]
-
-
-class ChildExecutionRefusedError(RuntimeError):
-    """Control committed the child turn without authorizing it (a recorded refusal)."""
 
 
 @dataclass(frozen=True)

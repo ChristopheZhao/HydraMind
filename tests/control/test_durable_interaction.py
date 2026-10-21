@@ -46,11 +46,11 @@ from hydramind.harness import (
 from hydramind.harness.provider import ModelProvider
 from hydramind.mas import ORCHESTRATOR_ACTOR_ID, AgentSpec, SharedWorkspace, TeamSpec
 from hydramind.orchestration.agent import OrchestratorAgent
-from hydramind.orchestration.agent_execution import ChildExecutionRefusedError
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
+from hydramind.orchestration.execution_harness import ChildExecutionRefusedError
 from tests.orchestration.plan001_wp0r_support import assignment, conclude
 
 NODE_KEY = "collaborate"

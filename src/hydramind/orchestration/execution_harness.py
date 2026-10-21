@@ -57,6 +57,10 @@ if TYPE_CHECKING:
     from hydramind.orchestration.agent_invocation import AgentNodeInvoker
 
 
+class ChildExecutionRefusedError(RuntimeError):
+    """Control committed a child turn without authorizing it (a recorded refusal)."""
+
+
 class CompactionResult(BaseModel):
     """Outcome of a context-compaction request owned by the execution harness."""
 
@@ -428,17 +432,22 @@ class HydraMindExecutionHarness:
             else request.lease_token
         )
         if request.delegation is None:
-            invocation_outcome = await self._node_invoker.invoke(
-                session=request.session,
-                node_key=request.node_key,
-                agent_role=request.agent_role,
-                node_config=request.node_config,
-                execution_id=request.execution_id,
-                trace_id=request.trace_id,
-                harness_id=self.name,
-                lease_token=lease_token,
-                child_harness=self,
-            )
+            try:
+                invocation_outcome = await self._node_invoker.invoke(
+                    session=request.session,
+                    node_key=request.node_key,
+                    agent_role=request.agent_role,
+                    node_config=request.node_config,
+                    execution_id=request.execution_id,
+                    trace_id=request.trace_id,
+                    harness_id=self.name,
+                    lease_token=lease_token,
+                    child_harness=self,
+                )
+            except ChildExecutionRefusedError as exc:
+                return child_refused_outcome(
+                    request, harness_id=self.name, lease_token=lease_token, error=exc
+                )
         else:
             invocation_outcome = await self._node_invoker.invoke_delegation(
                 session=request.session,
@@ -472,6 +481,51 @@ class HydraMindExecutionHarness:
             proposed_transitions=_proposed_transitions(report, failure),
             recovery_signals=_recovery_signals(failure),
         )
+
+
+def child_refused_outcome(
+    request: ExecutionEpisodeRequest,
+    *,
+    harness_id: str,
+    lease_token: str | None,
+    error: ChildExecutionRefusedError,
+) -> ExecutionEpisodeOutcome:
+    """End the episode on a recorded child refusal with a FAIL proposal (R1).
+
+    Transitional (WP2a): an unauthorized child turn is a check fact that should
+    reach the orchestrator's disposition; that routing belongs to WP1/M2. Until
+    then it borrows UNKNOWN so the node ends once, as before, instead of being
+    aborted and retried into a permanent interaction conflict.
+    """
+
+    reason = str(error)
+    report = AgentReport(
+        node_key=request.node_key,
+        agent_id=request.agent_role,
+        harness_id=harness_id,
+        execution_id=request.execution_id,
+        trace_id=request.trace_id,
+        lease_token=lease_token,
+        error=reason,
+    )
+    return ExecutionEpisodeOutcome(
+        session_id=request.session.id,
+        node_key=request.node_key,
+        execution_id=request.execution_id,
+        trace_id=request.trace_id,
+        harness_id=harness_id,
+        lease_token=lease_token,
+        report=report,
+        failure=FailureCategory.UNKNOWN,
+        trace_event_refs=(f"{request.trace_id}:child-refused:{harness_id}",),
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=request.node_key,
+                kind=ProposedTransitionKind.FAIL,
+                reason=reason,
+            ),
+        ),
+    )
 
 
 def _with_harness_identity(report: AgentReport, harness_id: str) -> AgentReport:
@@ -522,6 +576,7 @@ def _recovery_signals(failure: FailureCategory) -> tuple[RecoverySignal, ...]:
 
 
 __all__ = [
+    "ChildExecutionRefusedError",
     "CompactionResult",
     "ContextCompactionRequest",
     "ExecutionConstraints",
