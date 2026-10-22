@@ -23,6 +23,7 @@ from hydramind.control import (
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
     FailureCategory,
+    GateDisposition,
     GatePolicyMode,
     InMemorySessionStore,
     NodeGatePolicy,
@@ -417,8 +418,9 @@ class _RefusedChildHarness(HydraMindExecutionHarness):
 
 @pytest.mark.asyncio
 async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None:
-    # Transitional (WP2a): a recorded child refusal ends the node as before
-    # (R1 FAILED), never an abort that redelivery would turn into a conflict.
+    # A recorded child refusal is an execution result: a FAIL proposal the gate
+    # authorizes; in this declared session the failed node ends the session.
+    # Never an abort that redelivery would turn into a conflict.
     hub = await open_hub_session(hub_team(TEAM_AUTONOMOUS))
     agent = OrchestratorAgent(
         MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
@@ -446,8 +448,15 @@ async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None
     assert len(node.attempts) == 1
     outcome = node.attempts[0].admitted_outcome
     assert outcome is not None
-    assert outcome.failure is FailureCategory.UNKNOWN
-    assert "was not authorized" in (outcome.report.error or "")
+    assert outcome.failure is FailureCategory.NONE
+    assert outcome.report.error is None
+    [proposal] = outcome.proposed_transitions
+    assert proposal.kind is ProposedTransitionKind.FAIL
+    assert "was not authorized" in proposal.reason
+    gate_result = node.attempts[0].committed_gate_result
+    assert gate_result is not None
+    assert gate_result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
+    assert "was not authorized" in (stored.error_message or "")
     interaction = await hub.interaction()
     assert interaction is not None and interaction.status is InteractionStatus.FAILED
 

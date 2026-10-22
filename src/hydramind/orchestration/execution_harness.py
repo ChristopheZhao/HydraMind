@@ -490,12 +490,11 @@ def child_refused_outcome(
     lease_token: str | None,
     error: ChildExecutionRefusedError,
 ) -> ExecutionEpisodeOutcome:
-    """End the episode on a recorded child refusal with a FAIL proposal (R1).
+    """End the episode on a recorded child refusal with a FAIL proposal.
 
-    Transitional (WP2a): an unauthorized child turn is a check fact that should
-    reach the orchestrator's disposition; that routing belongs to WP1/M2. Until
-    then it borrows UNKNOWN so the node ends once, as before, instead of being
-    aborted and retried into a permanent interaction conflict.
+    The refusal is an execution result, not a harness failure category: the
+    outcome carries no ``FailureCategory`` and the gate authorizes the FAIL
+    like any proposal, subject to the node's declared checks.
     """
 
     reason = str(error)
@@ -506,7 +505,6 @@ def child_refused_outcome(
         execution_id=request.execution_id,
         trace_id=request.trace_id,
         lease_token=lease_token,
-        error=reason,
     )
     return ExecutionEpisodeOutcome(
         session_id=request.session.id,
@@ -516,7 +514,6 @@ def child_refused_outcome(
         harness_id=harness_id,
         lease_token=lease_token,
         report=report,
-        failure=FailureCategory.UNKNOWN,
         trace_event_refs=(f"{request.trace_id}:child-refused:{harness_id}",),
         proposed_transitions=(
             ProposedStateTransition(
