@@ -277,7 +277,7 @@ async def test_canonical_no_gate_policy_authorizes_only_the_original_proposal() 
     assert result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
     assert result.authorized_proposal_digest == result.proposal.canonical_digest()
     assert result.gate_profile_digest == BUILTIN_NO_GATE_POLICY.profile_digest
-    with pytest.raises(ValidationError, match="safety-halt GateResult"):
+    with pytest.raises(ValidationError, match="safety-halt or an authorized FAIL GateResult"):
         Gate(result=result)
 
 

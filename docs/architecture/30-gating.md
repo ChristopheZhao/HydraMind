@@ -96,6 +96,7 @@ fact passed (or the persisted built-in no-gate policy applies). Otherwise it doe
 | any unverifiable | node suspended for a human | redo / fail |
 | any delivery failed, autonomous | orchestrator | redo / replace / accept / fail_session |
 | any delivery failed, declared | node suspended for a human | redo / fail / accept |
+| all passed, FAIL proposal, autonomous (R5a) | node suspended for the orchestrator | redo / replace / fail_session |
 | all passed | execute original proposal | — |
 
 An accept names exactly the failed delivery facts it accepts (by `evaluator_ref`, the
@@ -105,14 +106,15 @@ disposition is `ALLOWED_DISPOSITIONS` in the same module) is a typed zero-write
 `DecisionRefusedError`; for the orchestrator the refused round stays counted.
 A new row needs an ADR. The table is `control/gate_routes.py`, the
 only fact-to-route mapping; `RuntimeDecision.gate_route` carries the row to Orchestration
-(ADR-0015 D1/D2).
+(ADR-0015 D1/D2, ADR-0016).
 
 The gate does not judge the execution itself. Binding of the outcome to its execution
 (session, node, current execution, lease, evidence references) is admission legality:
 an unbound outcome is refused with zero writes before any gate runs. An execution
 failure (a harness FAIL proposal, its failure category, `report.error`) is a result
 fact, not a legality failure; the gate authorizes it like any proposal, subject to the
-declared checks. That a failed node ends a declared session is a recipe rule applied
+declared checks. In an autonomous session the authorized FAIL stops for the orchestrator
+(R5a, ADR-0016); that a failed node ends a declared session is a recipe rule applied
 by Control on commit, not a gate check.
 
 Structural gaps are unverifiable facts (R2): a missing or mismatched policy or profile,

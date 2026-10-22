@@ -39,7 +39,8 @@ _DIGEST = "sha256:" + "d" * 64
 _HUMAN = DecisionActorKind.HUMAN
 _ORCHESTRATOR = DecisionActorKind.ORCHESTRATOR
 
-# ADR-0015 D2, transcribed cell by cell; every other cell admits no decision.
+# ADR-0015 D2 and ADR-0016 (R5a), transcribed cell by cell; every other cell
+# admits no decision.
 _ADR_0015_D2: dict[tuple[GateRoute, DecisionActorKind], set[NodeResolution]] = {
     (GateRoute.UNVERIFIABLE, _HUMAN): {NodeResolution.REDO, NodeResolution.FAIL_SESSION},
     (GateRoute.DELIVERY_FAILED_AUTONOMOUS, _ORCHESTRATOR): {
@@ -53,6 +54,11 @@ _ADR_0015_D2: dict[tuple[GateRoute, DecisionActorKind], set[NodeResolution]] = {
         NodeResolution.ACCEPT,
         NodeResolution.FAIL_SESSION,
     },
+    (GateRoute.EXECUTION_FAILED_AUTONOMOUS, _ORCHESTRATOR): {
+        NodeResolution.REDO,
+        NodeResolution.REPLACE,
+        NodeResolution.FAIL_SESSION,
+    },
 }
 _CELLS = [
     (route, actor, resolution)
@@ -62,8 +68,8 @@ _CELLS = [
 ]
 
 
-def test_table_has_forty_cells() -> None:
-    assert len(_CELLS) == 40
+def test_table_has_forty_eight_cells() -> None:
+    assert len(_CELLS) == 48
 
 
 @pytest.mark.asyncio

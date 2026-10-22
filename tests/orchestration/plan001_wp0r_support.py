@@ -42,6 +42,7 @@ from typing import Any
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     ControlPlane,
+    GoalWorkflowProposal,
     InMemorySessionStore,
     SessionService,
     WorkflowBlueprint,
@@ -71,6 +72,7 @@ from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
     HydraMindExecutionHarness,
 )
+from tests.goal_control import goal_execution_profile
 
 NODE_KEY = "collaborate"
 TEAM_ID = "hub-team"
@@ -427,11 +429,22 @@ class AttemptRun:
     runtime_error: Exception | None = None
 
 
-async def open_hub_session(team: TeamSpec) -> HubSession:
+async def open_hub_session(
+    team: TeamSpec,
+    *,
+    orchestration: SessionOrchestration = SessionOrchestration.DECLARED,
+) -> HubSession:
     store = InMemorySessionStore()
-    service = SessionService(store)
+    service = SessionService(store, goal_workflow_admission=lambda _proposal: None)
     control = ControlPlane(service, gate_fn=gate_fn())
-    session = await service.create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
+    if orchestration is SessionOrchestration.AUTONOMOUS:
+        session = await service.create_goal_session(
+            GoalWorkflowProposal(goal={"objective": "team work"}, blueprint=blueprint(team)),
+            orchestration=orchestration,
+            effective_execution_profile=goal_execution_profile(),
+        )
+    else:
+        session = await service.create_session(blueprint(team), orchestration=orchestration)
     hub = HubSession(
         store=store,
         service=service,

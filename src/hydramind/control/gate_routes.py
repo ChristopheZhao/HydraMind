@@ -10,7 +10,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from enum import StrEnum
 
-from hydramind.control.gate_contracts import CheckCategory, CheckStatus, GateResult
+from hydramind.control.episode_contracts import ProposedTransitionKind
+from hydramind.control.gate_contracts import (
+    CheckCategory,
+    CheckStatus,
+    EpisodeGateSubject,
+    GateResult,
+)
 from hydramind.control.states import DecisionActorKind, NodeResolution, SessionOrchestration
 
 
@@ -19,6 +25,7 @@ class GateRoute(StrEnum):
     UNVERIFIABLE = "unverifiable"  # R2: suspended for a human; redo / fail only
     DELIVERY_FAILED_AUTONOMOUS = "delivery_failed_autonomous"  # R3: orchestrator
     DELIVERY_FAILED_DECLARED = "delivery_failed_declared"  # R4: suspended for a human
+    EXECUTION_FAILED_AUTONOMOUS = "execution_failed_autonomous"  # R5a: orchestrator
     AUTHORIZED = "authorized"  # R5: execute the original proposal
 
 
@@ -37,6 +44,14 @@ def gate_route(result: GateResult, orchestration: SessionOrchestration) -> GateR
             if orchestration is SessionOrchestration.AUTONOMOUS
             else GateRoute.DELIVERY_FAILED_DECLARED
         )
+    # R5a (ADR-0016): an authorized harness FAIL is the orchestrator's decision
+    # point; in a declared session it executes (R5) by the recipe rule.
+    if (
+        orchestration is SessionOrchestration.AUTONOMOUS
+        and isinstance(result.subject, EpisodeGateSubject)
+        and result.subject.proposal.kind is ProposedTransitionKind.FAIL
+    ):
+        return GateRoute.EXECUTION_FAILED_AUTONOMOUS
     return GateRoute.AUTHORIZED
 
 
@@ -48,7 +63,8 @@ _HUMAN = DecisionActorKind.HUMAN
 _ORCHESTRATOR = DecisionActorKind.ORCHESTRATOR
 
 # Row x actor -> allowed dispositions (ADR-0015 D2). A cell absent here admits
-# no decision; R1 and R5 have no stop to decide.
+# no decision; R1 and R5 have no stop to decide. R5a admits no accept: there is
+# no delivery to accept (ADR-0016).
 ALLOWED_DISPOSITIONS: dict[tuple[GateRoute, DecisionActorKind], frozenset[NodeResolution]] = {
     (GateRoute.UNVERIFIABLE, _HUMAN): frozenset(
         {NodeResolution.REDO, NodeResolution.FAIL_SESSION}
@@ -56,6 +72,9 @@ ALLOWED_DISPOSITIONS: dict[tuple[GateRoute, DecisionActorKind], frozenset[NodeRe
     (GateRoute.DELIVERY_FAILED_AUTONOMOUS, _ORCHESTRATOR): frozenset(NodeResolution),
     (GateRoute.DELIVERY_FAILED_DECLARED, _HUMAN): frozenset(
         {NodeResolution.REDO, NodeResolution.ACCEPT, NodeResolution.FAIL_SESSION}
+    ),
+    (GateRoute.EXECUTION_FAILED_AUTONOMOUS, _ORCHESTRATOR): frozenset(
+        {NodeResolution.REDO, NodeResolution.REPLACE, NodeResolution.FAIL_SESSION}
     ),
 }
 

@@ -58,11 +58,12 @@ def decision_trigger(decision: RuntimeDecision) -> OrchestratorDecisionTrigger |
         return OrchestratorDecisionTrigger.READY_SET_EMPTY
     if decision.kind is RuntimeDecisionKind.CONTINUE:
         return OrchestratorDecisionTrigger.BUDGET_NEAR
-    if (
-        decision.kind is RuntimeDecisionKind.AWAIT_GATE
-        and decision.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
-    ):
-        return OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
+    if decision.kind is RuntimeDecisionKind.AWAIT_GATE:
+        # Control's route row decides; Orchestration never recomputes it.
+        if decision.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS:
+            return OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
+        if decision.gate_route is GateRoute.EXECUTION_FAILED_AUTONOMOUS:
+            return OrchestratorDecisionTrigger.EXECUTION_FAILED
     return None
 
 
@@ -129,7 +130,11 @@ class GoalDecisionRuntime:
                 rounds_remaining=session.decision_rounds_remaining or 0,
                 resolution_required_for=(
                     node_key
-                    if trigger is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED
+                    if trigger
+                    in {
+                        OrchestratorDecisionTrigger.ACCEPTANCE_FAILED,
+                        OrchestratorDecisionTrigger.EXECUTION_FAILED,
+                    }
                     else None
                 ),
             )
