@@ -29,6 +29,7 @@ from hydramind.orchestration.goal_repair import returned_node_facts
 from tests.orchestration.test_goal_repair_runtime import (
     _autonomous_session_with_decision,
     _autonomous_session_with_gate,
+    _legality_and_delivery_failed_registry,
     _resolution,
     _session_with_gate,
 )
@@ -184,7 +185,7 @@ async def test_submission_on_a_real_stop_follows_the_table(
 async def test_failed_legality_admits_no_decision(resolution: NodeResolution) -> None:
     # Negative 4: R1 leaves no stop; any decision is refused and FAILED stays.
     control, session_id, decision = await _autonomous_session_with_decision(
-        report_error="harness reported an execution error"
+        registry=_legality_and_delivery_failed_registry()
     )
     stored = await control.service.get_session(session_id)
     result = stored.nodes["work"].latest_attempt().committed_gate_result

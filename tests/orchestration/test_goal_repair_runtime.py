@@ -13,6 +13,7 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
+    CheckCategory,
     CheckStatus,
     ControlPlane,
     DecisionActorKind,
@@ -344,7 +345,7 @@ async def _run_decision_loop(control: ControlPlane, decision: RuntimeDecision) -
 async def test_legality_and_delivery_failure_fails_and_admits_no_decision() -> None:
     # Negative 2 / R1: legality wins over delivery; FAILED is not overridable.
     control, session_id, decision = await _autonomous_session_with_decision(
-        report_error="harness reported an execution error"
+        registry=_legality_and_delivery_failed_registry()
     )
     stored = await control.service.get_session(session_id)
     facts = {
@@ -393,7 +394,6 @@ async def test_unverifiable_with_delivery_failure_goes_to_human_without_orchestr
     assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
     assert decision.gate is not None
     assert {(fact.category.value, fact.status.value) for fact in decision.gate.result.evaluator_results} == {
-        ("legality", "passed"),
         ("delivery", "unverifiable"),
         ("delivery", "failed"),
     }
@@ -1227,7 +1227,6 @@ async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() ->
     assert [
         (item.check_id, item.category, item.status) for item in before.gate_checks
     ] == [
-        ("execution_integrity", "legality", "passed"),
         ("failed_verifier", "delivery", "failed"),
     ]
     assert before.failed_verifiers == ("artifact.exists",)
@@ -1235,8 +1234,8 @@ async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() ->
     assert [
         [check.status for check in item.gate_checks] for item in before.turn_facts
     ] == [
-        ["passed", "failed"],
-        ["passed", "failed"],
+        ["failed"],
+        ["failed"],
         [],
     ]
     assert before.output_summary == '{"text": "node text"}'
@@ -1670,6 +1669,19 @@ def _failed_verifier_registry(status: CheckStatus = CheckStatus.FAILED) -> GateR
     return GateRegistry(
         (_FailedVerifierEvaluator(status),),
         profile_ref="test.goal-repair-profile",
+    )
+
+
+def _legality_and_delivery_failed_registry() -> GateRegistry:
+    return GateRegistry(
+        (
+            FixedFactEvaluator(
+                GateContract(ref="test.legality", category=CheckCategory.LEGALITY),
+                reason_code="legality_failed",
+            ),
+            _FailedVerifierEvaluator(),
+        ),
+        profile_ref="test.legality-and-delivery",
     )
 
 

@@ -8,10 +8,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 
 from hydramind.control.control_plane import GateFn
-from hydramind.control.episode_contracts import (
-    ExecutionEpisodeOutcome,
-    FailureCategory,
-)
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.control.gate_contracts import (
     BUILTIN_NO_GATE_POLICY,
     EXECUTION_INTEGRITY_CONTRACT,
@@ -118,7 +115,7 @@ class GateEvaluator(Protocol):
 _INTEGRITY_CONTRACT = GateContract(
     ref=EXECUTION_INTEGRITY_CONTRACT[0],
     version=EXECUTION_INTEGRITY_CONTRACT[1],
-    description="Execution failures cannot authorize the reported proposal.",
+    description="Gate policy, profile and contract provenance are proven for this execution.",
     category=CheckCategory.LEGALITY,
 )
 _NO_GATE_CONTRACT = GateContract(
@@ -127,33 +124,6 @@ _NO_GATE_CONTRACT = GateContract(
     description="Explicit persisted policy declares no domain gate is required.",
     category=CheckCategory.LEGALITY,
 )
-
-
-class _ExecutionIntegrityEvaluator:
-    name = "execution_integrity"
-    contract = _INTEGRITY_CONTRACT
-
-    async def evaluate(
-        self,
-        session: RuntimeSession,
-        node: NodeState,
-        outcome: ExecutionEpisodeOutcome,
-    ) -> GateEvaluatorResult:
-        del session, node
-        failed = outcome.failure in {
-            FailureCategory.MODEL_ERROR,
-            FailureCategory.TOOL_ERROR,
-            FailureCategory.UNRESOLVED_TOOL_CALLS,
-            FailureCategory.TIMEOUT,
-            FailureCategory.UNKNOWN,
-        } or outcome.report.error is not None
-        return _evaluator_result(
-            evaluator_ref=self.name,
-            contract=self.contract,
-            status=CheckStatus.FAILED if failed else CheckStatus.PASSED,
-            reason_code="execution_failed" if failed else "execution_integrity_proven",
-            evidence_refs=outcome.trace_event_refs,
-        )
 
 
 class GateRegistry:
@@ -200,9 +170,7 @@ class GateRegistry:
             outcome: ExecutionEpisodeOutcome,
         ) -> GateResult:
             policy = _node_policy(session, node.key)
-            results = [
-                await _ExecutionIntegrityEvaluator().evaluate(session, node, outcome)
-            ]
+            results: list[GateEvaluatorResult] = []
             if policy is None:
                 results.append(
                     _unverifiable_result(

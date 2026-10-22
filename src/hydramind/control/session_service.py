@@ -2177,6 +2177,9 @@ class SessionService:
         )
         if failed is None:
             raise InvalidTransitionError("failure transition has no running execution")
+        # A failed node ends the session: a recipe rule for declared sessions,
+        # not a gate judgment. Autonomous sessions follow it until an orchestrator
+        # resolution can apply to a FAILED node.
         session_lifecycle.transition_session(
             session,
             SessionStatus.FAILED,

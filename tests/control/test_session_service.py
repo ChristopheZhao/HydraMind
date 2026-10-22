@@ -1157,7 +1157,11 @@ async def test_apply_workflow_revision_rejects_failed_removed_node(
     current = WorkflowBlueprint(
         name="dynamic",
         nodes=(
-            WorkflowNodeSpec(key="research", role="researcher"),
+            WorkflowNodeSpec(
+                key="research",
+                role="researcher",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+            ),
             WorkflowNodeSpec(key="write", role="writer", requires=("research",)),
         ),
     )

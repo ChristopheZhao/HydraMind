@@ -157,13 +157,11 @@ async def test_registry_retains_all_results_and_halt_wins() -> None:
     assert [
         (item.category, item.status) for item in result.evaluator_results
     ] == [
-        (CheckCategory.LEGALITY, CheckStatus.PASSED),
         (CheckCategory.DELIVERY, CheckStatus.PASSED),
         (CheckCategory.DELIVERY, CheckStatus.FAILED),
     ]
     assert result.disposition is GateDisposition.SAFETY_HALT
     assert [item.evaluator_ref for item in result.evaluator_results] == [
-        "execution_integrity",
         "early",
         "later",
     ]
@@ -425,7 +423,7 @@ async def test_gate_authorizes_iff_every_fact_passed(
     result = await registry.to_gate_fn()(session, session.nodes["node"], _outcome())
 
     all_passed = all(status is CheckStatus.PASSED for _category, status in checks)
-    assert [(item.category, item.status) for item in result.evaluator_results[1:]] == list(checks)
+    assert [(item.category, item.status) for item in result.evaluator_results] == list(checks)
     assert (result.disposition is GateDisposition.AUTHORIZE_PROPOSAL) is all_passed
     assert (result.authorized_proposal_digest is not None) is all_passed
     assert (result.safety_halt is None) is all_passed
