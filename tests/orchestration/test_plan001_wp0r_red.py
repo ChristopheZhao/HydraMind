@@ -829,7 +829,7 @@ async def test_r11a_planner_payload_without_semantics_does_not_project(missing: 
     """Owner matrix: typed projection parses; it must not supply semantics."""
 
     provider = MockProvider(scripted=[ScriptedTurn(content=json.dumps(_planner_payload(missing)))])
-    planner = ModelGoalPlanner(provider, max_json_repairs=0)
+    planner = ModelGoalPlanner(provider)
     projected: dict[str, Any] | None = None
     error: str | None = None
     try:

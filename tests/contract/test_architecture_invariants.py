@@ -2395,6 +2395,48 @@ def test_adr0015_removed_gate_surface_absent_from_source() -> None:
     assert violations == [], violations
 
 
+# PLAN-20261002-001 WP2b: one decision round is one model call. Same-round
+# JSON/semantic repair, lenient extraction and in-call retries must not return.
+WP2B_REMOVED_PLANNER_REPAIR_NAMES = {
+    "repair_planner_json",
+    "embedded_json_object",
+    "render_planner_json_repair_prompt",
+    "max_json_repairs",
+    "max_invoke_retries",
+    "retry_backoff_seconds",
+    "truncate_planner_response",
+    "PLANNER_REPAIR_MAX_CHARS",
+    "RepairPromptBuilder",
+    "raw_decode",
+}
+WP2B_REMOVED_PLANNER_REPAIR_STRINGS = {
+    "json_repair",
+    "semantic_repair",
+    "planner_json_repair",
+    "repair_count",
+    "retry_count",
+}
+
+
+def test_wp2b_planner_repair_and_retry_surface_absent_from_source() -> None:
+    violations: list[str] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        for node in ast.walk(_parse(path)):
+            names = _defined_or_referenced_names(node)
+            if isinstance(node, ast.arg):
+                names = [node.arg]
+            for name in names:
+                if name in WP2B_REMOVED_PLANNER_REPAIR_NAMES:
+                    violations.append(f"{_relative(path)}:{getattr(node, 'lineno', 0)} {name}")
+            if (
+                isinstance(node, ast.Constant)
+                and node.value in WP2B_REMOVED_PLANNER_REPAIR_STRINGS
+            ):
+                violations.append(f"{_relative(path)}:{node.lineno} {node.value!r}")
+
+    assert violations == [], violations
+
+
 def test_gate_and_control_have_no_model_call_surface() -> None:
     """ADR-0015 D7: no gate or admission evidence can come from a model call."""
     forbidden = ("hydramind.harness", "hydramind.orchestration")

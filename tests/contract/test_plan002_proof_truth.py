@@ -173,10 +173,10 @@ async def test_unsupported_obligation_rejected_before_task_effect(
     }
     assert error is not None, facts
     # A user-declared quality obligation is refused at goal admission before any
-    # model call (C3); a planner-declared obligation is invalid model output and
-    # is repaired once before the refusal.
+    # model call (C3); a planner-declared obligation is invalid model output,
+    # refused after its one call without a repair call (PLAN-20261002-001 WP2b).
     user_declared = contract.quality_contract is not None
-    expected_calls = 2 if entry == "queued-goal" and not user_declared else 0
+    expected_calls = 1 if entry == "queued-goal" and not user_declared else 0
     assert len(provider.invocations) == expected_calls, facts
     if entry == "queued-goal" and user_declared:
         assert type(error).__name__ == "WorkflowAdmissionError", facts
@@ -203,7 +203,7 @@ async def test_revision_rejects_unsupported_proof_without_session_mutation(
         **REVISE_ONCE,
         provider=provider,
         control=control,
-        planner=ModelGoalPlanner(provider, max_json_repairs=0),
+        planner=ModelGoalPlanner(provider),
         emitter=Emitter([observer]),
         verifier_runner=build_default_goal_verifier_runner(artifact_root=tmp_path),
     )

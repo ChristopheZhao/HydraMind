@@ -7,7 +7,6 @@ from hydramind.orchestration.builtin_prompts.orchestrator import (
 from hydramind.orchestration.builtin_prompts.planner import (
     PLANNER_SYSTEM,
     render_initial_plan_prompt,
-    render_planner_json_repair_prompt,
     render_revise_plan_prompt,
 )
 
@@ -16,6 +15,5 @@ __all__ = [
     "render_default_node_prompt",
     "render_initial_plan_prompt",
     "render_orchestrator_instructions",
-    "render_planner_json_repair_prompt",
     "render_revise_plan_prompt",
 ]

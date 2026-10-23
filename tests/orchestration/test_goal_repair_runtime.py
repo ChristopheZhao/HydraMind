@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -62,6 +63,7 @@ from hydramind.gating import (
     SchemaCheckEvaluator,
     VerifierFeedbackEvaluator,
 )
+from hydramind.harness import ProviderFailure, ProviderFailureKind, ProviderInvocationError
 from hydramind.mas import CoordinatorOutcome
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
@@ -867,7 +869,7 @@ def _model_revise_agent(
             ]
         ),
         control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
-        planner=_ModelReviseCountingPlanner(planner_provider, max_json_repairs=1),
+        planner=_ModelReviseCountingPlanner(planner_provider),
         emitter=Emitter([observer]),
         max_decision_rounds=3,
         decision_rounds_threshold=0,
@@ -934,23 +936,27 @@ _INVALID_SPEC_DELTA = json.dumps(
 @pytest.mark.parametrize(
     ("output", "reason"),
     [
+        ("I would drop the report.", "non-JSON"),
+        ('I would start by...\n{"rationale": "all done", "complete": true}', "non-JSON"),
         (_UNKNOWN_TASK_DELTA, "cannot remove unknown task"),
         (_INVALID_FIELD_DELTA, "resolution must be one of"),
         (_INVALID_SPEC_DELTA, "declares tools but task allows no tools"),
     ],
-    ids=["unknown-task", "invalid-field", "pydantic-validation"],
+    ids=["prose", "prose-wrapped-json", "unknown-task", "invalid-field", "pydantic-validation"],
 )
-async def test_malformed_orchestrator_output_is_repaired_then_refused(
+async def test_malformed_orchestrator_output_is_one_call_and_a_refused_round(
     output: str, reason: str
 ) -> None:
-    # C2 negative 11: malformed output still takes the semantic repair pass and
-    # then becomes a refused, counted round (M1 semantics kept).
+    # PLAN-20261002-001 WP2b (ADR-0014 D4/D7): one decision round is one model
+    # call; malformed or inadmissible output is refused with zero writes and its
+    # reserved round stays consumed. Nothing repairs it inside the round.
     observer = ListObserver()
     service = goal_session_service(emitter=Emitter([observer]))
     planner_provider = MockProvider(scripted=[ScriptedTurn(content=output)] * 4)
     agent = _model_revise_agent(service, planner_provider, observer)
+    started = await agent.start_goal(GoalSpec(objective="Research then write"))
 
-    session = await agent.run_goal(GoalSpec(objective="Research then write"))
+    await agent.run_goal_session(started.id)
 
     refused = [
         event
@@ -960,10 +966,143 @@ async def test_malformed_orchestrator_output_is_repaired_then_refused(
     assert [event.detail["round"] for event in refused] == [2, 3]
     assert all(event.detail["error_type"] == "DecisionRefusedError" for event in refused)
     assert all(reason in str(event.detail) for event in refused)
-    # Each refused round is one invoke plus one semantic repair call.
-    assert len(planner_provider.invocations) == 4
-    assert session.status is SessionStatus.FAILED
-    assert "decision budget exhausted" in (session.error_message or "")
+    # Exactly one call per refused round: rounds 2 and 3, no repair call.
+    assert len(planner_provider.invocations) == 2
+    stored = await service.get_session(started.id)
+    assert stored.decision_rounds_used == 3
+    assert [fact.round for fact in stored.decisions] == [1]
+    assert stored.workflow_blueprint == started.workflow_blueprint
+    assert stored.status is SessionStatus.FAILED
+    assert "decision budget exhausted" in (stored.error_message or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retryable", [True, False])
+async def test_provider_failure_in_a_revise_round_propagates_and_is_not_a_refusal(
+    retryable: bool,
+) -> None:
+    # PLAN-20261002-001 WP2b + Q8: no in-call retry; the error reaches the
+    # caller, the reserved round stays consumed, nothing else is written, and no
+    # ORCHESTRATOR_PLANNING_FAILED is emitted (a runtime error is not a refusal).
+    error = ProviderInvocationError(
+        ProviderFailure(
+            provider="synthetic",
+            kind=ProviderFailureKind.TRANSPORT,
+            safe_message="synthetic transport",
+            retryable=retryable,
+        )
+    )
+
+    class FailingProvider(MockProvider):
+        calls = 0
+
+        async def complete(self, *args: object, **kwargs: object) -> Any:
+            self.calls += 1
+            raise error
+
+    observer = ListObserver()
+    service = goal_session_service(emitter=Emitter([observer]))
+    planner_provider = FailingProvider()
+    agent = _model_revise_agent(service, planner_provider, observer)
+    started = await agent.start_goal(GoalSpec(objective="Research then write"))
+
+    with pytest.raises(ProviderInvocationError) as raised:
+        await agent.run_goal_session(started.id)
+
+    assert raised.value is error
+    assert planner_provider.calls == 1
+    stored = await service.get_session(started.id)
+    assert stored.decision_rounds_used == 2
+    assert [fact.round for fact in stored.decisions] == [1]
+    assert stored.workflow_blueprint == started.workflow_blueprint
+    assert not [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+
+
+def _initial_plan_agent(
+    store: InMemorySessionStore, provider: MockProvider, observer: ListObserver
+) -> GoalDrivenOrchestratorAgent:
+    service = goal_session_service(store, emitter=Emitter([observer]))
+    return GoalDrivenOrchestratorAgent(
+        provider=provider,
+        control=ControlPlane(service, gate_fn=_verifier_gate_fn()),
+        planner=ModelGoalPlanner(provider),
+        emitter=Emitter([observer]),
+        max_decision_rounds=3,
+        decision_rounds_threshold=0,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "output",
+    [
+        "not JSON",
+        'I would start by...\n{"tasks": [{"key": "w", "role": "r", "execution_mode": "direct"}]}',
+        '{"tasks": []}',
+    ],
+    ids=["prose", "prose-wrapped-json", "inadmissible"],
+)
+async def test_refused_initial_plan_is_one_call_and_writes_no_session(output: str) -> None:
+    # PLAN-20261002-001 WP2b: no session exists to consume a round, so a
+    # refused initial plan is a typed zero-write refusal from start_goal.
+    observer = ListObserver()
+    store = InMemorySessionStore()
+    provider = MockProvider(scripted=[ScriptedTurn(content=output)] * 2)
+    agent = _initial_plan_agent(store, provider, observer)
+
+    with pytest.raises(PlannerOutputError):
+        await agent.start_goal(GoalSpec(objective="Research then write"))
+
+    assert await store.all_ids() == []
+    assert len(provider.invocations) == 1
+    failed = [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
+    assert [(event.detail["round"], event.detail["error_type"]) for event in failed] == [
+        (1, "PlannerOutputError")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_initial_plan_provider_failure_propagates_without_a_refusal_event() -> None:
+    error = ProviderInvocationError(
+        ProviderFailure(
+            provider="synthetic",
+            kind=ProviderFailureKind.TRANSPORT,
+            safe_message="synthetic transport",
+            retryable=True,
+        )
+    )
+
+    class FailingProvider(MockProvider):
+        calls = 0
+
+        async def complete(self, *args: object, **kwargs: object) -> Any:
+            self.calls += 1
+            raise error
+
+    observer = ListObserver()
+    store = InMemorySessionStore()
+    provider = FailingProvider()
+    agent = _initial_plan_agent(store, provider, observer)
+
+    with pytest.raises(ProviderInvocationError) as raised:
+        await agent.start_goal(GoalSpec(objective="Research then write"))
+
+    assert raised.value is error
+    assert provider.calls == 1
+    assert await store.all_ids() == []
+    assert not [
+        event
+        for event in observer.events
+        if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED
+    ]
 
 
 # ---- budget (D7) --------------------------------------------------------------

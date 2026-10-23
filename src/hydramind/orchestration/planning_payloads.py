@@ -21,51 +21,35 @@ from hydramind.orchestration.planning_contracts import (
     admit_goal_plan,
 )
 
-PLANNER_REPAIR_MAX_CHARS = 12000
+_JSON_FENCE_OPEN = "```json"
+_JSON_FENCE_CLOSE = "```"
 
 
 def strict_json_object(content: str) -> dict[str, Any]:
+    """The planner output format rule (owner Q1(b), PLAN-20261002-001 WP2b).
+
+    After stripping outer whitespace the whole content is one JSON object, or
+    one ```json fenced block whose body is one JSON object. Nothing else is
+    accepted and nothing is extracted from surrounding text.
+    """
+
     text = content.strip()
-    if not text:
-        raise PlannerOutputError("planner returned non-JSON content: empty response")
-    last_error: json.JSONDecodeError | None = None
+    lines = text.splitlines()
+    if (
+        len(lines) >= 2
+        and lines[0] == _JSON_FENCE_OPEN
+        and lines[-1] == _JSON_FENCE_CLOSE
+    ):
+        text = "\n".join(lines[1:-1])
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
-        last_error = exc
-    else:
-        if not isinstance(payload, dict):
-            raise PlannerOutputError("planner response must be a JSON object")
-        return payload
-    extracted = embedded_json_object(text)
-    if extracted is not None:
-        return extracted
-    reason = last_error.msg if last_error is not None else "Expecting value"
-    raise PlannerOutputError(f"planner returned non-JSON content: {reason}")
-
-
-def embedded_json_object(content: str) -> dict[str, Any] | None:
-    decoder = json.JSONDecoder()
-    for index, char in enumerate(content):
-        if char != "{":
-            continue
-        try:
-            payload, _end = decoder.raw_decode(content[index:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict):
-            return payload
-    return None
-
-
-def truncate_planner_response(content: str) -> str:
-    if len(content) <= PLANNER_REPAIR_MAX_CHARS:
-        return content
-    return content[:PLANNER_REPAIR_MAX_CHARS] + "\n...[truncated]"
-
-
-def json_dump(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        raise PlannerOutputError(
+            f"planner returned non-JSON content: {exc.msg}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise PlannerOutputError("planner response must be a JSON object")
+    return payload
 
 
 def plan_name(objective: str) -> str:
@@ -241,8 +225,8 @@ def team_from_payload(raw: Any, *, task_key: str) -> TeamSpec | None:
     and the public API; a planner (model) output is not allowed to lean on them
     (PLAN-20260809-001 WP1 group A; the orchestration mode is stated, never
     inferred, ADR-0013). The protocol object and each of its semantic axes must
-    be stated, otherwise the plan is not executable and the caller's one-shot
-    semantic repair pass gets a precise reason.
+    be stated, otherwise the plan is not executable and the output is refused
+    with a precise reason.
     """
 
     if raw is None:

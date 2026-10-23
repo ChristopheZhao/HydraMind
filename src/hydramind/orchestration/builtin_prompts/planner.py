@@ -22,9 +22,6 @@ from hydramind.orchestration.planning_contracts import (
     GoalSpec,
     NodeExecutionMode,
 )
-from hydramind.orchestration.planning_payloads import (
-    truncate_planner_response as _truncate_planner_response,
-)
 
 
 def _advertised(values: Iterable[StrEnum]) -> str:
@@ -54,7 +51,8 @@ _ORCHESTRATION_MODES = "|".join(sorted(get_args(OrchestrationMode)))
 
 PLANNER_SYSTEM = (
     "You are the HydraMind session orchestrator. Plan or revise goal execution. "
-    "Return only a JSON object. "
+    "Your whole reply must be exactly one JSON object, optionally wrapped in a "
+    "single ```json fenced block; a reply with any other text is refused, not repaired. "
     "Use only tools listed by the user. Use task keys that are stable, lowercase, "
     "and dependency-safe. Leave expected_artifacts empty unless the goal explicitly "
     "requires a file or artifact output. When the goal includes a quality_contract, "
@@ -181,31 +179,8 @@ def render_revise_plan_prompt(
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
-def render_planner_json_repair_prompt(
-    original_prompt: str,
-    invalid_response: str,
-    reason: str | None = None,
-) -> str:
-    return json.dumps(
-        {
-            "request": "planner_json_repair",
-            "instruction": (
-                "Convert the invalid orchestrator response into one valid JSON "
-                "object that satisfies original_request.required_response_shape. "
-                "Return only the JSON object."
-            ),
-            "original_request": json.loads(original_prompt),
-            "invalid_response": _truncate_planner_response(invalid_response),
-            "validation_error": reason,
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-
-
 __all__ = [
     "PLANNER_SYSTEM",
     "render_initial_plan_prompt",
-    "render_planner_json_repair_prompt",
     "render_revise_plan_prompt",
 ]

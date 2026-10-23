@@ -2020,7 +2020,7 @@ def test_runtime_goal_auto_planner_uses_model_for_non_mock_backend() -> None:
 
 def test_runtime_goal_auto_planner_raises_when_model_plan_invalid() -> None:
     # S96: there is no rule-based fallback planner anymore -- an invalid agent
-    # plan that cannot be repaired surfaces the error instead of silently
+    # plan surfaces the error instead of silently
     # substituting a deterministic plan (ADR-0008).
     provider = AutoModelPlannerProvider(planner_content='{"rationale": "no tasks"}')
 
@@ -2038,41 +2038,16 @@ def test_runtime_goal_auto_planner_raises_when_model_plan_invalid() -> None:
         )
 
 
-def test_runtime_goal_auto_planner_retries_transient_model_failure() -> None:
+def test_runtime_goal_auto_planner_does_not_retry_a_transient_model_failure() -> None:
+    # PLAN-20261002-001 WP2b: one initial plan is one model call; a transient
+    # provider error propagates (the queue owns redelivery), no session is made.
     provider = AutoModelPlannerProvider(planner_failures=1)
-
-    session = asyncio.run(
-        runtime_module.run_goal(
-            GoalSpec(
-                objective="Write after transient planner failure",
-                available_tools=(),
-            ),
-            **GOAL_BUDGET,
-            provider=provider,
-            env_file=None,
-        )
-    )
-
-    assert session.status is SessionStatus.COMPLETED
-    assert session.workflow_name == "auto-model-plan"
-    plan = recover_goal_execution_plan(session)
-    assert plan.metadata["planner"] == "model"
-    diagnostics = plan.metadata["planner_diagnostics"]
-    assert diagnostics["invoke_attempts"] == 2
-    assert diagnostics["retry_count"] == 1
-    assert provider.invocation_roles == ["planner", "planner", "writer", "planner"]
-
-
-def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
-    # S96: no fallback planner -- exhausting the agent planner's invoke retries
-    # surfaces the transient error rather than degrading to a rule planner.
-    provider = AutoModelPlannerProvider(planner_failures=2)
 
     with pytest.raises(ProviderInvocationError, match="planner read operation timed out"):
         asyncio.run(
             runtime_module.run_goal(
                 GoalSpec(
-                    objective="Write after exhausted planner failure",
+                    objective="Write after transient planner failure",
                     available_tools=(),
                 ),
                 **GOAL_BUDGET,
@@ -2080,7 +2055,7 @@ def test_runtime_goal_auto_planner_raises_after_retry_exhaustion() -> None:
                 env_file=None,
             )
         )
-    assert provider.invocation_roles == ["planner", "planner"]
+    assert provider.invocation_roles == ["planner"]
 
 
 def test_runtime_goal_missing_artifact_is_resolved_by_orchestrator() -> None:
