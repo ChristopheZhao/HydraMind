@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -16,8 +17,10 @@ from hydramind.control import (
     NodeGatePolicy,
     SessionStore,
     SqliteSessionStore,
+    TaskContract,
 )
 from hydramind.control.models import WorkflowBlueprint, WorkflowNodeSpec
+from hydramind.control.verifier_contracts import gate_policy_for_task_contract
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     ModelProvider,
@@ -229,6 +232,8 @@ def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
             f"node {node_key!r} gate_policy must be a top-level typed field"
         )
     gate_policy = _node_gate_policy(raw.get("gate_policy"), node_key=node_key)
+    if gate_policy is None:
+        gate_policy = _derived_gate_policy(normalized_config, node_key=node_key)
     declared_tools = _workflow_node_declared_tools(
         raw=raw,
         config=normalized_config,
@@ -253,6 +258,20 @@ def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
         gate_policy=gate_policy,
         config=normalized_config,
     )
+
+
+def _derived_gate_policy(config: dict[str, Any], *, node_key: str) -> NodeGatePolicy:
+    """Derive an omitted policy from the node's task contract, as goal nodes do."""
+
+    raw_contract = config.get("task_contract")
+    if raw_contract is None:
+        return gate_policy_for_task_contract(TaskContract())
+    if not isinstance(raw_contract, dict):
+        raise TypeError(f"node {node_key!r} task_contract must be a mapping")
+    contract = TaskContract.model_validate_json(
+        json.dumps(raw_contract, ensure_ascii=False), strict=True
+    )
+    return gate_policy_for_task_contract(contract)
 
 
 def _node_gate_policy(raw: Any, *, node_key: str) -> NodeGatePolicy | None:
