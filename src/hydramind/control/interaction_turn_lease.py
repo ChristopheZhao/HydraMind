@@ -20,6 +20,7 @@ counter (consistent with ``session_durable_interactions.py``).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -313,6 +314,34 @@ def recover_expired_durable_turn_leases(
     recovery (mirrors ``recover_expired_node_execution_leases``).
     """
 
+    return _recover_turn_leases(
+        session,
+        now=now,
+        reclaimable=lambda turn: not is_turn_lease_live(turn, as_of=now),
+    )
+
+
+def recover_execution_turn_leases(
+    session: RuntimeSession,
+    *,
+    execution_id: str,
+    now: datetime,
+) -> tuple[RecoveredDurableTurn, ...]:
+    """Revert an aborted node execution's turn claims exactly as an expiry would."""
+
+    return _recover_turn_leases(
+        session,
+        now=now,
+        reclaimable=lambda turn: turn.parent_execution_id == execution_id,
+    )
+
+
+def _recover_turn_leases(
+    session: RuntimeSession,
+    *,
+    now: datetime,
+    reclaimable: Callable[[DurableTurn], bool],
+) -> tuple[RecoveredDurableTurn, ...]:
     recovered: list[RecoveredDurableTurn] = []
     for interaction_id, interaction in list(session.durable_interactions.items()):
         current = interaction
@@ -322,7 +351,7 @@ def recover_expired_durable_turn_leases(
                 continue
             if not has_turn_lease_metadata(turn):
                 continue
-            if is_turn_lease_live(turn, as_of=now):
+            if not reclaimable(turn):
                 continue
             owner = turn.turn_lease_owner
             expires_at = turn.turn_lease_expires_at
@@ -361,6 +390,7 @@ __all__ = [
     "has_turn_lease_metadata",
     "heartbeat_durable_turn_lease",
     "is_turn_lease_live",
+    "recover_execution_turn_leases",
     "recover_expired_durable_turn_leases",
     "turn_lease_ttl",
 ]

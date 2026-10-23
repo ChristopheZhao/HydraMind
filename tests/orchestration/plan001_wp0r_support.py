@@ -42,6 +42,7 @@ from typing import Any
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     ControlPlane,
+    GoalWorkflowProposal,
     InMemorySessionStore,
     SessionService,
     WorkflowBlueprint,
@@ -50,7 +51,7 @@ from hydramind.control import (
 )
 from hydramind.control.control_plane import RuntimeDecision
 from hydramind.control.interaction_state import DurableInteraction
-from hydramind.control.states import SessionOrchestration
+from hydramind.control.states import NodeStatus, SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
     InvocationResult,
@@ -71,6 +72,7 @@ from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
     HydraMindExecutionHarness,
 )
+from tests.goal_control import goal_execution_profile
 
 NODE_KEY = "collaborate"
 TEAM_ID = "hub-team"
@@ -399,6 +401,10 @@ class HubSession:
     async def interaction(self) -> DurableInteraction | None:
         return await self.control.get_durable_interaction(self.session_id, self.interaction_id)
 
+    async def node_status(self) -> NodeStatus:
+        session = await self.service.get_session(self.session_id)
+        return session.nodes[NODE_KEY].status
+
     async def parent_execution_id(self) -> str:
         session = await self.service.get_session(self.session_id)
         attempt = session.nodes[NODE_KEY].latest_attempt()
@@ -417,14 +423,28 @@ class HubSession:
 class AttemptRun:
     log: EffectLog
     decision: RuntimeDecision | None
+    # ``error`` is a killed worker (HardCrash); ``runtime_error`` is an error the
+    # episode raised, which Control aborts and re-raises (ADR-0015 D6).
     error: BaseException | None
+    runtime_error: Exception | None = None
 
 
-async def open_hub_session(team: TeamSpec) -> HubSession:
+async def open_hub_session(
+    team: TeamSpec,
+    *,
+    orchestration: SessionOrchestration = SessionOrchestration.DECLARED,
+) -> HubSession:
     store = InMemorySessionStore()
-    service = SessionService(store)
+    service = SessionService(store, goal_workflow_admission=lambda _proposal: None)
     control = ControlPlane(service, gate_fn=gate_fn())
-    session = await service.create_session(blueprint(team), orchestration=SessionOrchestration.DECLARED)
+    if orchestration is SessionOrchestration.AUTONOMOUS:
+        session = await service.create_goal_session(
+            GoalWorkflowProposal(goal={"objective": "team work"}, blueprint=blueprint(team)),
+            orchestration=orchestration,
+            effective_execution_profile=goal_execution_profile(),
+        )
+    else:
+        session = await service.create_session(blueprint(team), orchestration=orchestration)
     hub = HubSession(
         store=store,
         service=service,
@@ -558,6 +578,8 @@ async def run_attempt(
         )
     except HardCrash as exc:
         return AttemptRun(log=log, decision=None, error=exc)
+    except Exception as exc:
+        return AttemptRun(log=log, decision=None, error=None, runtime_error=exc)
     finally:
         hub.crash_before_admission = frozenset()
         hub.crash_before_admission_at = frozenset()

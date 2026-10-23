@@ -19,6 +19,7 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
+    ProposedTransitionKind,
     SessionTransitionProposal,
 )
 from hydramind.control.episode_contracts import (
@@ -300,7 +301,9 @@ NodeExecution = NodeAttempt
 class Gate(BaseModel):
     """Durable stop record around one immutable GateResult.
 
-    Its decision, if any, is the session ``DecisionFact`` naming this gate.
+    The result is a safety halt (R2-R4) or an authorized FAIL that an autonomous
+    session hands to the orchestrator (R5a, ADR-0016). Its decision, if any, is
+    the session ``DecisionFact`` naming this gate.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -309,10 +312,25 @@ class Gate(BaseModel):
     created_at: datetime = Field(default_factory=_utc_now)
 
     @model_validator(mode="after")
-    def _require_halt_result(self) -> Gate:
-        if self.result.disposition is not GateDisposition.SAFETY_HALT:
-            raise ValueError("durable Gate records require a safety-halt GateResult")
+    def _require_stop_result(self) -> Gate:
+        if self.result.disposition is not GateDisposition.SAFETY_HALT and not (
+            self.execution_failed
+        ):
+            raise ValueError(
+                "durable Gate records require a safety-halt or an authorized FAIL GateResult"
+            )
         return self
+
+    @property
+    def execution_failed(self) -> bool:
+        """The stop holds an authorized FAIL proposal (R5a), not a halt."""
+
+        subject = self.result.subject
+        return (
+            self.result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
+            and isinstance(subject, EpisodeGateSubject)
+            and subject.proposal.kind is ProposedTransitionKind.FAIL
+        )
 
     @property
     def id(self) -> str:
@@ -332,18 +350,22 @@ class Gate(BaseModel):
         return self.result.subject
 
     @property
-    def halting_fact(self) -> GateEvaluatorResult:
-        """The first check fact that did not pass (a halt always has one)."""
+    def halting_fact(self) -> GateEvaluatorResult | None:
+        """The first check fact that did not pass; None for an R5a stop."""
 
         return next(
-            item
-            for item in self.result.evaluator_results
-            if item.status is not CheckStatus.PASSED
+            (
+                item
+                for item in self.result.evaluator_results
+                if item.status is not CheckStatus.PASSED
+            ),
+            None,
         )
 
     @property
     def name(self) -> str:
-        return self.halting_fact.evaluator_ref
+        halting = self.halting_fact
+        return halting.evaluator_ref if halting is not None else "execution_failed"
 
 
 class TransitionAuthorizationSource(StrEnum):

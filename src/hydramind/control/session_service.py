@@ -533,6 +533,78 @@ class SessionService:
             )
         return tuple(recovered_execution.attempt for recovered_execution in recovered)
 
+    async def abort_node_execution(
+        self,
+        session_id: str,
+        execution_id: str,
+        *,
+        lease_token: str | None,
+        reason: str,
+    ) -> NodeAttempt | None:
+        """Abort a running execution on a runtime error, as lease expiry would.
+
+        The attempt is ABORTED, its node QUEUED, its dispatched effects UNKNOWN
+        and its child-turn leases reverted for resume. No gate, decision or
+        session status is written. An execution no longer running is a no-op.
+        """
+
+        session = await self.get_session(session_id)
+        now = _now()
+        attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if attempt.status is not AttemptStatus.RUNNING:
+            return None
+        if attempt.lease_mode is ExecutionLeaseMode.LEASED:
+            execution_bookkeeping.assert_execution_lease(
+                attempt,
+                lease_token or "",
+                as_of=now,
+                allow_expired=True,
+            )
+        if node.latest_attempt() is not attempt:
+            raise InvalidTransitionError(
+                f"execution {execution_id!r} is not the latest attempt of {node.key!r}"
+            )
+        aborted = node_lifecycle.abort_and_requeue_node(
+            node,
+            reason=reason,
+            now=now,
+            transition_attempt=self._attempt_transition,
+            transition_node=self._node_transition,
+        )
+        if aborted is None:
+            raise InvalidTransitionError(f"execution {execution_id!r} did not abort")
+        turns = turn_lease_bookkeeping.recover_execution_turn_leases(
+            session,
+            execution_id=execution_id,
+            now=now,
+        )
+        turn_execution_ids = {
+            turn.attempt_id
+            for item in turns
+            if (
+                turn := session.durable_interactions[
+                    item.interaction_id
+                ].turn_by_index(item.turn_index)
+            )
+            is not None
+            and turn.attempt_id is not None
+        }
+        effect_request_bookkeeping.mark_dispatched_requests_unknown(
+            session,
+            {execution_id, *turn_execution_ids},
+            now=now,
+        )
+        session.updated_at = now
+        await self._sessions.put(session)
+        await self._events.node_execution_aborted(
+            session_id,
+            node_key=node.key,
+            attempt=aborted,
+            reason=reason,
+        )
+        await self._events.node_revised(session_id, node=node, reason=reason)
+        return aborted
+
     async def prepare_effect_request(
         self,
         session_id: str,
@@ -1273,9 +1345,15 @@ class SessionService:
                 raise InvalidTransitionError("redo has no running execution")
             self._resume_waiting_session(session, now=now)
         else:
-            self._commit_failed_execution(
-                session, node, error=f"gate {gate.name} rejected", now=now
+            subject = gate.result.subject
+            error = (
+                subject.proposal.reason
+                if gate.execution_failed
+                and isinstance(subject, EpisodeGateSubject)
+                and subject.proposal.reason
+                else f"gate {gate.name} rejected"
             )
+            self._commit_failed_execution(session, node, error=error, now=now)
         node.updated_at = now
         return reason
 
@@ -1689,35 +1767,33 @@ class SessionService:
 
         durable_gate: Gate | None = None
         released_lease_owner = attempt.lease_owner
-        if gate_result.disposition is GateDisposition.SAFETY_HALT:
-            if (
-                gate_route(gate_result, session.orchestration)
-                is not GateRoute.LEGALITY_FAILED
-            ):
-                durable_gate = gate_bookkeeping.record_gate(
-                    node,
-                    result=gate_result,
-                    now=now,
-                )
-                execution_bookkeeping.clear_execution_lease(attempt)
-                self._node_transition(node, NodeStatus.PENDING_GATE)
-                session_lifecycle.transition_session(
-                    session,
-                    SessionStatus.WAITING_GATE,
-                    now=now,
-                    invalid_transition=self._raise_invalid_transition,
-                )
-            else:
-                self._commit_failed_execution(
-                    session,
-                    node,
-                    error=(
-                        snapshot.report.error
-                        or snapshot.proposed_transitions[0].reason
-                        or self._gate_failure_message(gate_result)
-                    ),
-                    now=now,
-                )
+        route = gate_route(gate_result, session.orchestration)
+        if route is GateRoute.LEGALITY_FAILED:
+            self._commit_failed_execution(
+                session,
+                node,
+                error=(
+                    snapshot.report.error
+                    or snapshot.proposed_transitions[0].reason
+                    or self._gate_failure_message(gate_result)
+                ),
+                now=now,
+            )
+        elif route is not GateRoute.AUTHORIZED:
+            # R2-R4 and R5a: the node stops for its decider.
+            durable_gate = gate_bookkeeping.record_gate(
+                node,
+                result=gate_result,
+                now=now,
+            )
+            execution_bookkeeping.clear_execution_lease(attempt)
+            self._node_transition(node, NodeStatus.PENDING_GATE)
+            session_lifecycle.transition_session(
+                session,
+                SessionStatus.WAITING_GATE,
+                now=now,
+                invalid_transition=self._raise_invalid_transition,
+            )
         else:
             proposal = snapshot.proposed_transitions[0]
             if proposal.kind is ProposedTransitionKind.COMPLETE:
@@ -1733,6 +1809,8 @@ class SessionService:
                         "complete proposal has no running execution"
                     )
             elif proposal.kind is ProposedTransitionKind.FAIL:
+                # Declared sessions only (autonomous FAIL is R5a): a failed node
+                # ends the session by the recipe rule, not by a gate judgment.
                 self._commit_failed_execution(
                     session,
                     node,
@@ -2079,8 +2157,11 @@ class SessionService:
 
     @staticmethod
     def _validate_decision_target(attempt: NodeAttempt, gate: Gate) -> None:
-        if gate.result.disposition is not GateDisposition.SAFETY_HALT:
-            raise InvalidTransitionError("gate decision must target a safety halt")
+        if (
+            gate.result.disposition is not GateDisposition.SAFETY_HALT
+            and not gate.execution_failed
+        ):
+            raise InvalidTransitionError("gate decision must target a stop")
         if attempt.status is not AttemptStatus.RUNNING:
             raise InvalidTransitionError("gate decision execution is not running")
         if attempt.committed_gate_result != gate.result:
@@ -2105,6 +2186,8 @@ class SessionService:
         )
         if failed is None:
             raise InvalidTransitionError("failure transition has no running execution")
+        # Reached only from R1, a declared R5 FAIL, or a fail_session decision
+        # (ADR-0016); an autonomous FAIL first stops for the orchestrator (R5a).
         session_lifecycle.transition_session(
             session,
             SessionStatus.FAILED,
@@ -2165,7 +2248,11 @@ class SessionService:
                 node=node,
                 gate_id=gate.id,
                 gate_name=gate.name,
-                outcome=gate.halting_fact.status.value,
+                outcome=(
+                    gate.halting_fact.status.value
+                    if gate.halting_fact is not None
+                    else "execution_failed"
+                ),
             )
             await self._events.node_transition(
                 session.id,

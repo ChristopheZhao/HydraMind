@@ -32,6 +32,7 @@ from hydramind.orchestration.agent_invocation import (
     ReportBuilder,
     ToolProvider,
     default_report_builder,
+    with_unexecuted_tool_calls,
 )
 from hydramind.orchestration.agent_tools import AgentToolLoop, subagent_tool_origin
 from hydramind.orchestration.collaboration import (
@@ -39,7 +40,9 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutor,
 )
 from hydramind.orchestration.execution_harness import (
+    ChildExecutionRefusedError,
     ExecutionEpisodeRequest,
+    child_refused_outcome,
 )
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
@@ -54,9 +57,10 @@ class ExplicitSubmitExecutionHarness:
     Differs from the default harness in two harness-level control knobs only:
     (1) loop granularity — a single tool action per turn (act/observe), not a
     batch tool-drain; (2) termination — the loop does NOT stop when a model
-    returns no tool calls. A direct/subagent episode terminates only when model
+    returns no tool calls. A direct/subagent episode submits only when model
     content carries ``{"done": true, "submit": ...}``; otherwise the harness asks
-    the model for another turn until its budget is exhausted. Team mode is
+    the model for another turn until max_turns ends the loop, which hands back an
+    unsubmitted result (``submitted: false``), not a failure. Team mode is
     delegated to the fixed native MAS scheduler and treats protocol completion as
     the explicit termination boundary. The single-action loop reads as
     "ReAct-style", but that is an agent/scaffold-level pattern (config any harness
@@ -95,9 +99,14 @@ class ExplicitSubmitExecutionHarness:
                 mode=NodeExecutionMode.DIRECT,
             )
         mode = resolve_node_execution_mode(request.node_config)
-        if mode is NodeExecutionMode.TEAM:
-            return await self._run_team(request)
-        return await self._run_submit_loop(request, mode=mode)
+        try:
+            if mode is NodeExecutionMode.TEAM:
+                return await self._run_team(request)
+            return await self._run_submit_loop(request, mode=mode)
+        except ChildExecutionRefusedError as exc:
+            return child_refused_outcome(
+                request, harness_id=self.name, lease_token=request.lease_token, error=exc
+            )
 
     async def _run_team(
         self, request: ExecutionEpisodeRequest
@@ -293,13 +302,9 @@ class ExplicitSubmitExecutionHarness:
         )
         if submitted is not None:
             return submitted
-        return _failure_outcome(
-            request,
-            failure=FailureCategory.TIMEOUT,
-            detail=(
-                f"explicit-submit harness exhausted max_turns={max_turns} "
-                "before submit/done"
-            ),
+        return await self._unsubmitted_outcome(
+            request=request,
+            current=current,
             model_invocations=tuple(model_invocations),
             tool_evidence=tuple(tool_evidence),
         )
@@ -373,6 +378,44 @@ class ExplicitSubmitExecutionHarness:
             tool_evidence=tool_evidence,
             verifier_evidence=tuple(report.verifier_results),
             trace_event_refs=(f"{request.trace_id}:submit:{self.name}",),
+            proposed_transitions=_proposed_transitions(report, failure),
+            recovery_signals=_recovery_signals(failure),
+        )
+
+    async def _unsubmitted_outcome(
+        self,
+        *,
+        request: ExecutionEpisodeRequest,
+        current: InvocationResult,
+        model_invocations: tuple[ModelInvocationEvidence, ...],
+        tool_evidence: tuple[ToolCallEvidence, ...],
+    ) -> ExecutionEpisodeOutcome:
+        """Reaching max_turns ends the loop; the episode hands back what it has.
+
+        Nothing was submitted, and the report says so; whether that meets the
+        node's delivery requirements is for its declared checks to report.
+        """
+
+        report = await self._build_report(
+            request=request,
+            invocation=current.model_copy(update={"tool_calls": ()}),
+        )
+        report = with_unexecuted_tool_calls(report, current.tool_calls)
+        report = report.model_copy(update={"output": {**report.output, "submitted": False}})
+        failure = FailureCategory.NONE
+        return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=report.lease_token,
+            report=report,
+            failure=failure,
+            model_invocations=model_invocations,
+            tool_evidence=tool_evidence,
+            verifier_evidence=tuple(report.verifier_results),
+            trace_event_refs=(f"{request.trace_id}:unsubmitted:{self.name}",),
             proposed_transitions=_proposed_transitions(report, failure),
             recovery_signals=_recovery_signals(failure),
         )
@@ -471,40 +514,6 @@ def _recovery_signals(failure: FailureCategory) -> tuple[RecoverySignal, ...]:
             failure=failure,
             detail=failure.value,
         ),
-    )
-
-
-def _failure_outcome(
-    request: ExecutionEpisodeRequest,
-    *,
-    failure: FailureCategory,
-    detail: str,
-    model_invocations: tuple[ModelInvocationEvidence, ...],
-    tool_evidence: tuple[ToolCallEvidence, ...],
-) -> ExecutionEpisodeOutcome:
-    report = AgentReport(
-        node_key=request.node_key,
-        agent_id=request.agent_role,
-        execution_id=request.execution_id,
-        trace_id=request.trace_id,
-        lease_token=request.lease_token,
-        harness_id=ExplicitSubmitExecutionHarness.name,
-        error=detail,
-    )
-    return ExecutionEpisodeOutcome(
-        session_id=request.session.id,
-        node_key=request.node_key,
-        execution_id=request.execution_id,
-        trace_id=request.trace_id,
-        harness_id=ExplicitSubmitExecutionHarness.name,
-        lease_token=report.lease_token,
-        report=report,
-        failure=failure,
-        model_invocations=model_invocations,
-        tool_evidence=tool_evidence,
-        trace_event_refs=(f"{request.trace_id}:submit:{ExplicitSubmitExecutionHarness.name}",),
-        proposed_transitions=_proposed_transitions(report, failure),
-        recovery_signals=_recovery_signals(failure),
     )
 
 

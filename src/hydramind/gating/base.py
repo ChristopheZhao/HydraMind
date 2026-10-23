@@ -8,13 +8,9 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 
 from hydramind.control.control_plane import GateFn
-from hydramind.control.episode_contracts import (
-    ExecutionEpisodeOutcome,
-    FailureCategory,
-)
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.control.gate_contracts import (
     BUILTIN_NO_GATE_POLICY,
-    EXECUTION_INTEGRITY_CONTRACT,
     NO_GATE_REQUIRED_CONTRACT,
     VERIFIER_FEEDBACK_CONTRACT,
     CheckCategory,
@@ -115,10 +111,10 @@ class GateEvaluator(Protocol):
     ) -> GateEvaluatorResult | None: ...
 
 
-_INTEGRITY_CONTRACT = GateContract(
-    ref=EXECUTION_INTEGRITY_CONTRACT[0],
-    version=EXECUTION_INTEGRITY_CONTRACT[1],
-    description="Execution failures cannot authorize the reported proposal.",
+# Labels the registry's own structural facts; no evaluator runs under it.
+_POLICY_CONTRACT = GateContract(
+    ref="hydramind.gate.policy",
+    description="Gate policy, profile and contract provenance are proven for this execution.",
     category=CheckCategory.LEGALITY,
 )
 _NO_GATE_CONTRACT = GateContract(
@@ -127,33 +123,6 @@ _NO_GATE_CONTRACT = GateContract(
     description="Explicit persisted policy declares no domain gate is required.",
     category=CheckCategory.LEGALITY,
 )
-
-
-class _ExecutionIntegrityEvaluator:
-    name = "execution_integrity"
-    contract = _INTEGRITY_CONTRACT
-
-    async def evaluate(
-        self,
-        session: RuntimeSession,
-        node: NodeState,
-        outcome: ExecutionEpisodeOutcome,
-    ) -> GateEvaluatorResult:
-        del session, node
-        failed = outcome.failure in {
-            FailureCategory.MODEL_ERROR,
-            FailureCategory.TOOL_ERROR,
-            FailureCategory.UNRESOLVED_TOOL_CALLS,
-            FailureCategory.TIMEOUT,
-            FailureCategory.UNKNOWN,
-        } or outcome.report.error is not None
-        return _evaluator_result(
-            evaluator_ref=self.name,
-            contract=self.contract,
-            status=CheckStatus.FAILED if failed else CheckStatus.PASSED,
-            reason_code="execution_failed" if failed else "execution_integrity_proven",
-            evidence_refs=outcome.trace_event_refs,
-        )
 
 
 class GateRegistry:
@@ -175,12 +144,9 @@ class GateRegistry:
         return GateProfile(
             ref=self._profile_ref,
             version=self._profile_version,
-            contract_refs=(
-                EXECUTION_INTEGRITY_CONTRACT,
-                *tuple(
-                    (evaluator.contract.ref, evaluator.contract.version)
-                    for evaluator in self._evaluators
-                ),
+            contract_refs=tuple(
+                (evaluator.contract.ref, evaluator.contract.version)
+                for evaluator in self._evaluators
             ),
         )
 
@@ -200,13 +166,11 @@ class GateRegistry:
             outcome: ExecutionEpisodeOutcome,
         ) -> GateResult:
             policy = _node_policy(session, node.key)
-            results = [
-                await _ExecutionIntegrityEvaluator().evaluate(session, node, outcome)
-            ]
+            results: list[GateEvaluatorResult] = []
             if policy is None:
                 results.append(
                     _unverifiable_result(
-                        contract=_INTEGRITY_CONTRACT,
+                        contract=_POLICY_CONTRACT,
                         evaluator_ref="gate_policy",
                         reason_code="gate_policy_missing",
                     )
@@ -232,10 +196,7 @@ class GateRegistry:
                     no_gate_profile = GateProfile(
                         ref=policy.profile_ref,
                         version=policy.profile_version,
-                        contract_refs=(
-                            EXECUTION_INTEGRITY_CONTRACT,
-                            NO_GATE_REQUIRED_CONTRACT,
-                        ),
+                        contract_refs=(NO_GATE_REQUIRED_CONTRACT,),
                     )
                     return _aggregate_gate_result(
                         session=session,
@@ -248,7 +209,7 @@ class GateRegistry:
             elif not _policy_matches_profile(policy, self.profile):
                 results.append(
                     _unverifiable_result(
-                        contract=_INTEGRITY_CONTRACT,
+                        contract=_POLICY_CONTRACT,
                         evaluator_ref="gate_profile",
                         reason_code="gate_profile_mismatch",
                     )
@@ -272,7 +233,7 @@ class GateRegistry:
                 if contract_provenance_invalid:
                     results.append(
                         _unverifiable_result(
-                            contract=_INTEGRITY_CONTRACT,
+                            contract=_POLICY_CONTRACT,
                             evaluator_ref="task_contract_provenance",
                             reason_code="task_contract_provenance_not_proven",
                         )
@@ -294,7 +255,7 @@ class GateRegistry:
                 ):
                     results.append(
                         _unverifiable_result(
-                            contract=_INTEGRITY_CONTRACT,
+                            contract=_POLICY_CONTRACT,
                             evaluator_ref="gate_registry",
                             reason_code="required_verifier_gate_missing",
                         )
@@ -302,7 +263,7 @@ class GateRegistry:
                 elif not applicable:
                     results.append(
                         _unverifiable_result(
-                            contract=_INTEGRITY_CONTRACT,
+                            contract=_POLICY_CONTRACT,
                             evaluator_ref="gate_registry",
                             reason_code="no_applicable_evaluator",
                         )

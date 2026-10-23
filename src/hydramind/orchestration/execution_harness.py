@@ -57,6 +57,10 @@ if TYPE_CHECKING:
     from hydramind.orchestration.agent_invocation import AgentNodeInvoker
 
 
+class ChildExecutionRefusedError(RuntimeError):
+    """Control committed a child turn without authorizing it (a recorded refusal)."""
+
+
 class CompactionResult(BaseModel):
     """Outcome of a context-compaction request owned by the execution harness."""
 
@@ -404,10 +408,10 @@ class HydraMindExecutionHarness:
     :class:`ExecutionEpisodeOutcome` with a typed failure classification plus the
     typed broad outputs populated from already-available report data.
 
-    Exceptions from ``node_invoker.invoke`` propagate UNCHANGED so that the
-    worker/control error handling is preserved (e.g. the "unresolved tool calls"
-    ``RuntimeError`` is not swallowed). Failure classification is derived only
-    from a report that completed normally.
+    Exceptions from ``node_invoker.invoke`` propagate UNCHANGED: a runtime
+    error is not an episode result, and Control aborts the execution (ADR-0015
+    D6). Reaching the tool-turn limit ends the loop with the calls it did not
+    execute recorded in the report.
 
     BEHAVIOR-PRESERVING: ``request.policy``/``request.resume`` are accepted but
     the default harness drives the SAME ``AgentNodeInvoker`` path as before; the
@@ -428,17 +432,22 @@ class HydraMindExecutionHarness:
             else request.lease_token
         )
         if request.delegation is None:
-            invocation_outcome = await self._node_invoker.invoke(
-                session=request.session,
-                node_key=request.node_key,
-                agent_role=request.agent_role,
-                node_config=request.node_config,
-                execution_id=request.execution_id,
-                trace_id=request.trace_id,
-                harness_id=self.name,
-                lease_token=lease_token,
-                child_harness=self,
-            )
+            try:
+                invocation_outcome = await self._node_invoker.invoke(
+                    session=request.session,
+                    node_key=request.node_key,
+                    agent_role=request.agent_role,
+                    node_config=request.node_config,
+                    execution_id=request.execution_id,
+                    trace_id=request.trace_id,
+                    harness_id=self.name,
+                    lease_token=lease_token,
+                    child_harness=self,
+                )
+            except ChildExecutionRefusedError as exc:
+                return child_refused_outcome(
+                    request, harness_id=self.name, lease_token=lease_token, error=exc
+                )
         else:
             invocation_outcome = await self._node_invoker.invoke_delegation(
                 session=request.session,
@@ -472,6 +481,48 @@ class HydraMindExecutionHarness:
             proposed_transitions=_proposed_transitions(report, failure),
             recovery_signals=_recovery_signals(failure),
         )
+
+
+def child_refused_outcome(
+    request: ExecutionEpisodeRequest,
+    *,
+    harness_id: str,
+    lease_token: str | None,
+    error: ChildExecutionRefusedError,
+) -> ExecutionEpisodeOutcome:
+    """End the episode on a recorded child refusal with a FAIL proposal.
+
+    The refusal is an execution result, not a harness failure category: the
+    outcome carries no ``FailureCategory`` and the gate authorizes the FAIL
+    like any proposal, subject to the node's declared checks.
+    """
+
+    reason = str(error)
+    report = AgentReport(
+        node_key=request.node_key,
+        agent_id=request.agent_role,
+        harness_id=harness_id,
+        execution_id=request.execution_id,
+        trace_id=request.trace_id,
+        lease_token=lease_token,
+    )
+    return ExecutionEpisodeOutcome(
+        session_id=request.session.id,
+        node_key=request.node_key,
+        execution_id=request.execution_id,
+        trace_id=request.trace_id,
+        harness_id=harness_id,
+        lease_token=lease_token,
+        report=report,
+        trace_event_refs=(f"{request.trace_id}:child-refused:{harness_id}",),
+        proposed_transitions=(
+            ProposedStateTransition(
+                node_key=request.node_key,
+                kind=ProposedTransitionKind.FAIL,
+                reason=reason,
+            ),
+        ),
+    )
 
 
 def _with_harness_identity(report: AgentReport, harness_id: str) -> AgentReport:
@@ -522,6 +573,7 @@ def _recovery_signals(failure: FailureCategory) -> tuple[RecoverySignal, ...]:
 
 
 __all__ = [
+    "ChildExecutionRefusedError",
     "CompactionResult",
     "ContextCompactionRequest",
     "ExecutionConstraints",

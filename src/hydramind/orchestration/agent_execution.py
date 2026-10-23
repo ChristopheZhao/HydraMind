@@ -33,6 +33,7 @@ from hydramind.observability import (
 )
 from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
+    ChildExecutionRefusedError,
     ExecutionEpisodeRequest,
     ExecutionHarness,
     SubagentContext,
@@ -270,7 +271,7 @@ class AgentExecutionRuntime:
                 if gate is not None
                 else "missing"
             )
-            raise RuntimeError(
+            raise ChildExecutionRefusedError(
                 f"child execution {spawned.id!r} was not authorized: {facts}"
             )
         return outcome

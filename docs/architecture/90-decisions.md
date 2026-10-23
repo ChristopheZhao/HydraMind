@@ -695,7 +695,7 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 
 ## ADR-0014 — One loop, one substrate: the orchestrator's plan is the assignment stream
 
-**Status:** Accepted (PLAN-20261002-001, 2026-10-05; direction confirmed by the owner 2026-10-04, text revised after multi-agent review). Amends ADR-0013 ("Two orchestration modes", "Mode is declared … a node or team states its mode", "Declared: the orchestrator executes them", the "kept unchanged" clause for the PLAN-001 WP2 decision fact, and the Consequences "One coordination substrate" and "Realized field names"), ADR-0007 (the amendment note that the scheduled unit stays the team interaction), ADR-0012 (spawn recorded via durable interaction + turn-lease) and the ADR-0008 addendum (hub-only return timing). Each decision states when it takes effect. **Amended by [ADR-0015](#adr-0015--gates-report-check-facts-control-routes-by-a-fixed-table-decisions-are-session-facts)**: the D5 sentences on integrity failure and REQUIRES_DECISION become route-table rows R1/R2.
+**Status:** Accepted (PLAN-20261002-001, 2026-10-05; direction confirmed by the owner 2026-10-04, text revised after multi-agent review). Amends ADR-0013 ("Two orchestration modes", "Mode is declared … a node or team states its mode", "Declared: the orchestrator executes them", the "kept unchanged" clause for the PLAN-001 WP2 decision fact, and the Consequences "One coordination substrate" and "Realized field names"), ADR-0007 (the amendment note that the scheduled unit stays the team interaction), ADR-0012 (spawn recorded via durable interaction + turn-lease) and the ADR-0008 addendum (hub-only return timing). Each decision states when it takes effect. **Amended by [ADR-0015](#adr-0015--gates-report-check-facts-control-routes-by-a-fixed-table-decisions-are-session-facts)**: the D5 sentences on integrity failure and REQUIRES_DECISION become route-table rows R1/R2. **Amended by [ADR-0016](#adr-0016--an-execution-failure-is-a-decision-point-not-a-legality-violation)**: D5 gains trigger (d), an execution failure in an autonomous session; D8 no longer places integrity in the Gate.
 
 **Context.** After ADR-0013 two decision loops and two substrates remained: the session loop (plan once, pick the first ready node, node gate, revise only after a gate failure; RuntimeSession node attempts) and the in-node team loop (orchestrator turn assign/conclude; DurableInteraction). They coupled only through the parent node report, the orchestrator's plan/revise ran as a bare provider call with no decision fact, and a fixed REPLAN gate decision (`repair_decision_for_delta`) redid the failed node regardless of what the orchestrator proposed. ADR-0007's single-member interaction and ADR-0013's single coordination substrate were not yet realized.
 
@@ -717,7 +717,7 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 
 ## ADR-0015 — Gates report check facts; Control routes by a fixed table; decisions are session facts
 
-**Status:** Accepted (PLAN-20261002-001 G0, 2026-10-07; principles and text approved by the owner 2026-10-07). Amends ADR-0004 (Decision, second and third sentences), ADR-0008 (the Decision "gating layer" item and the first Consequences item) and ADR-0014 (D5, third and fourth sentences); see Amends. Each decision states when it takes effect.
+**Status:** Accepted (PLAN-20261002-001 G0, 2026-10-07; principles and text approved by the owner 2026-10-07). Amends ADR-0004 (Decision, second and third sentences), ADR-0008 (the Decision "gating layer" item and the first Consequences item) and ADR-0014 (D5, third and fourth sentences); see Amends. Each decision states when it takes effect. **Amended by [ADR-0016](#adr-0016--an-execution-failure-is-a-decision-point-not-a-legality-violation)**: D1 holds no execution-integrity check; D2 gains row R5a and its last sentence is replaced.
 
 **Context.**
 - The gate currently carries both checking and deciding: among the five `GateVerdict` values `REQUIRES_DECISION` says *who acts next*, `GateContract.severity` decides whether a check may BLOCK, `HumanInLoopEvaluator` expresses human approval as a gate, `TimeoutEvaluator` expresses a runtime timeout as a gate, and `SemanticArtifactVerifierRunner` makes an LLM judgment required gate evidence. An evaluator exception becomes NOT_PROVEN (`gating/base.py:308`), so a runtime error is swallowed into a check conclusion. M1 can only infer "a delivery check failed" from a whitelist of verifier profiles (`session_decisions.delivery_check_failed`).
@@ -760,3 +760,39 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
   - Decision "gating layer → safety/boundary authorization (`GateResult`)" → "gating layer → check facts and authorize / not authorize (`GateResult`); where a non-authorized result goes is decided by Control's fixed route table".
   - Consequences "ADR-0004 gates continue as **safety/governance authorization**, not a decision engine." → append "A gate does not express routing either; routing is Control's fixed table (ADR-0015)."
 - **ADR-0014 D5**, third and fourth sentences "Integrity failure goes to FAILED via Control/Gate. REQUIRES_DECISION goes to AWAIT_GATE for a human." → "A failed legality check goes to FAILED (Control route table R1). An unverifiable check (NOT_PROVEN) suspends the node for a human decision (R2, redo/fail only)." The rest of D5, D6 and D8 are unchanged (D8 already agrees with this ADR).
+
+---
+
+## ADR-0016 — An execution failure is a decision point, not a legality violation
+
+**Status:** Accepted (PLAN-20261002-001 WP2a, 2026-10-22; accepted by the owner 2026-10-22). Amends ADR-0014 (D5, D8) and ADR-0015 (D1, D2); see Amends. Effective with WP2a.
+
+**Context.**
+- The gate's always-on execution-integrity evaluator read the episode's failure category and `report.error` and reported an execution failure as a failed legality check. Route R1 then failed the node and the session; no decider took part.
+- Binding legality (session, node, this execution, current attempt, lease, evidence references) is checked by episode admission (`episode_admission.validate_episode_outcome`) before any gate runs. An unbound outcome is refused with zero writes and handled as a runtime error; it never reached R1.
+- A FAILED node is terminal in the node FSM and the orchestrator's typed resolutions apply only to stops, while `_commit_failed_execution` failed the session unconditionally. One failed node in an autonomous session therefore failed the session.
+- After WP2a, reaching a turn limit ends the loop and hands back the result, and runtime errors abort and propagate. The remaining execution failures are the ones a harness reports explicitly, including an unauthorized child turn.
+
+**Decision.**
+1. **Integrity is not a gate check.** Binding legality is guaranteed by episode admission and carried into the `GateResult` by `EpisodeGateSubject`. The gate never reads an execution's failure category or `report.error`. The execution-integrity evaluator and its contract ref retire; the registry's own structural unverifiable facts are labelled by `hydramind.gate.policy`. R1 is reached only by a declared legality check.
+2. **An execution failure is a decision point (autonomous).** A new route row, between R4 and R5:
+
+   | # | Condition | Route | Allowed dispositions |
+   |---|---|---|---|
+   | R5a | the gate authorized a FAIL proposal (an execution failure the harness reported), autonomous session | node suspended for the orchestrator (the existing PENDING_GATE / WAITING_GATE stop) | redo / replace / fail_session |
+
+   Accept is not allowed: there is no delivery to accept, and ADR-0014 D6 binds accept to a COMPLETE proposal. The node is FAILED only when the orchestrator chooses fail_session. A human does not take part.
+3. **Declared sessions keep the recipe rule.** An authorized FAIL proposal executes as R5: the node and the session are FAILED. This is a Class I recipe rule, not a gate judgment.
+4. **An unauthorized child turn** (a TEAM member step that did not pass its checks) is an execution failure of its node and follows Decisions 2 and 3; it no longer borrows `FailureCategory.UNKNOWN`.
+
+**Consequences.**
+- No new FSM state, state transition, decision kind or `FailureCategory` value; the existing stop and typed resolutions are reused. The trigger value `execution_failed` names D5(d); Orchestration maps it from the route row Control reports and never recomputes the route.
+- An R5a decision takes one decision round; exhausting the budget goes to FAILED as in ADR-0014 D6. A resolution whose trigger does not answer its stop's row is refused with zero writes.
+- `_commit_failed_execution` fails the session only for R1, a declared R5 FAIL, and a fail_session decision.
+- Retiring the integrity contract ref changes the built-in gate profile digests; persisted policies carry the new digests.
+
+**Amends.**
+- **ADR-0014 D5**: append trigger "(d) a node in an autonomous session reports an execution failure (R5a)"; the sentence "Integrity failure goes to FAILED via Control/Gate" (already amended by ADR-0015) reads "A legality failure (R1) goes to FAILED".
+- **ADR-0014 D8**: "The Gate holds integrity and declared deterministic checks only." → "The Gate holds declared deterministic checks only; binding integrity is admission legality."
+- **ADR-0015 D1**: the gate holds no execution-integrity check (Decision 1 above).
+- **ADR-0015 D2**: the table gains row R5a. The last sentence "A timeout is a runtime fact (WP2) that Control routes by this table; it is not a gate check." → "Reaching an iteration's turn limit ends the loop and hands back its result (WP2a); it is neither a gate check nor a route."

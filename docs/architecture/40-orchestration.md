@@ -293,8 +293,9 @@ decision; a human decides R2/R4 stops directly and never invokes it) receives ty
 (`orchestration/goal_repair.py`) read only from Control durable state: the gate's
 check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
 node-output summary that excludes the team wire payload, the durable
-`CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED trigger
-reads Control's route row (`RuntimeDecision.gate_route`, R3) and never re-derives it;
+`CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED and
+EXECUTION_FAILED triggers read Control's route row (`RuntimeDecision.gate_route`, R3 and
+R5a, ADR-0016) and never re-derive it; an execution failure admits no accept;
 an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying both scopes into one decision loop is ADR-0014 D1/D2
 (Accepted); it lands at M2 (node scope retires) and M3 (one substrate). Until M2 the
 node-scope turns of §7.1 do not consume session decision rounds.

@@ -17,6 +17,7 @@ from hydramind.harness.base import (
     InvocationResult,
     Message,
     MessageRole,
+    ToolCall,
     ToolSpec,
 )
 from hydramind.orchestration.agent_context import AgentPromptContextBuilder
@@ -24,9 +25,6 @@ from hydramind.orchestration.agent_execution import AgentExecutionRuntime
 from hydramind.orchestration.agent_tools import AgentToolLoop
 from hydramind.orchestration.agent_tools import (
     subagent_tool_origin as _subagent_tool_origin,
-)
-from hydramind.orchestration.agent_tools import (
-    tool_call_names as _tool_call_names,
 )
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
@@ -70,23 +68,30 @@ NodeInvocationHandler = Callable[..., Awaitable[NodeDispatchResult]]
 async def default_report_builder(
     node_key: str, agent_id: str, result: InvocationResult
 ) -> AgentReport:
-    if result.tool_calls:
-        output: dict[str, Any] = {
-            "tool_calls": [
-                {"id": c.id, "name": c.name, "arguments": c.arguments}
-                for c in result.tool_calls
-            ]
-        }
-    else:
-        text = (result.content or "").strip()
-        if text.startswith("{") and text.endswith("}"):
-            try:
-                output = json.loads(text)
-            except json.JSONDecodeError:
-                output = {"text": text}
-        else:
-            output = {"text": text}
+    text = (result.content or "").strip()
+    output: dict[str, Any] = {"text": text}
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            output = json.loads(text)
+        except json.JSONDecodeError:
+            pass
     return AgentReport(node_key=node_key, agent_id=agent_id, output=output)
+
+
+def with_unexecuted_tool_calls(
+    report: AgentReport, tool_calls: tuple[ToolCall, ...]
+) -> AgentReport:
+    """Record the calls a loop ended without executing; they have no results."""
+
+    if not tool_calls:
+        return report
+    unexecuted = [
+        {"id": call.id, "name": call.name, "arguments": call.arguments}
+        for call in tool_calls
+    ]
+    return report.model_copy(
+        update={"output": {**report.output, "unexecuted_tool_calls": unexecuted}}
+    )
 
 
 class _NoToolProvider:
@@ -214,13 +219,14 @@ class AgentNodeInvoker:
             invocation = drained.invocation
             model_invocations = drained.model_invocations
             tool_evidence = drained.tool_evidence
-        if invocation.tool_calls:
-            raise RuntimeError(
-                f"unresolved tool calls: {_tool_call_names(invocation.tool_calls)}"
-            )
-        built = self._report_builder(node_key, agent_role, invocation)
+        # Reaching the turn limit ends this loop: the report carries what the
+        # agent produced and states any remaining calls as unexecuted.
+        pending = invocation.tool_calls
+        built = self._report_builder(
+            node_key, agent_role, invocation.model_copy(update={"tool_calls": ()})
+        )
         report = built if isinstance(built, AgentReport) else await built
-        report = report.model_copy(
+        report = with_unexecuted_tool_calls(report, pending).model_copy(
             update={
                 "execution_id": execution_id,
                 "trace_id": trace_id,
@@ -289,13 +295,12 @@ class AgentNodeInvoker:
             invocation = drained.invocation
             model_invocations = drained.model_invocations
             tool_evidence = drained.tool_evidence
-        if invocation.tool_calls:
-            raise RuntimeError(
-                f"unresolved tool calls: {_tool_call_names(invocation.tool_calls)}"
-            )
-        built = self._report_builder(node_key, delegation.role, invocation)
+        pending = invocation.tool_calls
+        built = self._report_builder(
+            node_key, delegation.role, invocation.model_copy(update={"tool_calls": ()})
+        )
         report = built if isinstance(built, AgentReport) else await built
-        report = report.model_copy(
+        report = with_unexecuted_tool_calls(report, pending).model_copy(
             update={
                 "execution_id": execution_id,
                 "trace_id": trace_id,
@@ -423,4 +428,5 @@ __all__ = [
     "ReportBuilder",
     "ToolProvider",
     "default_report_builder",
+    "with_unexecuted_tool_calls",
 ]

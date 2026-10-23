@@ -13,6 +13,7 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
+    AttemptStatus,
     ControlPlane,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
@@ -560,7 +561,9 @@ async def test_missing_prompt_uses_builtin_prompt_fallback() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unresolved_tool_calls_fail_session() -> None:
+async def test_unresolved_tool_calls_end_the_loop_without_failing() -> None:
+    # The loop's turn limit ends this iteration: the report records the call as
+    # unexecuted (no result, no effect) and the node is not failed.
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
@@ -575,13 +578,21 @@ async def test_unresolved_tool_calls_fail_session() -> None:
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 
-    assert decision.kind is RuntimeDecisionKind.FAIL
+    assert decision.kind is RuntimeDecisionKind.COMPLETE
     s = await service.get_session(session.id)
-    assert s.status is SessionStatus.FAILED
-    admitted = s.nodes["plan"].latest_attempt().admitted_outcome
+    assert s.status is SessionStatus.COMPLETED
+    attempt = s.nodes["plan"].latest_attempt()
+    assert attempt.status is AttemptStatus.SUCCEEDED
+    admitted = attempt.admitted_outcome
     assert admitted is not None
-    assert admitted.failure is FailureCategory.UNKNOWN
-    assert "unresolved tool calls: search" in (admitted.report.error or "")
+    assert admitted.failure is FailureCategory.NONE
+    assert admitted.report.error is None
+    assert admitted.report.output["unexecuted_tool_calls"] == [
+        {"id": "t1", "name": "search", "arguments": {"q": "x"}}
+    ]
+    assert admitted.tool_evidence == ()
+    assert attempt.tool_executions == []
+    assert s.effect_requests == {}
 
 
 @pytest.mark.asyncio
@@ -1303,7 +1314,9 @@ async def test_subagent_path_stamps_speaker_name_and_threads_context() -> None:
     provider = MockProvider(scripted=[ScriptedTurn(content='{"captured": true}')])
     agent = OrchestratorAgent(
         provider=provider,
-        control=ControlPlane(SessionService(InMemorySessionStore())),
+        # The child turn needs a gate to be authorized; an unauthorized child
+        # now propagates instead of failing the node (ADR-0015 D6).
+        control=ControlPlane(SessionService(InMemorySessionStore()), gate_fn=_default_gate_fn()),
         workflow=WorkflowBlueprint(
             name="speaker-name-flow",
             nodes=(

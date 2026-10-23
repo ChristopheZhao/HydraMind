@@ -87,6 +87,9 @@ def feedback_for_replan(gate: Gate) -> tuple[str, ...]:
     for evidence in gate.result.consumed_verifier_evidence:
         if evidence.proof_status is VerifierProofStatus.FAILED:
             feedback.append(f"{evidence.evaluator_ref}: verifier proof failed")
+    subject = gate.result.subject
+    if gate.execution_failed and isinstance(subject, EpisodeGateSubject):
+        feedback.append(f"execution failed: {subject.proposal.reason or 'no reason given'}")
     if not feedback:
         feedback.append(f"gate {gate.name} requested replan")
     return _dedupe(feedback)

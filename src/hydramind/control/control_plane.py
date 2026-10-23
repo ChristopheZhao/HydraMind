@@ -197,6 +197,23 @@ class ControlPlane:
             actor=actor,
         )
 
+    async def abort_node_execution(
+        self,
+        session_id: str,
+        execution_id: str,
+        *,
+        lease_token: str | None,
+        reason: str,
+    ) -> NodeAttempt | None:
+        """Abort an execution whose episode raised; the error is not a result (ADR-0015 D6)."""
+
+        return await self._service.abort_node_execution(
+            session_id,
+            execution_id,
+            lease_token=lease_token,
+            reason=reason,
+        )
+
     async def prepare_effect_request(
         self,
         session_id: str,

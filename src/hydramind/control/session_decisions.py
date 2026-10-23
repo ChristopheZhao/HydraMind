@@ -50,6 +50,12 @@ _COMPLETION_TRIGGERS = {
     OrchestratorDecisionTrigger.BUDGET_NEAR,
 }
 
+# The stop route each resolution trigger answers (ADR-0014 D5(b), ADR-0016).
+_RESOLUTION_TRIGGERS = {
+    OrchestratorDecisionTrigger.ACCEPTANCE_FAILED: GateRoute.DELIVERY_FAILED_AUTONOMOUS,
+    OrchestratorDecisionTrigger.EXECUTION_FAILED: GateRoute.EXECUTION_FAILED_AUTONOMOUS,
+}
+
 InvalidTransition = Callable[[str], None]
 
 
@@ -195,7 +201,7 @@ def admit_decision(
         if decision.revision is not None
         else OrchestratorDecisionKind.NO_CHANGE
     )
-    if decision.trigger is OrchestratorDecisionTrigger.ACCEPTANCE_FAILED:
+    if decision.trigger in _RESOLUTION_TRIGGERS:
         return AdmittedDecision(kind=kind, gate_id=_admit_orchestrator_resolution(session, decision))
     if decision.resolution is not None or decision.accepted_checks:
         raise DecisionRefusedError("resolution is only admissible for a failed node")
@@ -217,18 +223,22 @@ def _admit_orchestrator_resolution(
     decision: OrchestratorDecision,
 ) -> str:
     if decision.gate_id is None:
-        raise DecisionRefusedError("acceptance failure decision must name its gate")
+        raise DecisionRefusedError("failed node decision must name its gate")
     resolution = decision.resolution
     if resolution is None:
-        raise DecisionRefusedError("acceptance failure decision requires a resolution")
+        raise DecisionRefusedError("failed node decision requires a resolution")
     gate, _node = stop_for_decision(session, decision.gate_id)
-    admit_resolution(
+    route = admit_resolution(
         session,
         gate,
         actor_kind=DecisionActorKind.ORCHESTRATOR,
         resolution=resolution,
         accepted_checks=decision.accepted_checks,
     )
+    if route is not _RESOLUTION_TRIGGERS[decision.trigger]:
+        raise DecisionRefusedError(
+            f"trigger {decision.trigger.value} does not answer route {route.value}"
+        )
     # The orchestrator's accept completes the node (ADR-0014 D6).
     subject = gate.result.subject
     if resolution is NodeResolution.ACCEPT and (

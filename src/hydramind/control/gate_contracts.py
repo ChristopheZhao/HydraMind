@@ -66,7 +66,6 @@ class NodeGatePolicy(BaseModel):
     profile_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
 
-EXECUTION_INTEGRITY_CONTRACT = ("hydramind.gate.execution_integrity", "1")
 VERIFIER_FEEDBACK_CONTRACT = ("hydramind.gate.verifier_feedback", "1")
 NO_GATE_REQUIRED_CONTRACT = ("hydramind.gate.no_gate_required", "1")
 SESSION_TRANSITION_CONTRACT = ("hydramind.gate.session_transition_integrity", "1")
@@ -76,7 +75,7 @@ BUILTIN_REQUIRED_PROFILE_VERSION = "1"
 BUILTIN_REQUIRED_PROFILE_DIGEST = gate_profile_digest(
     profile_ref=BUILTIN_REQUIRED_PROFILE_REF,
     profile_version=BUILTIN_REQUIRED_PROFILE_VERSION,
-    contract_refs=(EXECUTION_INTEGRITY_CONTRACT, VERIFIER_FEEDBACK_CONTRACT),
+    contract_refs=(VERIFIER_FEEDBACK_CONTRACT,),
 )
 BUILTIN_REQUIRED_GATE_POLICY = NodeGatePolicy(
     mode=GatePolicyMode.REQUIRED,
@@ -90,7 +89,7 @@ BUILTIN_NO_GATE_PROFILE_VERSION = "1"
 BUILTIN_NO_GATE_PROFILE_DIGEST = gate_profile_digest(
     profile_ref=BUILTIN_NO_GATE_PROFILE_REF,
     profile_version=BUILTIN_NO_GATE_PROFILE_VERSION,
-    contract_refs=(EXECUTION_INTEGRITY_CONTRACT, NO_GATE_REQUIRED_CONTRACT),
+    contract_refs=(NO_GATE_REQUIRED_CONTRACT,),
 )
 BUILTIN_NO_GATE_POLICY = NodeGatePolicy(
     mode=GatePolicyMode.NO_GATE_REQUIRED,
@@ -313,7 +312,6 @@ __all__ = [
     "BUILTIN_NO_GATE_POLICY",
     "BUILTIN_REQUIRED_GATE_POLICY",
     "BUILTIN_SESSION_TRANSITION_POLICY",
-    "EXECUTION_INTEGRITY_CONTRACT",
     "NO_GATE_REQUIRED_CONTRACT",
     "SESSION_TRANSITION_CONTRACT",
     "VERIFIER_FEEDBACK_CONTRACT",

@@ -89,7 +89,7 @@ nodes:
       mode: required
       profile_ref: hydramind.gate-profile.required-verifier
       profile_version: "1"
-      profile_digest: sha256:a13219289df12aea266ad678f113d200fa9f478ad73e30a9ea9e4ec01bf6f52b
+      profile_digest: sha256:db0ef8db25f95bcb795ddf267dc4a45ff214a31829ef4d7ebcc21f3ae97b821f
     tools:
       - artifact.write_text
     config:

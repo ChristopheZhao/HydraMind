@@ -82,6 +82,7 @@ class OrchestratorDecisionTrigger(StrEnum):
     READY_SET_EMPTY = "ready_set_empty"
     ACCEPTANCE_FAILED = "acceptance_failed"
     BUDGET_NEAR = "budget_near"
+    EXECUTION_FAILED = "execution_failed"  # (d), ADR-0016
 
 
 class DecisionActorKind(StrEnum):

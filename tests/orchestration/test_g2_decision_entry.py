@@ -29,6 +29,7 @@ from hydramind.orchestration.goal_repair import returned_node_facts
 from tests.orchestration.test_goal_repair_runtime import (
     _autonomous_session_with_decision,
     _autonomous_session_with_gate,
+    _legality_and_delivery_failed_registry,
     _resolution,
     _session_with_gate,
 )
@@ -38,7 +39,8 @@ _DIGEST = "sha256:" + "d" * 64
 _HUMAN = DecisionActorKind.HUMAN
 _ORCHESTRATOR = DecisionActorKind.ORCHESTRATOR
 
-# ADR-0015 D2, transcribed cell by cell; every other cell admits no decision.
+# ADR-0015 D2 and ADR-0016 (R5a), transcribed cell by cell; every other cell
+# admits no decision.
 _ADR_0015_D2: dict[tuple[GateRoute, DecisionActorKind], set[NodeResolution]] = {
     (GateRoute.UNVERIFIABLE, _HUMAN): {NodeResolution.REDO, NodeResolution.FAIL_SESSION},
     (GateRoute.DELIVERY_FAILED_AUTONOMOUS, _ORCHESTRATOR): {
@@ -52,6 +54,11 @@ _ADR_0015_D2: dict[tuple[GateRoute, DecisionActorKind], set[NodeResolution]] = {
         NodeResolution.ACCEPT,
         NodeResolution.FAIL_SESSION,
     },
+    (GateRoute.EXECUTION_FAILED_AUTONOMOUS, _ORCHESTRATOR): {
+        NodeResolution.REDO,
+        NodeResolution.REPLACE,
+        NodeResolution.FAIL_SESSION,
+    },
 }
 _CELLS = [
     (route, actor, resolution)
@@ -61,8 +68,8 @@ _CELLS = [
 ]
 
 
-def test_table_has_forty_cells() -> None:
-    assert len(_CELLS) == 40
+def test_table_has_forty_eight_cells() -> None:
+    assert len(_CELLS) == 48
 
 
 @pytest.mark.asyncio
@@ -184,7 +191,7 @@ async def test_submission_on_a_real_stop_follows_the_table(
 async def test_failed_legality_admits_no_decision(resolution: NodeResolution) -> None:
     # Negative 4: R1 leaves no stop; any decision is refused and FAILED stays.
     control, session_id, decision = await _autonomous_session_with_decision(
-        report_error="harness reported an execution error"
+        registry=_legality_and_delivery_failed_registry()
     )
     stored = await control.service.get_session(session_id)
     result = stored.nodes["work"].latest_attempt().committed_gate_result

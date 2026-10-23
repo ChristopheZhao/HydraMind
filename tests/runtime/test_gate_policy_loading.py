@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hydramind.control import BUILTIN_NO_GATE_POLICY
+from hydramind.control import BUILTIN_NO_GATE_POLICY, BUILTIN_REQUIRED_GATE_POLICY
 from hydramind.control.workflow_contract import WorkflowAdmissionError, validate_workflow_blueprint
 from hydramind.runtime import load_workflow_blueprint
 
@@ -121,3 +121,50 @@ nodes:
     blueprint = load_workflow_blueprint(workflow)
     with pytest.raises(WorkflowAdmissionError, match="verification obligations"):
         validate_workflow_blueprint(blueprint)
+
+
+def test_loader_derives_omitted_policy_from_task_contract_like_goal_nodes(
+    tmp_path,
+) -> None:
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(
+        """
+name: derived-policy
+nodes:
+  - key: plain
+    role: writer
+  - key: delivers
+    role: writer
+    config:
+      task_contract:
+        expected_artifacts: [report.md]
+""",
+        encoding="utf-8",
+    )
+
+    blueprint = load_workflow_blueprint(workflow)
+
+    policies = {node.key: node.gate_policy for node in blueprint.nodes}
+    assert policies == {
+        "plain": BUILTIN_NO_GATE_POLICY,
+        "delivers": BUILTIN_REQUIRED_GATE_POLICY,
+    }
+    validate_workflow_blueprint(blueprint)
+
+
+def test_loader_rejects_malformed_task_contract_when_deriving_policy(tmp_path) -> None:
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(
+        """
+name: bad-contract
+nodes:
+  - key: work
+    role: writer
+    config:
+      task_contract: [report.md]
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="task_contract must be a mapping"):
+        load_workflow_blueprint(workflow)

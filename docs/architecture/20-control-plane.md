@@ -132,7 +132,8 @@ reports. On redelivery, the orchestrator asks control to recover expired
    orchestrator through `consume_orchestrator_decision`; both share one admission
    (`gate_routes.ALLOWED_DISPOSITIONS`, the row x actor table: R2 human
    redo/fail_session, R3 orchestrator redo/replace/accept/fail_session, R4 human
-   redo/accept/fail_session, nothing on R1/R5) and one apply function. The fact,
+   redo/accept/fail_session, R5a orchestrator redo/replace/fail_session, nothing
+   on R1/R5) and one apply function. The fact,
    the resolution and a `DECISION` `TransitionAuthorization` referencing the fact
    are written in one put. `accept` executes the halted result's original
    proposal and must list exactly the failed delivery checks in

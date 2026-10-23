@@ -1,0 +1,334 @@
+"""ADR-0016: an authorized FAIL in an autonomous session is the orchestrator's
+decision point (R5a); a declared session keeps the recipe rule (R5 FAILED)."""
+
+from __future__ import annotations
+
+import functools
+
+import pytest
+
+import hydramind.orchestration.goal_agent_factory as goal_agent_factory
+from hydramind.control import (
+    AgentReport,
+    AttemptStatus,
+    CheckStatus,
+    ControlPlane,
+    DecisionRefusedError,
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    GateRoute,
+    HumanDecision,
+    InMemorySessionStore,
+    NodeResolution,
+    NodeStatus,
+    OrchestratorDecision,
+    OrchestratorDecisionTrigger,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    RuntimeDecisionKind,
+    SessionService,
+    SessionStatus,
+)
+from hydramind.control.states import SessionOrchestration
+from hydramind.gating import GateContract, GateRegistry
+from hydramind.orchestration import (
+    GoalDrivenOrchestratorAgent,
+    GoalSpec,
+    OrchestratorAgent,
+    PlanDelta,
+)
+from hydramind.orchestration.execution_harness import (
+    ExecutionEpisodeRequest,
+    HydraMindExecutionHarness,
+)
+from hydramind.queue import InMemoryQueueAdapter
+from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
+from hydramind.testing import MockProvider, ScriptedTurn
+from tests.gate_facts import FixedFactEvaluator
+from tests.orchestration.plan001_wp0r_support import (
+    NODE_KEY,
+    TEAM_AUTONOMOUS,
+    WORKER_A,
+    assignment,
+    blueprint,
+    hub_team,
+    open_hub_session,
+)
+from tests.orchestration.test_goal_repair_runtime import (
+    _DIGEST,
+    CountingPlanner,
+    _autonomous_session_with_decision,
+    _verifier_gate_fn,
+)
+from tests.orchestration.test_runtime_error_abort import _RefusedChildHarness
+
+_REASON = "provider returned 500"
+
+
+class _FailFirstEpisodeHarness(HydraMindExecutionHarness):
+    """Reports one execution failure, then executes normally."""
+
+    failures = 0
+
+    async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeOutcome:
+        if type(self).failures:
+            return await super().run_episode(request)
+        type(self).failures += 1
+        report = AgentReport(
+            node_key=request.node_key,
+            agent_id=request.agent_role,
+            harness_id=self.name,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            lease_token=request.lease_token,
+            error=_REASON,
+        )
+        return ExecutionEpisodeOutcome(
+            session_id=request.session.id,
+            node_key=request.node_key,
+            execution_id=request.execution_id,
+            trace_id=request.trace_id,
+            harness_id=self.name,
+            lease_token=request.lease_token,
+            report=report,
+            failure=FailureCategory.MODEL_ERROR,
+            trace_event_refs=(f"{request.trace_id}:episode:{self.name}",),
+            proposed_transitions=(
+                ProposedStateTransition(
+                    node_key=request.node_key,
+                    kind=ProposedTransitionKind.FAIL,
+                    reason=_REASON,
+                ),
+            ),
+        )
+
+
+class _SequencedPlanner(CountingPlanner):
+    def __init__(self, *deltas: PlanDelta) -> None:
+        super().__init__()
+        self._deltas = list(deltas)
+
+    async def revise_plan(self, *args: object, **kwargs: object) -> PlanDelta:  # type: ignore[override]
+        await super().revise_plan(*args, **kwargs)  # type: ignore[arg-type]
+        return self._deltas.pop(0)
+
+
+def _passing_registry() -> GateRegistry:
+    return GateRegistry(
+        (FixedFactEvaluator(GateContract(ref="test.pass"), CheckStatus.PASSED),),
+        profile_ref="test.execution-failure-profile",
+    )
+
+
+async def _r5a_stop():  # type: ignore[no-untyped-def]
+    control, session_id, decision = await _autonomous_session_with_decision(
+        registry=_passing_registry(), report_error=_REASON
+    )
+    assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
+    assert decision.gate is not None
+    return control, session_id, decision.gate
+
+
+def _execution_failed_decision(
+    session_rounds: int,
+    workflow_digest: str,
+    gate_id: str,
+    resolution: NodeResolution,
+    *,
+    trigger: OrchestratorDecisionTrigger = OrchestratorDecisionTrigger.EXECUTION_FAILED,
+) -> OrchestratorDecision:
+    return OrchestratorDecision(
+        round=session_rounds,
+        trigger=trigger,
+        expected_base_digest=workflow_digest,
+        delta_digest=_DIGEST,
+        gate_id=gate_id,
+        resolution=resolution,
+        accepted_checks=("review_check:test.pass",) if resolution is NodeResolution.ACCEPT else (),
+    )
+
+
+@pytest.mark.asyncio
+async def test_autonomous_execution_failure_stops_for_the_orchestrator_and_redo_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _FailFirstEpisodeHarness.failures = 0
+    monkeypatch.setattr(
+        goal_agent_factory,
+        "OrchestratorAgent",
+        functools.partial(
+            OrchestratorAgent,
+            execution_harness_factory=lambda deps: _FailFirstEpisodeHarness(
+                node_invoker=deps.node_invoker
+            ),
+        ),
+    )
+    planner = _SequencedPlanner(
+        PlanDelta(rationale="run it again", resolution=NodeResolution.REDO),
+        PlanDelta(rationale="all tasks done", complete=True, result_nodes=("write",)),
+    )
+    agent = GoalDrivenOrchestratorAgent(
+        provider=MockProvider(
+            scripted=[
+                ScriptedTurn(content='{"research": "done"}'),
+                ScriptedTurn(content='{"report": "done"}'),
+            ]
+        ),
+        control=ControlPlane(
+            SessionService(
+                InMemorySessionStore(),
+                goal_workflow_admission=lambda _proposal: None,
+            ),
+            gate_fn=_verifier_gate_fn(),
+        ),
+        planner=planner,
+        max_decision_rounds=4,
+        decision_rounds_threshold=0,
+    )
+
+    session = await agent.run_goal(GoalSpec(objective="Research then write"))
+
+    assert session.status is SessionStatus.COMPLETED
+    assert [request.trigger for request in planner.requests] == [
+        OrchestratorDecisionTrigger.EXECUTION_FAILED,
+        OrchestratorDecisionTrigger.READY_SET_EMPTY,
+    ]
+    assert planner.requests[0].resolution_required_for == "research"
+    redo = session.decisions[1]
+    assert (redo.trigger, redo.route, redo.resolution, redo.node_key) == (
+        OrchestratorDecisionTrigger.EXECUTION_FAILED,
+        GateRoute.EXECUTION_FAILED_AUTONOMOUS,
+        NodeResolution.REDO,
+        "research",
+    )
+    # The R5a decision took a round of its own.
+    assert [fact.round for fact in session.decisions] == [1, 2, 3]
+    assert session.decision_rounds_used == 3
+    research = session.nodes["research"]
+    assert [attempt.status for attempt in research.attempts] == [
+        AttemptStatus.ABORTED,
+        AttemptStatus.SUCCEEDED,
+    ]
+    assert research.status is NodeStatus.COMPLETED
+    assert research.gates[0].execution_failed
+
+
+@pytest.mark.asyncio
+async def test_r5a_stop_holds_the_node_without_failing_it() -> None:
+    control, session_id, gate = await _r5a_stop()
+
+    stored = await control.service.get_session(session_id)
+    assert stored.status is SessionStatus.WAITING_GATE
+    assert stored.nodes["work"].status is NodeStatus.PENDING_GATE
+    assert gate.execution_failed
+    assert gate.halting_fact is None
+    assert all(fact.status is CheckStatus.PASSED for fact in gate.result.evaluator_results)
+
+
+@pytest.mark.asyncio
+async def test_fail_session_on_r5a_fails_node_and_session_and_takes_a_round() -> None:
+    control, session_id, gate = await _r5a_stop()
+    before = await control.service.get_session(session_id)
+
+    session = await control.reserve_decision_round(session_id)
+    assert session.decision_rounds_used == before.decision_rounds_used + 1
+    await control.consume_orchestrator_decision(
+        session_id,
+        _execution_failed_decision(
+            session.decision_rounds_used,
+            session.workflow_digest,
+            gate.id,
+            NodeResolution.FAIL_SESSION,
+        ),
+    )
+
+    stored = await control.service.get_session(session_id)
+    assert stored.status is SessionStatus.FAILED
+    assert stored.nodes["work"].status is NodeStatus.FAILED
+    assert stored.decisions[-1].resolution is NodeResolution.FAIL_SESSION
+    assert stored.decisions[-1].route is GateRoute.EXECUTION_FAILED_AUTONOMOUS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resolution", "trigger", "message"),
+    [
+        (NodeResolution.ACCEPT, OrchestratorDecisionTrigger.EXECUTION_FAILED, "not accept"),
+        (
+            NodeResolution.REDO,
+            OrchestratorDecisionTrigger.ACCEPTANCE_FAILED,
+            "does not answer route",
+        ),
+    ],
+)
+async def test_r5a_refuses_accept_and_a_mismatched_trigger_with_zero_writes(
+    resolution: NodeResolution,
+    trigger: OrchestratorDecisionTrigger,
+    message: str,
+) -> None:
+    control, session_id, gate = await _r5a_stop()
+    session = await control.reserve_decision_round(session_id)
+    reserved = session.model_dump(mode="json")
+
+    with pytest.raises(DecisionRefusedError, match=message):
+        await control.consume_orchestrator_decision(
+            session_id,
+            _execution_failed_decision(
+                session.decision_rounds_used,
+                session.workflow_digest,
+                gate.id,
+                resolution,
+                trigger=trigger,
+            ),
+        )
+
+    after = await control.service.get_session(session_id)
+    assert after.model_dump(mode="json") == reserved
+    assert after.nodes["work"].status is NodeStatus.PENDING_GATE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resolution", list(NodeResolution))
+async def test_r5a_admits_no_human_decision(resolution: NodeResolution) -> None:
+    control, session_id, gate = await _r5a_stop()
+    before = (await control.service.get_session(session_id)).model_dump(mode="json")
+
+    with pytest.raises(DecisionRefusedError, match="no decision"):
+        await control.submit_decision(
+            session_id,
+            HumanDecision(gate_id=gate.id, resolution=resolution, actor="operator"),
+        )
+
+    assert (await control.service.get_session(session_id)).model_dump(mode="json") == before
+
+
+@pytest.mark.asyncio
+async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a() -> None:
+    hub = await open_hub_session(
+        hub_team(TEAM_AUTONOMOUS), orchestration=SessionOrchestration.AUTONOMOUS
+    )
+    agent = OrchestratorAgent(
+        MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
+        hub.control,
+        blueprint(hub.team),
+        execution_harness_factory=lambda deps: _RefusedChildHarness(
+            node_invoker=deps.node_invoker
+        ),
+    )
+    queue = InMemoryQueueAdapter(max_delivery_attempts=3)
+    await queue.enqueue(hub.session_id)
+    host = QueueExecutionHost(queue=queue, orchestrator=agent, worker_id="worker-1")
+
+    first = await host.run_once(timeout=0)
+
+    assert first.delivery_action is WorkerDeliveryAction.ACK
+    assert first.decision_kind == RuntimeDecisionKind.AWAIT_GATE.value
+    assert await queue.dead_letters() == ()
+    stored = await hub.service.get_session(hub.session_id)
+    assert stored.status is SessionStatus.WAITING_GATE
+    node = stored.nodes[NODE_KEY]
+    assert node.status is NodeStatus.PENDING_GATE
+    gate = node.latest_gate()
+    assert gate is not None and gate.execution_failed
+    assert "was not authorized" in (gate.result.subject.proposal.reason or "")  # type: ignore[union-attr]
+

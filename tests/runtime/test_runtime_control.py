@@ -19,7 +19,6 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.gate_contracts import (
-    EXECUTION_INTEGRITY_CONTRACT,
     gate_profile_digest,
 )
 from hydramind.control.states import SessionOrchestration
@@ -110,7 +109,7 @@ async def test_workflow_control_runtime_loads_profile_bound_gates_py(tmp_path) -
     digest = gate_profile_digest(
         profile_ref=profile_ref,
         profile_version="1",
-        contract_refs=(EXECUTION_INTEGRITY_CONTRACT, (contract_ref, "1")),
+        contract_refs=((contract_ref, "1"),),
     )
     workflow = tmp_path / "workflow.yaml"
     workflow.write_text(

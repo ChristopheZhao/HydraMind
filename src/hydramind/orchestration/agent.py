@@ -14,12 +14,8 @@ from typing import Any
 
 from hydramind.control.control_plane import ControlPlane, RuntimeDecision, RuntimeDecisionKind
 from hydramind.control.episode_contracts import (
-    AgentReport,
     CommittedNodeTransitionRef,
     ExecutionEpisodeOutcome,
-    FailureCategory,
-    ProposedStateTransition,
-    ProposedTransitionKind,
     SessionTransitionKind,
     SessionTransitionProposal,
 )
@@ -367,7 +363,16 @@ class OrchestratorAgent:
                     lease_ttl_seconds=lease_ttl_seconds,
                     lease_heartbeat_interval_seconds=lease_heartbeat_interval_seconds,
                 )
+                last_decision = await self._control.consume_execution_outcome(
+                    session_id,
+                    outcome,
+                )
             except Exception as exc:
+                # ADR-0015 D6: a runtime error (in the episode, or while Control
+                # admits and gates its outcome) is not an episode result. Control
+                # aborts the execution as lease expiry would (a no-op once the
+                # outcome committed), and the error propagates for the caller
+                # (or queue) to retry.
                 await self._execution.emit_trace(
                     ObservationEventKind.NODE_EXECUTION_FAILED,
                     session_id=session_id,
@@ -375,38 +380,19 @@ class OrchestratorAgent:
                     execution_id=execution.id,
                     trace_id=trace_id,
                     level="error",
-                    detail={"error": str(exc), "error_type": type(exc).__name__},
+                    detail={
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "disposition": "aborted",
+                    },
                 )
-                report = AgentReport(
-                    node_key=node_key,
-                    agent_id=spec.role,
-                    harness_id=self._execution_harness.name,
-                    execution_id=execution.id,
-                    trace_id=trace_id,
+                await self._control.abort_node_execution(
+                    session_id,
+                    execution.id,
                     lease_token=lease_token,
-                    error=str(exc),
+                    reason=f"{type(exc).__name__}: {exc}",
                 )
-                outcome = ExecutionEpisodeOutcome(
-                    session_id=session_id,
-                    node_key=node_key,
-                    execution_id=execution.id,
-                    trace_id=trace_id,
-                    harness_id=self._execution_harness.name,
-                    lease_token=lease_token,
-                    report=report,
-                    failure=FailureCategory.UNKNOWN,
-                    proposed_transitions=(
-                        ProposedStateTransition(
-                            node_key=node_key,
-                            kind=ProposedTransitionKind.FAIL,
-                            reason=str(exc),
-                        ),
-                    ),
-                )
-            last_decision = await self._control.consume_execution_outcome(
-                session_id,
-                outcome,
-            )
+                raise
             if last_decision.kind is not RuntimeDecisionKind.CONTINUE:
                 return last_decision
             if _decision_budget_near(session):
