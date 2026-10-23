@@ -481,7 +481,9 @@ def _create_redis_client(*, url: str) -> Any:
             "RedisStreamQueueAdapter requires optional dependency hydramind[redis]"
         ) from exc
     redis_factory = cast(Any, redis_asyncio).Redis
-    return redis_factory.from_url(url)
+    # XREADGROUP BLOCK bounds each read; a client socket timeout shorter than
+    # the block (redis-py >= 6 defaults to 5s) would fail an idle poll.
+    return redis_factory.from_url(url, socket_timeout=None)
 
 
 def _block_ms(timeout: float | None) -> int:
