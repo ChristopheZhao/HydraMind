@@ -152,8 +152,9 @@ the authoritative fact that the duplicate was not handler-executed.
 
 Planning can happen before a `RuntimeSession` exists, so model-planner
 diagnostics are stored as compact plan metadata rather than trace events:
-`planner_diagnostics` records status and counts for invoke attempts, retries,
-repairs, and phases, while `last_plan_delta_diagnostics` captures the latest
+`planner_diagnostics` records only operation, phase and status (one model call
+per operation; there are no retries or repairs to count), while
+`last_plan_delta_diagnostics` captures the latest
 replan delta diagnostics after a control-owned graph revision. It deliberately
 does not store raw planner prompts or model responses.
 

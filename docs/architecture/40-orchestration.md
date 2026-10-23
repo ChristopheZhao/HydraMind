@@ -300,6 +300,22 @@ an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying b
 (Accepted); it lands at M2 (node scope retires) and M3 (one substrate). Until M2 the
 node-scope turns of §7.1 do not consume session decision rounds.
 
+A session-scope decision round is one model call (PLAN-20261002-001 WP2b,
+ADR-0014 D4/D6/D7). The output must be, after stripping outer whitespace, exactly
+one JSON object or exactly one ```` ```json ```` fenced block whose body is one
+JSON object (`planning_payloads.strict_json_object`); prose around it, several
+objects, arrays and other fences are refused. Nothing repairs the output: there is
+no same-round JSON or semantic repair call, no extraction of an object from
+surrounding text, and no in-call provider retry. A refused `revise_plan` (parse or
+admission failure) is a `DecisionRefusedError`: zero writes, the reserved round
+stays consumed, and `orchestrator_planning_failed` is emitted; the next round
+reserves again. A refused `initial_plan` has no session to charge, so `start_goal`
+raises the typed `PlannerOutputError` with no session stored (and emits
+`orchestrator_planning_failed`). A provider or other runtime error is not a refusal:
+it propagates to the caller (the queue owns redelivery), emits no
+`orchestrator_planning_failed`, and a round it interrupted stays consumed. Refusal
+reasons are not fed back to the next round.
+
 ## 8. Ownership Invariants
 
 1. The orchestrator does not write to `SessionStore`. Only `SessionService` does.
