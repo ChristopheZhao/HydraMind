@@ -33,7 +33,10 @@ from hydramind.orchestration.planning import (
     ModelGoalPlanner,
     PlannerProvider,
 )
-from hydramind.orchestration.planning_contracts import admit_goal_plan
+from hydramind.orchestration.planning_contracts import (
+    PlannerOutputError,
+    admit_goal_plan,
+)
 from hydramind.orchestration.prompts import PromptLibrary
 from hydramind.orchestration.verification import VerifierRunner
 
@@ -138,7 +141,9 @@ class GoalDrivenOrchestratorAgent:
         )
         try:
             planned = await self._planner.initial_plan(goal)
-        except Exception as exc:
+        except PlannerOutputError as exc:
+            # A refused initial plan writes nothing: no session exists yet. A
+            # provider error is not a refusal and propagates without the event.
             await self._decisions.emit(
                 ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED,
                 "",

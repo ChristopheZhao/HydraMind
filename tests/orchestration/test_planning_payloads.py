@@ -14,22 +14,84 @@ from hydramind.orchestration.planning_payloads import (
     execution_plan_from_payload,
     plan_delta_from_payload,
     strict_json_object,
-    truncate_planner_response,
 )
 
 
-def test_strict_json_object_accepts_embedded_object() -> None:
-    assert strict_json_object("analysis\n{\"ok\": true}\ntrailer") == {"ok": True}
+# Owner Q1(b), PLAN-20261002-001 WP2b: the whole content is one JSON object,
+# or one ```json fenced block whose body is one JSON object. Nothing else.
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"ok": true}',
+        '  \n{"ok": true}\n\t ',
+        '{\n  "ok": true\n}',
+        '```json\n{"ok": true}\n```',
+        '\n```json\n{\n  "ok": true\n}\n```\n',
+        '```json\r\n{"ok": true}\r\n```',
+    ],
+    ids=[
+        "bare-object",
+        "outer-whitespace",
+        "multiline-object",
+        "json-fence",
+        "json-fence-outer-whitespace",
+        "json-fence-crlf",
+    ],
+)
+def test_strict_json_object_accepts_only_the_declared_forms(content: str) -> None:
+    assert strict_json_object(content) == {"ok": True}
 
 
-def test_truncate_planner_response_keeps_bounded_repair_payload() -> None:
-    payload = "x" * 13000
-
-    truncated = truncate_planner_response(payload)
-
-    assert len(truncated) < len(payload)
-    assert truncated.startswith("x" * 12000)
-    assert truncated.endswith("\n...[truncated]")
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "   \n ",
+        'analysis\n{"ok": true}\ntrailer',
+        'I would start by...\n{"ok": true}',
+        '{"ok": true}\nThat is the plan.',
+        '{"ok": true}{"ok": false}',
+        '{"ok": true}\n{"ok": false}',
+        '[{"ok": true}]',
+        '"ok"',
+        "null",
+        '```\n{"ok": true}\n```',
+        '```JSON\n{"ok": true}\n```',
+        '```json {"ok": true} ```',
+        '```json\n{"ok": true}',
+        '```json\n```',
+        '```json\n[{"ok": true}]\n```',
+        '```json\n{"ok": true}\n{"ok": false}\n```',
+        'Here:\n```json\n{"ok": true}\n```',
+        '```json\n{"ok": true}\n```\ndone',
+        '```json\n{"ok": true}\n```\n```json\n{"ok": false}\n```',
+    ],
+    ids=[
+        "empty",
+        "whitespace-only",
+        "prose-around-object",
+        "prose-before-object",
+        "prose-after-object",
+        "two-objects",
+        "two-objects-on-lines",
+        "array",
+        "string",
+        "null",
+        "bare-fence",
+        "uppercase-fence-tag",
+        "single-line-fence",
+        "unclosed-fence",
+        "empty-fence",
+        "fenced-array",
+        "fenced-two-objects",
+        "prose-before-fence",
+        "prose-after-fence",
+        "two-fences",
+    ],
+)
+def test_strict_json_object_refuses_everything_else(content: str) -> None:
+    with pytest.raises(PlannerOutputError):
+        strict_json_object(content)
 
 
 def test_execution_plan_payload_rejects_undeclared_tools() -> None:

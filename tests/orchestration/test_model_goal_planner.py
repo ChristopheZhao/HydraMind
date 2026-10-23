@@ -40,7 +40,6 @@ from tests.goal_control import goal_session_service, verifier_gate_fn
 def test_model_goal_planner_helpers_stay_on_internal_boundaries() -> None:
     assert callable(planner_prompts.render_initial_plan_prompt)
     assert callable(planner_prompts.render_revise_plan_prompt)
-    assert callable(planner_prompts.render_planner_json_repair_prompt)
     assert callable(planning_diagnostics.planner_diagnostics)
     assert callable(planning_diagnostics.with_planner_diagnostics)
     assert callable(planning_diagnostics.with_delta_diagnostics)
@@ -107,16 +106,11 @@ async def test_model_goal_planner_builds_execution_plan_from_json() -> None:
     assert plan.tasks[1].execution_mode == "subagent"
     assert plan.tasks[1].contract.expected_artifacts == ("report.md",)
     assert plan.metadata["planner_diagnostics"] == {
-        "planner": "ModelGoalPlanner",
         "operation": "initial_plan",
+        "phase": "initial",
         "status": "succeeded",
-        "invoke_attempts": 1,
-        "retry_count": 0,
-        "repair_count": 0,
-        "max_invoke_retries": 1,
-        "max_json_repairs": 1,
-        "phases": ["initial"],
     }
+    assert len(backend.invocations) == 1
     assert backend.invocations[0]["role"] == "planner"
     assert backend.invocations[0]["system"] == planner_prompts.PLANNER_SYSTEM
 
@@ -245,18 +239,13 @@ async def test_model_goal_planner_preserves_goal_expected_artifacts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_model_goal_planner_retries_transient_invoke_failure() -> None:
+async def test_model_goal_planner_does_not_retry_a_retryable_invoke_failure() -> None:
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
-                content="""
-                {
-                  "name": "goal-after-retry",
-                  "tasks": [
-                    {"key": "work", "role": "executor", "execution_mode": "direct"}
-                  ]
-                }
-                """
+                content=json.dumps(
+                    {"tasks": [{"key": "work", "role": "executor", "execution_mode": "direct"}]}
+                )
             )
         ]
     )
@@ -279,134 +268,63 @@ async def test_model_goal_planner_retries_transient_invoke_failure() -> None:
 
     backend.complete = flaky_invoke  # type: ignore[method-assign]
 
-    plan = await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
-
-    assert plan.name == "goal-after-retry"
-    assert plan.metadata["planner"] == "model"
-    assert plan.metadata["planner_diagnostics"]["invoke_attempts"] == 2
-    assert plan.metadata["planner_diagnostics"]["retry_count"] == 1
-    assert calls == 2
-
-
-@pytest.mark.asyncio
-async def test_model_goal_planner_exhausted_retry_surfaces_error() -> None:
-    backend = MockProvider()
-    calls = 0
-
-    async def failing_invoke(*args, **kwargs):
-        nonlocal calls
-        del args, kwargs
-        calls += 1
-        raise ProviderInvocationError(
-            ProviderFailure(
-                provider="mock",
-                kind=ProviderFailureKind.TIMEOUT,
-                safe_message="read operation timed out",
-                retryable=True,
-            )
-        )
-
-    backend.complete = failing_invoke  # type: ignore[method-assign]
-
+    # The queue owns redelivery; the planner makes one call and propagates.
     with pytest.raises(ProviderInvocationError, match="read operation timed out"):
-        await ModelGoalPlanner(backend, max_invoke_retries=1).initial_plan(
-            GoalSpec(objective="do work")
-        )
-    assert calls == 2
+        await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
+    assert calls == 1
 
 
 @pytest.mark.asyncio
-async def test_model_goal_planner_accepts_embedded_json_object() -> None:
+async def test_model_goal_planner_accepts_one_json_fenced_object() -> None:
     backend = MockProvider(
         scripted=[
             ScriptedTurn(
                 content="""
-                Here is the plan:
-
-                ```json
-                {
-                  "name": "goal-embedded-json",
-                  "tasks": [
-                    {"key": "work", "role": "executor", "execution_mode": "direct"}
-                  ]
-                }
-                ```
-                """
+```json
+{
+  "name": "goal-fenced-json",
+  "tasks": [{"key": "work", "role": "executor", "execution_mode": "direct"}]
+}
+```
+"""
             )
         ]
     )
 
-    plan = await ModelGoalPlanner(backend).initial_plan(
-        GoalSpec(objective="do work")
-    )
+    plan = await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
 
-    assert plan.name == "goal-embedded-json"
-    assert [task.key for task in plan.tasks] == ["work"]
+    assert plan.name == "goal-fenced-json"
     assert len(backend.invocations) == 1
 
 
 @pytest.mark.asyncio
-async def test_model_goal_planner_repairs_non_json_response() -> None:
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("I would start by researching, then writing.", "non-JSON"),
+        (
+            'Here is the plan:\n```json\n{"name": "goal-embedded-json", "tasks": '
+            '[{"key": "work", "role": "executor", "execution_mode": "direct"}]}\n```',
+            "non-JSON",
+        ),
+        ('{"rationale": "too vague"}', "non-empty tasks list"),
+    ],
+    ids=["prose", "json-embedded-in-prose", "missing-tasks"],
+)
+async def test_model_goal_planner_refuses_output_without_a_repair_call(
+    content: str, reason: str
+) -> None:
+    valid = json.dumps(
+        {"tasks": [{"key": "work", "role": "executor", "execution_mode": "direct"}]}
+    )
     backend = MockProvider(
-        scripted=[
-            ScriptedTurn(content="I would start by researching, then writing."),
-            ScriptedTurn(
-                content="""
-                {
-                  "name": "goal-repaired",
-                  "tasks": [
-                    {"key": "research", "role": "researcher", "execution_mode": "direct", "tools": ["search.web"]}
-                  ]
-                }
-                """
-            ),
-        ]
+        scripted=[ScriptedTurn(content=content), ScriptedTurn(content=valid)]
     )
 
-    plan = await ModelGoalPlanner(backend).initial_plan(
-        GoalSpec(objective="research", available_tools=("search.web",))
-    )
+    with pytest.raises(PlannerOutputError, match=reason):
+        await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
 
-    assert plan.name == "goal-repaired"
-    assert plan.tasks[0].tools == ("search.web",)
-    assert plan.metadata["planner_diagnostics"]["repair_count"] == 1
-    assert plan.metadata["planner_diagnostics"]["phases"] == [
-        "initial",
-        "json_repair",
-    ]
-    assert len(backend.invocations) == 2
-    repair_message = backend.invocations[1]["messages"][0].content
-    assert "planner_json_repair" in repair_message
-    assert "I would start by researching" in repair_message
-
-
-@pytest.mark.asyncio
-async def test_model_goal_planner_repairs_json_with_missing_tasks() -> None:
-    backend = MockProvider(
-        scripted=[
-            ScriptedTurn(content='{"rationale": "too vague"}'),
-            ScriptedTurn(
-                content="""
-                {
-                  "name": "goal-semantic-repair",
-                  "tasks": [
-                    {"key": "work", "role": "executor", "execution_mode": "direct"}
-                  ]
-                }
-                """
-            ),
-        ]
-    )
-
-    plan = await ModelGoalPlanner(backend).initial_plan(
-        GoalSpec(objective="complete task")
-    )
-
-    assert plan.name == "goal-semantic-repair"
-    assert [task.key for task in plan.tasks] == ["work"]
-    assert len(backend.invocations) == 2
-    repair_message = backend.invocations[1]["messages"][0].content
-    assert "planner response must include a non-empty tasks list" in repair_message
+    assert len(backend.invocations) == 1
 
 
 @pytest.mark.asyncio
@@ -429,19 +347,6 @@ async def test_model_goal_planner_rejects_undeclared_tools() -> None:
         await ModelGoalPlanner(backend).initial_plan(
             GoalSpec(objective="do work", available_tools=("search.web",))
         )
-
-
-@pytest.mark.asyncio
-async def test_model_goal_planner_reports_repair_failure() -> None:
-    backend = MockProvider(
-        scripted=[
-            ScriptedTurn(content="not json"),
-            ScriptedTurn(content="still not json"),
-        ]
-    )
-
-    with pytest.raises(PlannerOutputError, match="planner JSON repair failed"):
-        await ModelGoalPlanner(backend).initial_plan(GoalSpec(objective="do work"))
 
 
 @pytest.mark.asyncio
@@ -544,7 +449,6 @@ async def test_orchestrator_plan_and_revise_each_emit_one_countable_event() -> N
     assert all(event.session_id == session.id for event in events)
     assert [event.detail["usage"]["input_tokens"] for event in events] == [11, 5]
     assert [event.detail["usage"]["output_tokens"] for event in events] == [7, 3]
-    assert [event.detail["invoke_attempts"] for event in events] == [1, 1]
     assert all(event.detail["route_role"] == "planner" for event in events)
     assert "session orchestrator" in str(backend.invocations[0]["system"])
     stored = await control.service.get_session(session.id)
