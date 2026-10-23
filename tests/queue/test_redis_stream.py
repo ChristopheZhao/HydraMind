@@ -457,3 +457,12 @@ async def _dead_letter_by_nack(
     await queue.nack(delivery, retry=True)
     dead_letters = await queue.dead_letters()
     return dead_letters[-1]
+
+
+def test_url_client_has_no_socket_timeout_shorter_than_a_blocking_read() -> None:
+    pytest.importorskip("redis")
+    from hydramind.queue.redis_stream import _create_redis_client
+
+    client = _create_redis_client(url="redis://localhost:6379/0")
+
+    assert client.connection_pool.connection_kwargs["socket_timeout"] is None
