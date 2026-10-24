@@ -20,8 +20,6 @@ import pytest
 from hydramind.control import InMemorySessionStore, SessionStatus
 from hydramind.harness.base import StopReason, ToolCall
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
-from hydramind.orchestration.agent import ExecutionHarnessDependencies
-from hydramind.orchestration.explicit_submit_execution_harness import ExplicitSubmitExecutionHarness
 from hydramind.runtime import run_workflow_file
 from hydramind.testing import MockProvider, ScriptedTurn
 
@@ -64,23 +62,10 @@ def _artifact_verifier_passed(session) -> bool:
     return False
 
 
-def _submit_factory(deps: ExecutionHarnessDependencies) -> ExplicitSubmitExecutionHarness:
-    return ExplicitSubmitExecutionHarness(
-        execution=deps.execution,
-        context_builder=deps.context_builder,
-        tool_provider=deps.tool_provider,
-        tool_loop=deps.tool_loop,
-        collaboration=deps.collaboration,
-        report_builder=deps.report_builder,
-        verifier_runner=deps.verifier_runner,
-        max_tool_rounds=deps.max_tool_rounds,
-    )
-
-
-def _native_team_swap_workflow(path: Path) -> None:
+def _native_team_default_workflow(path: Path) -> None:
     path.write_text(
         """
-name: native_team_swap
+name: native_team_default
 version: "1"
 nodes:
   - key: collaborate
@@ -95,7 +80,7 @@ nodes:
     config:
       execution_mode: team
       mas_team:
-        id: swap-team
+        id: default-team
         protocol:
           mode: team
           topology: pipeline
@@ -123,26 +108,11 @@ nodes:
     )
 
 
-def _swap_provider(*, explicit_submit: bool = False) -> MockProvider:
-    research = (
-        '{"done": true, "submit": "research facts"}'
-        if explicit_submit
-        else "research facts"
-    )
-    analysis = (
-        '{"done": true, "submit": "analysis insights"}'
-        if explicit_submit
-        else "analysis insights"
-    )
-    writer = (
-        '{"done": true, "submit": "writer done"}'
-        if explicit_submit
-        else "writer done"
-    )
+def _default_provider() -> MockProvider:
     return MockProvider(
         scripted=[
-            ScriptedTurn(content=research),
-            ScriptedTurn(content=analysis),
+            ScriptedTurn(content="research facts"),
+            ScriptedTurn(content="analysis insights"),
             ScriptedTurn(
                 content="writing brief",
                 tool_calls=(
@@ -151,13 +121,13 @@ def _swap_provider(*, explicit_submit: bool = False) -> MockProvider:
                         name="artifact.write_text",
                         arguments={
                             "path": "brief.md",
-                            "content": "# Swap Proof\n\nFixed native-team protocol.\n",
+                            "content": "# Default Harness\n\nFixed native-team protocol.\n",
                         },
                     ),
                 ),
                 stop_reason=StopReason.TOOL_USE,
             ),
-            ScriptedTurn(content=writer),
+            ScriptedTurn(content="writer done"),
         ]
     )
 
@@ -220,67 +190,45 @@ async def test_native_team_example_is_reproducible(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_same_native_team_swaps_execution_harness_with_fixed_layers(
+async def test_native_team_default_harness_reaches_every_member(
     tmp_path: Path,
 ) -> None:
     workflow = tmp_path / "workflow.yaml"
     artifact_root = tmp_path / "artifacts"
-    _native_team_swap_workflow(workflow)
-    default_observer = ListObserver()
-    submit_observer = ListObserver()
-    shared_store = InMemorySessionStore()
+    _native_team_default_workflow(workflow)
+    observer = ListObserver()
 
-    default_session = await run_workflow_file(
+    session = await run_workflow_file(
         workflow,
-        provider=_swap_provider(),
+        provider=_default_provider(),
         env_file=None,
         artifact_root=artifact_root,
-        session_store=shared_store,
-        emitter=Emitter([default_observer]),
-    )
-    submit_session = await run_workflow_file(
-        workflow,
-        provider=_swap_provider(explicit_submit=True),
-        env_file=None,
-        artifact_root=artifact_root,
-        session_store=shared_store,
-        emitter=Emitter([submit_observer]),
-        execution_harness_factory=_submit_factory,
+        session_store=InMemorySessionStore(),
+        emitter=Emitter([observer]),
     )
 
-    assert default_session.status is SessionStatus.COMPLETED
-    assert submit_session.status is SessionStatus.COMPLETED
-    assert _artifact_verifier_passed(default_session)
-    assert _artifact_verifier_passed(submit_session)
+    assert session.status is SessionStatus.COMPLETED
+    assert _artifact_verifier_passed(session)
     assert (artifact_root / ARTIFACT_NAME).exists()
 
-    for session in (default_session, submit_session):
-        collaboration = _single_result(session)["collaboration"]
-        assert collaboration["team_id"] == "swap-team"
-        assert collaboration["protocol"]["topology"] == "pipeline"
-        assert collaboration["aggregation"] == {"strategy": "collect"}
-        assert collaboration["member_count"] == 3
-        writer = next(
-            item for item in collaboration["results"] if item["agent_id"] == "writer"
-        )
-        assert writer["tool_call_count"] == 1
-        interaction = next(iter(session.durable_interactions.values()))
-        assert interaction.team_id == "swap-team"
-        assert interaction.topology == "pipeline"
-        assert interaction.status.value == "completed"
-        assert len(interaction.turns) == 3
-        assert len(interaction.messages) == 3
+    collaboration = _single_result(session)["collaboration"]
+    assert collaboration["team_id"] == "default-team"
+    assert collaboration["protocol"]["topology"] == "pipeline"
+    assert collaboration["aggregation"] == {"strategy": "collect"}
+    assert collaboration["member_count"] == 3
+    writer = next(
+        item for item in collaboration["results"] if item["agent_id"] == "writer"
+    )
+    assert writer["tool_call_count"] == 1
+    interaction = next(iter(session.durable_interactions.values()))
+    assert interaction.team_id == "default-team"
+    assert interaction.topology == "pipeline"
+    assert interaction.status.value == "completed"
+    assert len(interaction.turns) == 3
+    assert len(interaction.messages) == 3
 
-    assert _trace_harness_ids(default_observer) == {"HydraMindExecutionHarness"}
-    assert _trace_harness_ids(submit_observer) == {"ExplicitSubmitExecutionHarness"}
-
-    # The selected Harness recursively reaches every member without a separate
-    # orchestration-owned member strategy.
-    default_members = _single_result(default_session)["collaboration"]["results"]
-    submit_members = _single_result(submit_session)["collaboration"]["results"]
-    assert {m["execution_harness"] for m in default_members} == {
+    assert _trace_harness_ids(observer) == {"HydraMindExecutionHarness"}
+    members = collaboration["results"]
+    assert {m["execution_harness"] for m in members} == {
         "HydraMindExecutionHarness"
-    }
-    assert {m["execution_harness"] for m in submit_members} == {
-        "ExplicitSubmitExecutionHarness"
     }

@@ -191,7 +191,7 @@ async def test_child_outcome_wrong_harness_is_zero_pollution() -> None:
     outcome = _outcome(
         session_id=session_id,
         child_execution_id=turn.attempt_id,
-    ).model_copy(update={"harness_id": "ExplicitSubmitExecutionHarness"})
+    ).model_copy(update={"harness_id": "UnknownHarness"})
 
     with pytest.raises(RuntimeError, match="harness"):
         await control.consume_child_execution_outcome(

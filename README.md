@@ -4,14 +4,16 @@
 
 **Status:** alpha (replaceable execution harness landed; live Class 4/5 acceptance credential-gated) · Python 3.11+ · Apache-2.0
 
-> **Current architecture (2026-06-19).** HydraMind now separates provider/model
+> **Current architecture (2026-10-24, ADR-0017).** HydraMind separates provider/model
 > access from the replaceable execution shell. `ModelProvider` owns model calls
 > and provider routing. `ExecutionHarness` owns the agent execution episode:
-> context and memory policy, multi-turn tool loop, permissions, trace/evidence,
-> budget/recovery, verifier integration, and subagent/team strategy. The default
-> harness is `HydraMindExecutionHarness`; the alternate proof harness is
-> `ExplicitSubmitExecutionHarness`. The retired `HarnessBackend` boundary is documented
-> only as history in [`docs/architecture/10-harness-backend.md`](docs/architecture/10-harness-backend.md).
+> context and memory behavior, the multi-turn tool loop, trace/evidence, verifier
+> integration, and subagent/team strategy. `HydraMindExecutionHarness` is the only
+> built-in implementation; its default loop includes the common ReAct-style
+> model/tool cycle. The `ExecutionHarness` protocol and factory remain injection
+> boundaries for external implementations. The retired `HarnessBackend` boundary
+> is documented only as history in
+> [`docs/architecture/10-harness-backend.md`](docs/architecture/10-harness-backend.md).
 
 ---
 
@@ -37,17 +39,17 @@ Current multi-agent frameworks (LangGraph, AutoGen, CrewAI, Letta, ADK) bundle t
 │  Gating — GateEvaluator + GateResult/Contract             │
 ├──────────────────────────────────────────────────────────┤
 │  ExecutionHarness — replaceable execution shell           │
-│  default HydraMindExecutionHarness; alternate             │
-│  ExplicitSubmitExecutionHarness; both run over ModelProvider        │
+│  built in HydraMindExecutionHarness over ModelProvider     │
+│  external implementations enter through the factory        │
 ├──────────────────────────────────────────────────────────┤
 │  ModelProvider — provider/model routing and model calls   │
 └──────────────────────────────────────────────────────────┘
 ```
 
-`ModelProvider` is held fixed during a harness swap. `ExecutionHarness` is the
-swappable layer; N4 proves this by running the same native-team path under
-`HydraMindExecutionHarness` and `ExplicitSubmitExecutionHarness` with provider, tools,
-control, gates, and orchestration held fixed.
+`ExecutionHarness` remains the swappable layer through the factory injection
+boundary. HydraMind ships one built-in implementation; replacing it with an
+external implementation does not change provider, tools, Control, gates, or
+orchestration ownership (ADR-0017).
 
 See [`docs/architecture/00-overview.md`](docs/architecture/00-overview.md) for full design.
 
@@ -68,7 +70,7 @@ dev-notes; the stable correction finding ledger is tracked under
 | Phase | Scope | Status |
 |---|---|---|
 | Core extraction | Framework core + single reference impl | landed (alpha) |
-| Harness correction | Split provider vs `ExecutionHarness`; retired backend abstraction; second multi-turn harness proof | landed (PLAN-20260619-001 N1-N4) |
+| Harness correction (historical) | Split provider vs `ExecutionHarness`; retired backend abstraction; former second-harness proof | landed, then narrowed to one built-in harness by ADR-0017 |
 | Live acceptance | Live-agent + live-MAS acceptance by `task + model/provider + harness + evaluator` | fail-closed `NOT_PROVEN` pending bound provider→episode→evaluator provenance |
 
 Production provider status is intentionally narrow. `openai_compatible` is the

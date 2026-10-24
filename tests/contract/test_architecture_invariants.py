@@ -1395,56 +1395,41 @@ def test_durable_interaction_recording_is_team_scoped_not_single_agent() -> None
     )
 
 
-def test_execution_harness_policy_carries_no_unresolved_ref() -> None:
-    """``ExecutionHarnessPolicy`` expresses self-contained knobs, never dangling refs.
+def test_wp2c_single_builtin_harness_and_no_empty_policy_surface() -> None:
+    """ADR-0017: one built-in loop, a replaceable protocol, no inert policy input."""
 
-    ADR-0010 §F / ``96`` §9: the harness's execution-policy ownership is typed I/O
-    over SELF-CONTAINED knobs. PLAN-20260623-001 (A) trimmed the inert ``*_ref``
-    carrier fields (dangling typed identifiers that imply an external resolver which
-    does not exist). Soft口径 guard: recursively assert NO field name on
-    ``ExecutionHarnessPolicy`` or any nested pydantic sub-policy ends in
-    ``_ref``/``_refs``, so a dangling pointer cannot re-accumulate. PLUS a POSITIVE
-    assertion that the one live read point (``constraints.max_turns``, consumed in
-    ``explicit_submit_execution_harness.py``) still exists — so the soft rule cannot be
-    satisfied by an all-dead, ref-free husk.
-    """
+    removed_tokens = {
+        "ExplicitSubmitExecutionHarness",
+        "explicit_submit_execution_harness",
+        "ExecutionHarnessPolicy",
+        "ExecutionConstraints",
+        "RecoveryPolicy",
+        "SubagentPolicy",
+    }
+    assert not (ORCHESTRATION_ROOT / "explicit_submit_execution_harness.py").exists()
 
-    import typing
+    violations: list[str] = []
+    builtin_implementations: list[str] = []
+    for path in _source_files():
+        source = path.read_text(encoding="utf-8")
+        violations.extend(
+            f"{_relative(path)} contains {token}"
+            for token in removed_tokens
+            if token in source
+        )
+        builtin_implementations.extend(
+            node.name
+            for node in ast.walk(_parse(path))
+            if isinstance(node, ast.ClassDef)
+            and node.name.endswith("ExecutionHarness")
+            and node.name != "ExecutionHarness"
+        )
+    assert violations == []
+    assert builtin_implementations == ["HydraMindExecutionHarness"]
 
-    from pydantic import BaseModel
+    from hydramind.orchestration.execution_harness import ExecutionEpisodeRequest
 
-    from hydramind.orchestration.execution_harness import ExecutionHarnessPolicy
-
-    def _model_types(annotation: object) -> list[type[BaseModel]]:
-        found: list[type[BaseModel]] = []
-        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            found.append(annotation)
-        for arg in typing.get_args(annotation):
-            found.extend(_model_types(arg))
-        return found
-
-    def _ref_fields(model: type[BaseModel], seen: set[type[BaseModel]]) -> list[str]:
-        if model in seen:
-            return []
-        seen.add(model)
-        bad: list[str] = []
-        for name, field in model.model_fields.items():
-            if name.endswith(("_ref", "_refs")):
-                bad.append(f"{model.__name__}.{name}")
-            for sub in _model_types(field.annotation):
-                bad.extend(_ref_fields(sub, seen))
-        return bad
-
-    refs = _ref_fields(ExecutionHarnessPolicy, set())
-    assert refs == [], f"ExecutionHarnessPolicy carries unresolved *_ref field(s): {refs}"
-
-    submit_src = (ORCHESTRATION_ROOT / "explicit_submit_execution_harness.py").read_text(
-        encoding="utf-8"
-    )
-    assert "constraints.max_turns" in submit_src, (
-        "constraints.max_turns must remain the live policy read point — the soft "
-        "no-*_ref guard must not be satisfiable by an all-dead, ref-free husk"
-    )
+    assert "policy" not in ExecutionEpisodeRequest.model_fields
 
 
 def test_cli_entrypoint_delegates_runtime_command_execution() -> None:

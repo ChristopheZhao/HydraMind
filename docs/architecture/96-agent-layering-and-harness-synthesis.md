@@ -14,6 +14,11 @@
 > 「trackB `spawn_subagent` 落位待核」已结论为**既定 Phase-2 重构**(把 spawn 从 harness 面
 > 上移到 orchestration),非待定。三维评估理由见 ADR-0012。本文移植自 track1,作为该决策的
 > 支撑综合;`95-execution-harness-correction.md` 在与本文冲突处由本文取代。
+>
+> **当前实现修订(2026-10-24,ADR-0017):** 项目只内置
+> `HydraMindExecutionHarness`;ReAct 是其通用 model/tool loop 的能力,不构成第二套
+> Harness。`ExecutionHarness` Protocol 与 factory 注入边界保留。§9 的双实现与 swap
+> 仅是历史分支评估,§10 的 policy 裁剪记录也已被后续空策略删除取代。
 
 ---
 
@@ -216,8 +221,9 @@ Agent Runtime」(2026-06-10,融合 runtime 对立立场)、Martin Fowler/Böckel
 
 ## 9. 案例:用该模型评估两个重构分支(trackB / main)
 
-> 本节是**附线** —— 把 §2–§5 的模型当尺子,去评估 HydraMind 两个独立重构分支,
-> 兼作原始任务(分支质量评估)的答复。
+> 本节是**历史附线** —— 把 §2–§5 的模型当尺子,去评估 HydraMind 当时两个独立
+> 重构分支,兼作原始任务(分支质量评估)的答复。这里的第二实现与 swap 均不是当前
+> 能力;当前单内置实现见 ADR-0017。
 
 两分支从锚点 `4d62ebc` 各自独立实现 `PLAN-20260618-001`(S0–S7)。
 
@@ -278,6 +284,11 @@ interaction/turn 机制;重写 `95-execution-harness-correction.md` 被本文取
 >   `test_execution_harness_policy_carries_no_unresolved_ref`(软口径:递归无
 >   `*_ref` + 正向钉 `constraints.max_turns` 仍是活读点)防悬空指针回流。
 > - **C:** `95-execution-harness-correction.md` 已加 SUPERSEDED/HISTORICAL 抬头并标注被本文取代处。
+> - **WP2c 后续修订(2026-10-24,ADR-0017):** 上述裁剪后仍无实际消费者的
+>   `ExecutionHarnessPolicy`、`ExecutionConstraints`、`RecoveryPolicy`、`SubagentPolicy`
+>   及 `ExecutionEpisodeRequest.policy` 已全部退役;turn 预算只来自构造注入的
+>   `max_tool_rounds`。旧 no-`*_ref` guard 同步退役,当前零残留与单内置实现由
+>   `test_wp2c_single_builtin_harness_and_no_empty_policy_surface` 守护。
 
 **留给负责人:** 确认 §2/§3 的「窄义 harness + propose/commit」为项目立场 —— 明知是对抗
 Golem/loop-spawn 主流的少数派/规范性选择,选它因为 HydraMind 的价值是可持久、可恢复、

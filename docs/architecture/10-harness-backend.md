@@ -12,8 +12,8 @@ Current boundaries:
 |---|---|
 | Provider/model access, role routing, model invocation, usage/cost parsing | `ModelProvider` / `LLMProvider` in `hydramind.harness` |
 | Replaceable execution shell around an episode | `ExecutionHarness` in `hydramind.orchestration.execution_harness` |
-| Default execution strategy | `HydraMindExecutionHarness` |
-| Alternate swap-proof execution strategy | `ExplicitSubmitExecutionHarness` |
+| Sole built-in execution strategy | `HydraMindExecutionHarness` |
+| External execution implementation injection | `ExecutionHarness` protocol + `execution_harness_factory` |
 | Offline replay/test doubles | `hydramind.testing.MockProvider` and replay fixtures; Class 3 evidence only |
 | Durable `RuntimeSession` mutation | Control layer / `SessionService` |
 | Authoritative gate and acceptance verdicts | Gating / governance |

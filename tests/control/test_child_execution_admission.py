@@ -141,7 +141,7 @@ async def test_same_child_admission_is_idempotent_without_version_bump() -> None
         ("actor_id", "reviewer", "child execution admission conflict"),
         (
             "harness_id",
-            "ExplicitSubmitExecutionHarness",
+            "UnknownHarness",
             "child execution admission conflict",
         ),
         (

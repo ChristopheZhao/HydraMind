@@ -164,8 +164,8 @@ snapshot as its expected_base_digest before Control mutation, retaining stale-ba
 rejection. Storage-only Control/SessionService admission validates implemented proof
 contracts without constructing runners. The configured-runner precondition belongs to
 these public runtime entries; it is not a new capability platform for arbitrary bare
-provider or ExplicitSubmitExecutionHarness calls. Child execution inside a team node retains
-the admitted parent's configuration and existing Gate evidence boundary.
+provider or direct `HydraMindExecutionHarness` calls. Child execution inside a team
+node retains the admitted parent's configuration and existing Gate evidence boundary.
 
 Mandatory numeric/content thresholds and TaskContract acceptance_criteria/negative_cases
 currently have no producer and are rejected, never silently rewritten.

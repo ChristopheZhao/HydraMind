@@ -17,15 +17,18 @@ Provider switching is model/provider routing. Harness replacement is changing th
 execution shell while holding provider/model, task, tools, control, gates, and
 orchestration fixed.
 
-## Active Implementations
+## Built-in Implementation and Injection Boundary
 
-| Harness | Purpose |
-|---|---|
-| `HydraMindExecutionHarness` | Default harness. It composes the existing `AgentNodeInvoker` path and preserves the normal tool-drain loop. |
-| `ExplicitSubmitExecutionHarness` | Alternate proof harness. It differs from the default in two harness-level control knobs only: one tool action per turn (act/observe, not batch tool-drain) and explicit `{"done": true, "submit": ...}` termination (instead of stopping on an empty tool-call turn). The single-action loop reads as "ReAct-style", but ReAct is an agent/scaffold-level pattern any harness can host — the harness is named after its control knobs, not the paradigm (ADR-0012 rename note). |
+`HydraMindExecutionHarness` is the only built-in `ExecutionHarness`. It composes
+`AgentNodeInvoker` and preserves the normal multi-round tool-drain loop. The
+common ReAct-style model → tool-call → observation → model cycle is a capability
+of this general loop, not a separate harness identity (ADR-0017).
 
-Both implementations are multi-turn/tool-loop capable. A single-shot shell that
-only calls `ModelProvider.complete()` is not a valid HydraMind execution harness.
+The `ExecutionHarness` protocol and `execution_harness_factory` remain the
+extension boundary: an external implementation can be injected without changing
+provider, tools, Control, gates, or orchestration. Live acceptance deliberately
+accepts only the exact built-in type; an injected or synthetic harness remains
+fail-closed `NOT_PROVEN`.
 
 ### Deferred capabilities (declared, not implemented)
 
@@ -57,7 +60,12 @@ The harness owns execution policy:
 - tool-loop strategy and termination;
 - in-loop verifier integration;
 - trace/evidence emission;
-- in-episode timeout and budget enforcement.
+- the injected `max_tool_rounds` turn budget.
+
+`ExecutionEpisodeRequest` carries no blanket execution-policy object. The former
+empty policy types were retired rather than presented as enforcement (ADR-0017).
+Reaching `max_tool_rounds` returns the report and records unexecuted calls; it is
+not a runtime error.
 
 Spawning sub-agents and team composition belong to Orchestration; sub-agents are
 leaves (ADR-0012, ADR-0013). A pass/fail never triggers a retry or repair by
@@ -92,6 +100,8 @@ not-proven when credentials or network are unavailable.
 - Providers expose no subagent, compaction, tool-loop, durable-state, or gate
   authority surface.
 - `ExecutionHarness` remains the only replaceable execution shell.
+- `HydraMindExecutionHarness` is the sole built-in implementation; ReAct does not
+  introduce a second built-in shell.
 - Provider switching must not be described as harness replacement.
 - Local mock/replay runs must not be described as live-agent or live-MAS
   acceptance.

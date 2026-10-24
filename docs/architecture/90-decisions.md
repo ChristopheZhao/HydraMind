@@ -478,7 +478,12 @@ protocol outcomes lack typed ownership.
 ## ADR-0011 — HarnessBackend retired; ExecutionHarness is the replaceable shell
 
 **Status:** Accepted (PLAN-20260619-001 N5, 2026-06-19). Implements ADR-0010's
-provider/harness split and supersedes active use of the old backend boundary.
+provider/harness split and supersedes active use of the old backend boundary. ·
+**Amended by [ADR-0017](#adr-0017--one-built-in-execution-harness-react-is-loop-capability) (2026-10-24)**
+
+> Historical scope note: the second implementation and N4 swap proof below record
+> the 2026-06 state. ADR-0017 retires that implementation; the provider split,
+> replaceable protocol, factory boundary, and replay/live distinctions remain.
 
 **Context.** PLAN-20260619-001 N1-N4 completed the code-side correction:
 provider access is `ModelProvider`; episode execution is `ExecutionHarness`;
@@ -522,7 +527,12 @@ broad single-agent-envelope reading in `RESEARCH-20260619-replaceable-harness.md
 §0.4 / PLAN-20260619-001: it narrows the harness on ONE point — subagent
 spawn/instantiation — and adopts `96-agent-layering-and-harness-synthesis.md` as
 the authoritative layering synthesis (supersedes `95-execution-harness-correction.md`
-where they conflict). · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)**
+where they conflict). · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)** ·
+**Amended by [ADR-0017](#adr-0017--one-built-in-execution-harness-react-is-loop-capability) (2026-10-24)**
+
+> Historical scope note: the alternate-harness rename and the retained empty
+> policy knobs below are historical. ADR-0017 removes both while preserving the
+> narrow data-plane and orchestration-owned spawn boundaries.
 
 **Context.** Two project layering docs diverged on how broad the harness is. The
 broad reading (Harness-Bench 2605.27922, AHE 2604.25850) has the harness OWN
@@ -796,3 +806,61 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 - **ADR-0014 D8**: "The Gate holds integrity and declared deterministic checks only." → "The Gate holds declared deterministic checks only; binding integrity is admission legality."
 - **ADR-0015 D1**: the gate holds no execution-integrity check (Decision 1 above).
 - **ADR-0015 D2**: the table gains row R5a. The last sentence "A timeout is a runtime fact (WP2) that Control routes by this table; it is not a gate check." → "Reaching an iteration's turn limit ends the loop and hands back its result (WP2a); it is neither a gate check nor a route."
+
+---
+
+## ADR-0017 — One built-in execution harness; ReAct is loop capability
+
+**Status:** Accepted (PLAN-20261002-001 WP2c, 2026-10-24; direction confirmed by
+the owner). Amends ADR-0011 and ADR-0012; see Amends. Effective with WP2c.
+
+**Context.** ADR-0011 used a second built-in harness to prove replaceability, and
+ADR-0012 recorded its explicit-submit rename. The owner reviewed that split and
+determined that ReAct is a common general agent loop, not a reason to maintain a
+second execution harness. Separately, the policy objects retained after the
+PLAN-20260623-001 trim still had no production consumer except the retired
+implementation's turn override; keeping them advertised constraints and recovery
+knobs that the default path did not enforce.
+
+**Decision.**
+1. **One built-in implementation.** `HydraMindExecutionHarness` is the sole
+   built-in `ExecutionHarness`. `ExplicitSubmitExecutionHarness` and its module
+   are deleted, with no `done`/`submit` replacement and no compatibility alias.
+   The ordinary ReAct-style model → tool → observation cycle remains part of the
+   default multi-round loop; it is not a second harness identity.
+2. **The injection boundary remains.** Keep the `ExecutionHarness` protocol,
+   typed episode request/outcome, and `execution_harness_factory`. External
+   implementations and test doubles may still be injected while provider, tools,
+   Control, gates, and orchestration remain fixed. Live acceptance is narrower by
+   design: it accepts only the exact default built-in type and remains fail closed
+   on missing provider-to-episode/evaluator provenance.
+3. **Retire the empty policy surface.** Delete `ExecutionHarnessPolicy`,
+   `ExecutionConstraints`, `RecoveryPolicy`, `SubagentPolicy`, their exports, and
+   `ExecutionEpisodeRequest.policy`. The tool-turn budget comes only from the
+   admitted, constructor-injected `max_tool_rounds`; no request policy overrides
+   it. `FailureCategory` and `RecoverySignal` are unchanged because their separate
+   question is undecided.
+4. **Default behavior is unchanged.** Preserve multi-round tools, TEAM/subagent
+   execution, Control/Gate routing, normal max-turn completion with unexecuted
+   calls recorded, and runtime-error abort/propagation. Deleting the second
+   implementation must not delete default-path coverage or the factory tests.
+
+**Consequences.**
+- Production contains one built-in implementation and no empty policy types;
+  architecture guards reject their return and pin the absent request field.
+- Native-team replay continues to produce and reproduce verifiable artifacts on
+  the default path. Factory injection remains covered by test doubles.
+- WP2d decision episodes are accepted only against the default built-in harness;
+  dual-harness equivalence is no longer a requirement.
+- Historical ADR and synthesis tables may retain the former second implementation
+  only with explicit historical scope; current architecture and operator docs
+  describe one built-in implementation plus the external injection boundary.
+
+**Amends.**
+- **ADR-0011**: the active two-implementation bullet and any current requirement
+  for an N4-style second built-in proof are superseded. Provider/harness
+  separation, protocol replaceability, replay taxonomy, and live acceptance
+  identity requirements remain.
+- **ADR-0012**: the alternate-harness rename note and the Phase-2 residual that
+  retained self-contained empty policy knobs are historical and superseded. The
+  narrow data-plane stance and orchestration-owned spawn act are unchanged.

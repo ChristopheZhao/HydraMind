@@ -73,6 +73,10 @@ def _harness() -> HydraMindExecutionHarness:
     return HydraMindExecutionHarness(node_invoker=_UnusedNodeInvoker())  # type: ignore[arg-type]
 
 
+class _CustomHarness(HydraMindExecutionHarness):
+    pass
+
+
 def _episode_outcome(
     *,
     verifier_evidence: tuple[VerifierResult, ...] | None = None,
@@ -202,6 +206,20 @@ async def test_replay_provider_cannot_generate_live_success() -> None:
     assert outcome.report is None
     assert outcome.proof_status is LiveAcceptanceProofStatus.NOT_PROVEN
     assert "replay" in outcome.reason
+
+
+@pytest.mark.asyncio
+async def test_custom_harness_cannot_generate_live_success() -> None:
+    outcome = await run_live_acceptance(
+        _task(),
+        provider=_provider(),
+        harness=_CustomHarness(node_invoker=_UnusedNodeInvoker()),  # type: ignore[arg-type]
+        request=_request(),
+        outcome=_episode_outcome(),
+        env=_live_env(),
+    )
+    assert outcome.report is None
+    assert "only the default HydraMindExecutionHarness" in outcome.reason
 
 
 @pytest.mark.asyncio

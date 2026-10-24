@@ -150,17 +150,14 @@ def _structural_evidence_gap(
         ExecutionEpisodeOutcome,
         HydraMindExecutionHarness,
     )
-    from hydramind.orchestration.explicit_submit_execution_harness import (
-        ExplicitSubmitExecutionHarness,
-    )
 
     if provider.runtime_kind is not ProviderRuntimeKind.LIVE:
         return (
             "not proven: provider runtime kind is "
             f"{provider.runtime_kind.value!r}, not live"
         )
-    if type(harness) not in (HydraMindExecutionHarness, ExplicitSubmitExecutionHarness):
-        return "not proven: synthetic/unknown ExecutionHarness is not accepted"
+    if type(harness) is not HydraMindExecutionHarness:
+        return "not proven: only the default HydraMindExecutionHarness is accepted"
     if not isinstance(outcome, ExecutionEpisodeOutcome):
         return "not proven: harness did not return ExecutionEpisodeOutcome"
     report = outcome.report

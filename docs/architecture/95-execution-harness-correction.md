@@ -453,7 +453,8 @@ Done signal:
 > PLAN-20260622-001). (2) the broad input list below was realized as the typed
 > `ExecutionHarnessPolicy`; its inert `*_ref` carrier fields were later trimmed to
 > the self-contained knobs actually owned by the harness (PLAN-20260623-001 A,
-> ADR-0010 §F) — read `96` §10 for the current policy surface.
+> ADR-0010 §F). Those remaining empty policy types and `request.policy` were later
+> retired by ADR-0017; read `96` §10 for the historical closure and current pointer.
 
 Add a harness contract around an execution episode, not one model turn.
 

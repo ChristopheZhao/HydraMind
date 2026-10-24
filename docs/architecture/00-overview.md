@@ -2,17 +2,18 @@
 
 > Four-layer harness MAS framework. This document is the index; deep designs live in `10-…`, `20-…`, etc.
 
-> Current note (2026-06-19): provider/model access and the replaceable execution
-> shell are now distinct. `ModelProvider` owns provider calls and routing;
-> `ExecutionHarness` owns the agent execution episode. The retired
-> `HarnessBackend` page is historical only; see
-> [`10-execution-harness.md`](10-execution-harness.md) and ADR-0011.
+> Current note (2026-10-24): provider/model access and the replaceable execution
+> shell are distinct. `ModelProvider` owns provider calls and routing;
+> `ExecutionHarness` owns the agent execution episode. HydraMind ships only
+> `HydraMindExecutionHarness`; the protocol and factory retain the external
+> injection boundary (ADR-0017). The retired `HarnessBackend` page is historical
+> only; see [`10-execution-harness.md`](10-execution-harness.md) and ADR-0011.
 
 ## 1. Design Stance
 
 HydraMind takes four positions that distinguish it from existing MAS frameworks (LangGraph, AutoGen, CrewAI, Letta, Google ADK):
 
-1. **Harness ≠ Framework, and provider ≠ harness.** The MAS framework orchestrates **on top of** a replaceable agent execution shell (context/memory policy, tool loop, permissions, trace/evidence, budget/recovery, subagent strategy). That shell is `ExecutionHarness`, and it is distinct from *model/provider selection* (`LLMProvider`/`ModelProvider`). Provider switching proves routing flexibility; harness replacement is proven by swapping `HydraMindExecutionHarness` with `ExplicitSubmitExecutionHarness` while holding provider, tools, control, gates, and orchestration fixed. External Agent SDK adapters (Claude SDK, OpenAI Agents SDK) are not a near-term core direction.
+1. **Harness ≠ Framework, and provider ≠ harness.** The MAS framework orchestrates **on top of** a replaceable agent execution shell (context/memory behavior, tool loop, trace/evidence, recovery, subagent strategy). That shell is `ExecutionHarness`, and it is distinct from *model/provider selection* (`LLMProvider`/`ModelProvider`). Provider switching proves routing flexibility; the factory boundary permits an external `ExecutionHarness` while holding provider, tools, control, gates, and orchestration fixed. The sole built-in implementation is `HydraMindExecutionHarness`; ReAct is a capability of its general model/tool loop, not a reason for another built-in shell (ADR-0017). External Agent SDK adapters (Claude SDK, OpenAI Agents SDK) are not a near-term core direction.
 2. **Goal-driven, workflow-compatible.** The primary user input is a `GoalSpec`, which a planner turns into an `ExecutionPlan`. YAML workflows remain useful recipes and test fixtures, but they are no longer the conceptual source of planning truth.
 3. **Agent–Queue Decoupling.** Runtime state is a typed SoT (`RuntimeSession`) owned by the control layer. The queue (`QueueAdapter`) only handles eligibility scheduling — no business logic, no orchestration state in the worker pool.
 4. **Gating as a First-Class Contract; decisions stay with agents and humans.** Gates run deterministic legality and delivery checks and emit typed check facts (category, passed/failed/unverifiable, reason code, bound evidence) plus one authorize/not-authorize conclusion. They are not optional callbacks bolted onto a workflow, and they never route or decide: Control routes a non-authorized result by a fixed table (ADR-0015), and repair/replan/accept are decision facts produced by the orchestrator or a human. HITL is a declared decision point, timeouts are runtime facts, and LLM review is an MAS role — none of them is a gate.
@@ -82,7 +83,7 @@ the layer namespaces:
 | `hydramind.mas` | Native MAS contracts (`AgentSpec`, `TeamSpec`, collaboration protocol, workspace) |
 | `hydramind.control` | `RuntimeSession` data contracts, `SessionService`, `ControlPlane`, apply intents, state enums |
 | `hydramind.gating` | Gate contracts, registry, and built-in gate evaluators |
-| `hydramind.orchestration` | Goal/workflow planning, orchestration agents, verifiers, memory-context contracts, `ExecutionHarness` implementations |
+| `hydramind.orchestration` | Goal/workflow planning, orchestration agents, verifiers, memory-context contracts; the internal execution module holds the `ExecutionHarness` protocol and single built-in implementation |
 | `hydramind.queue` | Session-id-only queue protocol and built-in adapters |
 | `hydramind.runtime` / `hydramind.runtime_worker` | Runtime assembly helpers, queued-session helpers, worker result/liveness contracts |
 | `hydramind.harness` | `LLMProvider`/`ModelProvider`, provider routing, and vendor-agnostic model wire types |

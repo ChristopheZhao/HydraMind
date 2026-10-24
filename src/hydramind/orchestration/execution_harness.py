@@ -12,23 +12,20 @@ orchestration pieces (via
 typed contract; it does not reimplement them.
 
 Harness scope (PLAN-20260619-001 §0.4, research-faithful): the ``ExecutionHarness``
-is the BROAD single-agent execution envelope. Its typed I/O therefore EXPRESSES
-the full execution-policy surface it owns — the multi-turn loop, context/prompt
-policy, memory-retrieval policy, permission/budget/timeout constraints, in-loop
-verifier integration, trace/evidence EMISSION, subagent strategy, and
-recovery/retry STRATEGY. The carve-out is by OWNERSHIP TYPE, not by topic
-(§0.3 litmus): the harness PROPOSES outcomes and EMITS evidence; Control owns the
-DURABLE state transitions and GateResult AUTHORIZATION. ``run_episode`` therefore
-never mutates ``RuntimeSession`` — it returns an :class:`ExecutionEpisodeOutcome`
-whose typed outputs (final result, model invocations, tool/verifier evidence,
-trace refs, failure classification, proposed transitions, recovery signals)
-Control later consumes to decide apply/gate/fail.
+is the BROAD single-agent execution envelope. It owns the multi-turn loop,
+context/prompt and memory-retrieval behavior, in-loop verifier integration,
+trace/evidence EMISSION, subagent strategy, and recovery behavior. The carve-out
+is by OWNERSHIP TYPE, not by topic (§0.3 litmus): the harness PROPOSES outcomes
+and EMITS evidence; Control owns the DURABLE state transitions and GateResult
+AUTHORIZATION. ``run_episode`` therefore never mutates ``RuntimeSession`` — it
+returns an :class:`ExecutionEpisodeOutcome` whose typed outputs (final result,
+model invocations, tool/verifier evidence, trace refs, failure classification,
+proposed transitions, recovery signals) Control later consumes to decide
+apply/gate/fail.
 
-N1 is ADDITIVE + behavior-preserving: the enriched request/policy/outcome fields
-are all optional/defaulted; the default harness keeps composing
-``AgentNodeInvoker`` and populates the new outputs from already-available report
-data. Swapping the harness changes neither who WRITES durable state nor who
-AUTHORIZES transitions.
+The default harness composes ``AgentNodeInvoker`` and populates the typed outputs
+from already-available report data. Swapping the harness changes neither who
+WRITES durable state nor who AUTHORIZES transitions.
 """
 
 from __future__ import annotations
@@ -79,60 +76,6 @@ class SubagentContext(BaseModel):
 
     seed_messages: tuple[Message, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-# --- typed execution-policy surface (broad harness inputs, §0.4) --------------
-
-
-class ExecutionConstraints(BaseModel):
-    """Typed permission / network / process + budget/timeout limits the harness owns.
-
-    DECLARED forward-surface, NOT yet ENFORCED. A blank policy (all defaults) means
-    "no harness-level constraint declared", preserving current behavior. The default
-    :class:`HydraMindExecutionHarness` does NOT enforce these — actual sandbox /
-    network / process / artifact-root containment lives in the tool-sandbox layer
-    (``runtime_tools`` + the tool runner). Setting a non-default here is therefore a
-    DECLARATION, not enforcement; do NOT read ``network_allowed`` /
-    ``process_allowed`` / ``allowed_tool_names`` as a live security boundary. Only
-    ``max_turns`` is consumed today (``explicit_submit_execution_harness`` bounds the loop);
-    ``None`` budgets/timeouts mean unbounded.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    network_allowed: bool = True
-    process_allowed: bool = True
-    allowed_tool_names: tuple[str, ...] = ()
-    max_turns: int | None = Field(default=None, ge=1)
-    max_tokens: int | None = Field(default=None, ge=1)
-    timeout_seconds: float | None = Field(default=None, gt=0)
-
-
-class RecoveryPolicy(BaseModel):
-    """Typed in-episode recovery/retry STRATEGY (not durable repair-budget state).
-
-    The harness owns the retry STRATEGY; the durable repair-attempt counter and
-    its single-writer remain control-plane state (§0.3).
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    max_retries: int = Field(default=0, ge=0)
-    retry_on: tuple[FailureCategory, ...] = ()
-
-
-class SubagentPolicy(BaseModel):
-    """Typed subagent/team config policy the harness owns (ADR-0012 reconciliation).
-
-    The harness owns sub-agent *configuration/policy* (enabled, fan-out cap) and
-    emits the delegation request; the spawn ACT is orchestration-owned
-    (``SubagentSpawner``). ``None`` ``max_subagents`` means no harness-declared cap.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    enabled: bool = True
-    max_subagents: int | None = Field(default=None, ge=1)
 
 
 class ExecutionHarnessFeature(StrEnum):
@@ -313,35 +256,6 @@ class ProviderExecutionHarnessRuntime:
         raise NotImplementedError("provider-backed explicit compaction is not implemented")
 
 
-class ExecutionHarnessPolicy(BaseModel):
-    """Typed ownership descriptor for the single-agent harness's execution policy.
-
-    Expresses the harness's execution-policy ownership as typed I/O (ADR-0010 §F)
-    via the SELF-CONTAINED knobs it actually owns: the multi-turn loop, the
-    permission/budget/timeout constraints, the in-episode recovery STRATEGY, and the
-    subagent config/policy. Every field is defaulted, so an empty policy reproduces
-    the current default behavior (ADDITIVE).
-
-    Trimmed in PLAN-20260623-001 (A): the inert ``*_ref`` carrier fields — and the
-    sub-policies that were only refs or dead mirrors of live policy (prompt-context,
-    memory, tool-environment, evaluation, observability) — were removed. They were
-    dangling typed identifiers implying an external resolver that does not exist
-    (96 §9 "wide in type, thin in carrying"); per ADR-0010 §F they are NOT re-added
-    without a real runtime reader. The harness's evaluation/trace/memory ownership is
-    carried by the live ``ExecutionHarnessCapabilities`` (``supports_*``) and the
-    emitted outcome evidence, NOT by inert input refs. The
-    ``test_execution_harness_policy_carries_no_unresolved_ref`` contract guard pins
-    the no-``*_ref`` rule.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    multi_turn: bool = True
-    constraints: ExecutionConstraints = Field(default_factory=ExecutionConstraints)
-    recovery: RecoveryPolicy = Field(default_factory=RecoveryPolicy)
-    subagents: SubagentPolicy = Field(default_factory=SubagentPolicy)
-
-
 class ResumeContext(BaseModel):
     """Typed lease/resume context handed to the harness for a resumed episode.
 
@@ -361,11 +275,9 @@ class ExecutionEpisodeRequest(BaseModel):
     """Typed input to one execution episode (one node turn).
 
     ``node_config`` is the node recipe/config — an *input*, not a load-bearing
-    output — so a plain ``dict`` is acceptable here. The ``policy`` field carries
-    the broad typed execution-policy surface (§0.4); ``resume`` carries the typed
-    control-owned lease/resume context. Both default to empty so existing callers
-    keep working (ADDITIVE). ``session`` IS the control-owned session/interaction
-    snapshot the harness reads (never mutates).
+    output — so a plain ``dict`` is acceptable here. ``resume`` carries the typed
+    control-owned lease/resume context. ``session`` IS the control-owned
+    session/interaction snapshot the harness reads (never mutates).
     """
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
@@ -377,7 +289,6 @@ class ExecutionEpisodeRequest(BaseModel):
     execution_id: str
     trace_id: str
     lease_token: str | None = None
-    policy: ExecutionHarnessPolicy = Field(default_factory=ExecutionHarnessPolicy)
     resume: ResumeContext | None = None
     delegation: SubagentSpawnRequest | None = None
 
@@ -413,9 +324,8 @@ class HydraMindExecutionHarness:
     D6). Reaching the tool-turn limit ends the loop with the calls it did not
     execute recorded in the report.
 
-    BEHAVIOR-PRESERVING: ``request.policy``/``request.resume`` are accepted but
-    the default harness drives the SAME ``AgentNodeInvoker`` path as before; the
-    typed broad outputs are derived from the report (no new side effects).
+    The injected ``max_tool_rounds`` budget bounds the tool loop. The typed broad
+    outputs are derived from the report without additional side effects.
     """
 
     name = "HydraMindExecutionHarness"
@@ -576,14 +486,12 @@ __all__ = [
     "ChildExecutionRefusedError",
     "CompactionResult",
     "ContextCompactionRequest",
-    "ExecutionConstraints",
     "ExecutionEpisodeOutcome",
     "ExecutionEpisodeRequest",
     "ExecutionHarness",
     "ExecutionHarnessCapabilities",
     "ExecutionHarnessCapabilityError",
     "ExecutionHarnessFeature",
-    "ExecutionHarnessPolicy",
     "ExecutionHarnessRuntime",
     "FailureCategory",
     "HydraMindExecutionHarness",
@@ -591,12 +499,10 @@ __all__ = [
     "ProposedStateTransition",
     "ProposedTransitionKind",
     "ProviderExecutionHarnessRuntime",
-    "RecoveryPolicy",
     "RecoverySignal",
     "RecoverySignalKind",
     "ResumeContext",
     "SubagentContext",
-    "SubagentPolicy",
     "SubagentSpawnRequest",
     "ToolCallEvidence",
 ]
