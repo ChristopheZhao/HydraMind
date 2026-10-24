@@ -22,13 +22,15 @@ User code → OrchestratorAgent.run_session(...)
               ▼ COMPLETE
 ```
 
-The orchestrator is intentionally thin. It does **not** own state — that's the
+The `OrchestratorAgent` workflow driver above is intentionally thin. It does **not** own state — that's the
 control plane's job. It does **not** decide what's a gate — that's gating's job.
 It does **not** know how to call a vendor SDK — provider/model access belongs
-to `ModelProvider`. It does **not** own the tool loop, subagent/team strategy,
-or trace/evidence policy — those belong to `ExecutionHarness`. It sequences
-these layers and translates harness output into the wire types the control plane
-expects.
+to `ModelProvider`. The harness runs the model/tool loop and produces execution
+evidence. The main Agent owns planning, replanning, delegation choices, and
+business decisions to redo or finish; Orchestration implements spawn and native
+MAS protocol scheduling. The workflow driver sequences execution and hands
+typed proposals to Control. This class alone does not represent the main
+Agent's complete decision loop; the current split is described in §7.2.
 
 ## 2. Public Surface
 
@@ -211,11 +213,13 @@ collaboration value is rejected by `require_executed_team` before execution. Tea
 are expressed only via the native MAS contracts (`TeamSpec`/`AgentSpec`).
 
 `OrchestratorAgent` should stay responsible for ready-node scheduling, harness
-episode invocation, and control-plane handoff. Direct model calls go through the
-fixed `ModelProvider` held by `ProviderExecutionHarnessRuntime`; subagent/team
-strategy, member tool filtering, collaboration payload shaping, and member
-tool-call draining are execution-harness policy composed from the collaboration
-module.
+episode invocation, and control-plane handoff. Agent model access goes through
+`ModelProvider`. Main Agent decisions determine autonomous assignments and
+completion; Orchestration implements spawn, member routing, and protocol
+advancement under the admitted configuration. The harness executes the resulting
+Agent turns with their supplied context and permitted tools, drains tool calls,
+and emits evidence. Its composition with collaboration helpers does not make
+business coordination strategy a harness replacement choice (ADR-0012/0013).
 
 The tool boundary is explicit: if an agent or team member declares tools, the
 enclosing task must allow those same tools. Runtime execution filters the tools
@@ -283,12 +287,20 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 - **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
   it may never fabricate a conclude (see ADR-0008 addendum).
 
-### 7.2 One orchestrator, two scope entry points
+### 7.2 Current split and the main Agent unification target
 
-There is one orchestrator identity (actor `orchestrator`; plan/revise calls still
-use the `planner` model route) with two entry points today: **session scope** — `ModelGoalPlanner.initial_plan` / `revise_plan`,
-each emitting one `orchestrator_planning_completed` event with usage; and **node
-scope** — the team turn of §7.1. A `revise_plan` triggered at a decision point (an orchestrator
+Session and autonomous TEAM coordination use the same actor label, `orchestrator`, but
+currently have separate contexts and execution paths. At **session scope**,
+`GoalDrivenOrchestratorAgent` uses `ModelGoalPlanner.initial_plan` / `revise_plan`
+and `PlannerJsonInvoker` to call `ModelProvider` directly; plan/revise uses the
+`planner` model route and emits `orchestrator_planning_completed` with usage on
+success. At **node scope**, the TEAM coordination turn of §7.1 runs through the
+harness using the interaction's task and committed messages. A shared actor
+label does not establish one continuous decision context or a unified main
+Agent loop. Custom `execution_harness_factory` injection currently covers node
+execution, not the session planning path.
+
+A `revise_plan` triggered at a decision point (an orchestrator
 decision; a human decides R2/R4 stops directly and never invokes it) receives typed, bounded `ReplanNodeFacts`
 (`orchestration/goal_repair.py`) read only from Control durable state: the gate's
 check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
@@ -296,9 +308,20 @@ node-output summary that excludes the team wire payload, the durable
 `CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED and
 EXECUTION_FAILED triggers read Control's route row (`RuntimeDecision.gate_route`, R3 and
 R5a, ADR-0016) and never re-derive it; an execution failure admits no accept;
-an accept lists the failed delivery `check_id`s in `accepted_checks`. Unifying both scopes into one decision loop is ADR-0014 D1/D2
-(Accepted); it lands at M2 (node scope retires) and M3 (one substrate). Until M2 the
-node-scope turns of §7.1 do not consume session decision rounds.
+an accept lists the failed delivery `check_id`s in `accepted_checks`.
+
+The target is one main Agent owning planning, delegation, member-feedback
+interpretation, replanning, and completion decisions, supported by the harness's
+execution loop, context handling, permitted tools, evidence, and limits.
+Continuity means reconstructible decision context from authoritative state; it
+does not require one Python instance or an indefinitely resident context window.
+The withdrawn `run_decision_episode` proposal does not realize this target, and
+renaming that wrapper would not unify the Agent. Main harness integration is to
+be accepted with M2's decision-loop unification (ADR-0014 D1/D3, amended by ADR-0018); M3 separately
+retires the duplicate durable substrate under its parity conditions (D2).
+Neither migration is complete. Until M2 the node-scope turns of §7.1 do not
+consume session decision rounds. This correction introduces no tools, budgets,
+decision triggers, or new public entry points.
 
 A session-scope decision round is one model call (PLAN-20261002-001 WP2b,
 ADR-0014 D4/D6/D7). The output must be, after stripping outer whitespace, exactly

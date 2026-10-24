@@ -8,14 +8,22 @@ the model provider, not the queue, and not the durable state owner.
 | Layer | Holds fixed on harness swap | Swappable on harness swap |
 |---|---|---|
 | Provider | `ModelProvider` / `LLMProvider`, role routes, provider credentials, concrete model id | Nothing |
-| Harness | Harness contract and typed episode I/O | Context policy, prompt/message driving, multi-turn tool loop, subagent/team strategy, trace/evidence emission, verifier integration, budget/recovery strategy |
-| Orchestration | `OrchestratorAgent`, native MAS protocol scheduling, aggregation, tool registry, task inputs | The injected `ExecutionHarness` implementation |
+| Harness | Harness contract, typed episode I/O, admitted tools and execution limits | Context policy, prompt/message driving, model/tool loop mechanics, trace/evidence emission, verifier integration |
+| Orchestration | Main Agent's planning/delegation/recovery decision authority, native MAS protocol scheduling and spawn, aggregation, tool registry, task inputs | The injected `ExecutionHarness` implementation on the currently supported node path |
 | Control/gating | `RuntimeSession`, durable interaction state, leases, gate authorization | Nothing |
 | Governance | Acceptance taxonomy and authoritative verdicts | Nothing |
 
 Provider switching is model/provider routing. Harness replacement is changing the
 execution shell while holding provider/model, task, tools, control, gates, and
 orchestration fixed.
+
+Planning, replanning, choosing a member, redoing work, and deciding completion
+are responsibilities of the main Agent. The harness supplies the conditions and
+controls under which an Agent runs, including the actual model/tool loop; it does
+not acquire those business decisions when replaced. Orchestration carries out
+admitted delegation and advances the MAS protocol; Control owns durable writes
+and gate-authorized transitions. Agent/tool configuration supplied to the harness
+does not transfer spawn or coordination authority to it (ADR-0012/0013).
 
 ## Built-in Implementation and Injection Boundary
 
@@ -26,7 +34,9 @@ of this general loop, not a separate harness identity (ADR-0017).
 
 The `ExecutionHarness` protocol and `execution_harness_factory` remain the
 extension boundary: an external implementation can be injected without changing
-provider, tools, Control, gates, or orchestration. Live acceptance deliberately
+provider, tools, Control, gates, or orchestration. This describes the current
+node execution path: the factory does not yet cover the session main Agent's
+planning/replanning calls. Live acceptance deliberately
 accepts only the exact built-in type; an injected or synthetic harness remains
 fail-closed `NOT_PROVEN`.
 
@@ -48,16 +58,27 @@ through Control) without moving the capability to another layer.
 
 ## Episode Contract
 
-The harness runs one execution episode for one scheduled node/member turn. Its
-typed request and outcome live in
+Currently the harness runs an execution episode bound to a scheduled node or
+member turn. `ExecutionEpisodeRequest` requires a `RuntimeSession` and node
+execution context; it is not yet a general request for every Agent in the MAS.
+Its typed request and outcome live in
 `src/hydramind/orchestration/execution_harness.py`.
+
+Session-level main decisions still use `ModelGoalPlanner` and
+`PlannerJsonInvoker` to call `ModelProvider` directly. Autonomous TEAM coordination turns
+use the harness through the node execution path. This is a known split in
+execution and context, not evidence that planning needs its own harness entry.
+The proposed `run_decision_episode` entry was withdrawn. Integrating the main
+Agent with the harness is to be accepted together with M2's unification of the
+main decision loop (ADR-0018), rather than by adding an entry for each Agent behavior.
+That migration is not implemented by this documentation correction.
 
 The harness owns execution policy:
 
 - prompt/context construction;
 - memory retrieval/injection policy;
 - model invocation through the supplied `ModelProvider`;
-- tool-loop strategy and termination;
+- tool-loop execution and termination within the admitted limits;
 - in-loop verifier integration;
 - trace/evidence emission;
 - the injected `max_tool_rounds` turn budget.
@@ -70,6 +91,8 @@ not a runtime error.
 Spawning sub-agents and team composition belong to Orchestration; sub-agents are
 leaves (ADR-0012, ADR-0013). A pass/fail never triggers a retry or repair by
 itself (ADR-0014 D8): the orchestrator's resolution or a human decision does.
+Harness execution limits do not authorize a new business retry, replan, or
+completion decision.
 
 The harness does not own durable authority:
 

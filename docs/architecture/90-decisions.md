@@ -528,7 +528,8 @@ broad single-agent-envelope reading in `RESEARCH-20260619-replaceable-harness.md
 spawn/instantiation — and adopts `96-agent-layering-and-harness-synthesis.md` as
 the authoritative layering synthesis (supersedes `95-execution-harness-correction.md`
 where they conflict). · **Amended by [ADR-0014](#adr-0014--one-loop-one-substrate-the-orchestrators-plan-is-the-assignment-stream) (2026-10-05)** ·
-**Amended by [ADR-0017](#adr-0017--one-built-in-execution-harness-react-is-loop-capability) (2026-10-24)**
+**Amended by [ADR-0017](#adr-0017--one-built-in-execution-harness-react-is-loop-capability) (2026-10-24)** ·
+**Amended by [ADR-0018](#adr-0018--main-agent-behavior-and-harness-execution-boundary) (2026-10-24)**: configuration does not confer business delegation authority.
 
 > Historical scope note: the alternate-harness rename and the retained empty
 > policy knobs below are historical. ADR-0017 removes both while preserving the
@@ -707,6 +708,8 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 
 **Status:** Accepted (PLAN-20261002-001, 2026-10-05; direction confirmed by the owner 2026-10-04, text revised after multi-agent review). Amends ADR-0013 ("Two orchestration modes", "Mode is declared … a node or team states its mode", "Declared: the orchestrator executes them", the "kept unchanged" clause for the PLAN-001 WP2 decision fact, and the Consequences "One coordination substrate" and "Realized field names"), ADR-0007 (the amendment note that the scheduled unit stays the team interaction), ADR-0012 (spawn recorded via durable interaction + turn-lease) and the ADR-0008 addendum (hub-only return timing). Each decision states when it takes effect. **Amended by [ADR-0015](#adr-0015--gates-report-check-facts-control-routes-by-a-fixed-table-decisions-are-session-facts)**: the D5 sentences on integrity failure and REQUIRES_DECISION become route-table rows R1/R2. **Amended by [ADR-0016](#adr-0016--an-execution-failure-is-a-decision-point-not-a-legality-violation)**: D5 gains trigger (d), an execution failure in an autonomous session; D8 no longer places integrity in the Gate.
 
+**Amended by [ADR-0018](#adr-0018--main-agent-behavior-and-harness-execution-boundary) (2026-10-24)**: D3(b)'s separate pre-M2 migration and the corresponding migration order are superseded; main harness integration is accepted with M2's unified main loop.
+
 **Context.** After ADR-0013 two decision loops and two substrates remained: the session loop (plan once, pick the first ready node, node gate, revise only after a gate failure; RuntimeSession node attempts) and the in-node team loop (orchestrator turn assign/conclude; DurableInteraction). They coupled only through the parent node report, the orchestrator's plan/revise ran as a bare provider call with no decision fact, and a fixed REPLAN gate decision (`repair_decision_for_delta`) redid the failed node regardless of what the orchestrator proposed. ADR-0007's single-member interaction and ADR-0013's single coordination substrate were not yet realized.
 
 **Decision.**
@@ -813,6 +816,7 @@ orchestrator does when it decomposes work into fresh sub-agent episodes.
 
 **Status:** Accepted (PLAN-20261002-001 WP2c, 2026-10-24; direction confirmed by
 the owner). Amends ADR-0011 and ADR-0012; see Amends. Effective with WP2c.
+**Amended by [ADR-0018](#adr-0018--main-agent-behavior-and-harness-execution-boundary) (2026-10-24)**: the standalone WP2d consequence is superseded; the single built-in implementation and injection boundary remain.
 
 **Context.** ADR-0011 used a second built-in harness to prove replaceability, and
 ADR-0012 recorded its explicit-submit rename. The owner reviewed that split and
@@ -864,3 +868,85 @@ knobs that the default path did not enforce.
 - **ADR-0012**: the alternate-harness rename note and the Phase-2 residual that
   retained self-contained empty policy knobs are historical and superseded. The
   narrow data-plane stance and orchestration-owned spawn act are unchanged.
+
+---
+
+## ADR-0018 — Main Agent behavior and harness execution boundary
+
+**Status:** Accepted (PLAN-20261002-001 architecture correction, 2026-10-24;
+the owner rejected a separate planning/replanning execution entry and requested
+research-led correction). This records the responsibility boundary and revised
+migration dependency; it does not mark the runtime migration complete.
+The responsibility ruling is the owner's; the staging below is the resulting
+research-backed design correction, not a claim of line-by-line owner approval
+or authorization to implement all of M2/M3 in one change.
+Amends ADR-0012's configuration reconciliation, ADR-0014 D3(b) and migration
+order, and ADR-0017's standalone WP2d consequence.
+
+**Context.** At `fc3cf1b`, the session main uses `ModelGoalPlanner` and
+`PlannerJsonInvoker` to call the provider. An autonomous TEAM node constructs another
+`orchestrator` with its own interaction context and executes its coordination
+turns through the harness. The shared actor label does not unify these contexts.
+The current harness request requires a session and node execution, while the
+initial main decision precedes session creation. The withdrawn WP2d proposal
+added `run_decision_episode` to accommodate that mismatch, leaving the split
+main responsibilities intact. Its review checked interface consistency without
+checking this architectural premise.
+
+**Decision.**
+1. **Main Agent owns business decisions.** Planning, delegation, interpreting
+   member feedback, replanning, and completion are behaviors of the main Agent.
+   The harness supplies its execution conditions and controls, including the
+   model/tool loop, permitted context and tools, execution limits, and evidence.
+   Do not add a separate execution entry for planning or replanning. Merely
+   renaming the withdrawn wrapper does not satisfy this decision.
+2. **Configuration is not decision authority.** In ADR-0012, member/tools/
+   instructions configuration means the declared or admitted input supplied to
+   execution. It does not let the harness choose the next member, redo work, or
+   finish the task as business policy. Orchestration performs spawn and advances
+   declared recipes or admitted assignments; Control alone commits durable
+   state; gates report deterministic check facts and authorization.
+3. **Unify the acceptance boundary.** Replace ADR-0014 D3(b)'s separate
+   before-M2 delivery with main harness integration as part of M2's main-loop
+   unification. Main and members must use the selected harness's general Agent
+   execution capability, with node-specific report/commit binding kept separate
+   from that capability. No fabricated session/node and no second decision
+   harness. Implementation may proceed in stages, but removing a provider
+   bypass alone does not complete the migration. The main's tools remain only
+   those explicitly declared for the session, none by default.
+4. **Prove the Agent trajectory.** One main must take a goal, propose
+   assignments, receive authoritative member feedback, and make the next
+   permitted revision, resolution, or completion decision. The autonomous
+   node-scope hub retires under M2. Context must be reconstructible from
+   authoritative facts; this does not require one persistent Python object,
+   unbounded conversation history, or a model call after every member return.
+   Harness replacement must cover both main and member execution. These
+   behavioral checks supplement injection and architecture checks.
+5. **Preserve migration dependencies and existing behavior.** Node-level
+   acceptance remains a prerequisite for M2 coordination migration; declared
+   recipe expansion/protection, session mode, and decision accounting remain
+   part of that work. M3 substrate retirement still requires every ADR-0014 D2
+   parity condition. This correction changes no D5 trigger, Control route,
+   decision kind, model route/parameter, default tool permission, or budget.
+   WP2b's single-call main decision and strict refusal remain until an explicit
+   change defines any tool-interaction accounting. No hidden repair or retry.
+
+**Consequences.** WP2a/b/c remain completed. WP2d is withdrawn as an independent
+interface delivery; its execution-boundary objective is tracked within M2.
+The current provider bypass and separate TEAM context remain migration gaps,
+not endorsed alternative architecture. The sole built-in harness, external
+injection seam, live-acceptance identity rules, Control ownership, gate routing,
+leaf-member rule, and deferred decentralized/recursive scope remain intact.
+No runtime code changes are claimed by this ADR.
+
+**Research basis.**
+- [Anthropic's multi-agent research system](https://www.anthropic.com/research/multi-agent-research-system)
+  describes a lead Agent that plans, delegates, and uses returned findings.
+- [Anthropic Managed Agents](https://www.anthropic.com/research/managed-agents)
+  separates the model/tool harness, session history, and execution environment.
+- [Deep Agents architecture](https://github.com/langchain-ai/deepagents/blob/main/libs/ARCHITECTURE.md)
+  distinguishes the Agent loop, harness configuration, and durable runtime.
+
+These support the division of responsibilities, not a transfer of their state
+ownership or scheduling choices into HydraMind. Reviewed 2026-10-24; the
+Deep Agents link is a moving branch, not a pinned implementation dependency.
