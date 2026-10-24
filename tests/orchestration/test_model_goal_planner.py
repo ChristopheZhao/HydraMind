@@ -10,7 +10,6 @@ import hydramind.orchestration as orchestration_api
 import hydramind.orchestration.builtin_prompts.planner as planner_prompts
 import hydramind.orchestration.planning as planning_module
 import hydramind.orchestration.planning_diagnostics as planning_diagnostics
-import hydramind.orchestration.planning_invocation as planning_invocation
 from hydramind.control import ControlPlane
 from hydramind.harness import (
     ModelRouter,
@@ -43,7 +42,7 @@ def test_model_goal_planner_helpers_stay_on_internal_boundaries() -> None:
     assert callable(planning_diagnostics.planner_diagnostics)
     assert callable(planning_diagnostics.with_planner_diagnostics)
     assert callable(planning_diagnostics.with_delta_diagnostics)
-    assert callable(planning_invocation.PlannerJsonInvoker)
+    assert not hasattr(planning_module, "PlannerJsonInvoker")
     assert not hasattr(planning_module, "StaticGoalPlanner")
     assert not hasattr(planning_module, "FallbackGoalPlanner")
     assert "_initial_plan_prompt" not in planning_module.__dict__

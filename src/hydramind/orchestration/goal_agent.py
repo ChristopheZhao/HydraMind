@@ -14,6 +14,7 @@ from hydramind.control.workflow_contract import validate_quality_proof_capabilit
 from hydramind.harness import ModelProvider
 from hydramind.observability import Emitter, ObservationEventKind
 from hydramind.orchestration.agent import (
+    ExecutionHarnessFactory,
     ReportBuilder,
     StaticExecutionBindingError,
     ToolProvider,
@@ -54,6 +55,7 @@ class GoalDrivenOrchestratorAgent:
         provider: ModelProvider,
         control: ControlPlane,
         planner: PlannerProvider | None = None,
+        execution_harness_factory: ExecutionHarnessFactory | None = None,
         prompts: PromptLibrary | None = None,
         tool_provider: ToolProvider | None = None,
         tool_runner: ToolRunner | None = None,
@@ -98,6 +100,7 @@ class GoalDrivenOrchestratorAgent:
         self._effective_execution_profile = effective_profile
         self._session_state = GoalSessionState(control)
         self._agent_factory = GoalAgentFactory(
+            execution_harness_factory=execution_harness_factory,
             provider=provider,
             control=control,
             prompts=effective_prompts,
@@ -111,7 +114,10 @@ class GoalDrivenOrchestratorAgent:
             memory_retriever=memory_retriever,
             effective_execution_profile=effective_profile,
         )
-        self._planner = planner or ModelGoalPlanner(provider)
+        self._planner = planner or ModelGoalPlanner(
+            provider, execution_harness_factory=execution_harness_factory, emitter=emitter,
+            max_tool_rounds=max_tool_rounds, memory_retriever=memory_retriever,
+        )
         self._agents: dict[tuple[str, str, str], GoalSessionAgent] = {}
         self._decisions = GoalDecisionRuntime(
             control=control,
@@ -148,7 +154,7 @@ class GoalDrivenOrchestratorAgent:
                 ObservationEventKind.ORCHESTRATOR_PLANNING_FAILED,
                 "",
                 initial,
-                None,
+                exc.invocation,
                 error=exc,
             )
             raise

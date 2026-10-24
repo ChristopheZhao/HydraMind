@@ -41,7 +41,7 @@ from hydramind.orchestration.planning import (
     PlanDelta,
     PlannerProvider,
 )
-from hydramind.orchestration.planning_invocation import PlannerOutputError
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 
 # Only an explicit refusal of the orchestrator's output consumes a round and
 # loops; every other exception, InvalidTransitionError included, is a defect
@@ -143,6 +143,7 @@ class GoalDecisionRuntime:
                 try:
                     delta = await self._revise(session, request, gate)
                 except PlannerOutputError as exc:
+                    invocation = exc.invocation
                     # Unparseable orchestrator output is a refused round; any
                     # other planning error is a defect and propagates.
                     raise DecisionRefusedError(str(exc)) from exc
@@ -259,6 +260,7 @@ class GoalDecisionRuntime:
             trigger=request.trigger.value,
             round=request.round,
         )
+        trace_id = detail.get("trace_id")
         if error is not None:
             detail.update(error=str(error), error_type=type(error).__name__)
         await self._emitter.emit(
@@ -266,6 +268,7 @@ class GoalDecisionRuntime:
                 kind=kind,
                 session_id=session_id,
                 node_key=node_key,
+                trace_id=trace_id if isinstance(trace_id, str) else None,
                 actor=ORCHESTRATOR_ROLE,
                 source="orchestration",
                 level="error" if error is not None else "info",

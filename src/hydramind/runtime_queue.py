@@ -14,6 +14,7 @@ from hydramind.control import (
 )
 from hydramind.harness import ModelProvider
 from hydramind.orchestration import GoalSpec
+from hydramind.orchestration.agent import ExecutionHarnessFactory
 from hydramind.queue import (
     InMemoryQueueAdapter,
     QueueAdapter,
@@ -83,6 +84,7 @@ async def create_queued_goal_session(
     store_path: str | Path | None = None,
     emitter: Any | None = None,
     planner_name: str = "auto",
+    execution_harness_factory: ExecutionHarnessFactory | None = None,
     artifact_root: str | Path | None = None,
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
@@ -105,6 +107,7 @@ async def create_queued_goal_session(
         store_path=store_path,
         emitter=emitter,
         planner_name=planner_name,
+        execution_harness_factory=execution_harness_factory,
         artifact_root=artifact_root,
         approved_tools=approved_tools,
         allowed_process_commands=allowed_process_commands,
@@ -137,6 +140,7 @@ async def run_queued_goal_session_once(
     timeout: float | None = None,
     emitter: Any | None = None,
     planner_name: str = "auto",
+    execution_harness_factory: ExecutionHarnessFactory | None = None,
     artifact_root: str | Path | None = None,
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
@@ -160,6 +164,7 @@ async def run_queued_goal_session_once(
         store_path=store_path,
         emitter=emitter,
         planner_name=planner_name,
+        execution_harness_factory=execution_harness_factory,
         artifact_root=artifact_root,
         approved_tools=approved_tools,
         allowed_process_commands=allowed_process_commands,
@@ -195,6 +200,7 @@ async def run_queued_goal_session_loop(
     retry_on_error: bool = True,
     emitter: Any | None = None,
     planner_name: str = "auto",
+    execution_harness_factory: ExecutionHarnessFactory | None = None,
     artifact_root: str | Path | None = None,
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
@@ -221,6 +227,7 @@ async def run_queued_goal_session_loop(
         store_path=store_path,
         emitter=emitter,
         planner_name=planner_name,
+        execution_harness_factory=execution_harness_factory,
         artifact_root=artifact_root,
         approved_tools=approved_tools,
         allowed_process_commands=allowed_process_commands,

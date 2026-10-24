@@ -25,12 +25,12 @@ from hydramind.governance.acceptance import AcceptanceClass, AcceptanceReport
 from hydramind.harness.provider import ProviderRuntimeKind
 
 if TYPE_CHECKING:
+    from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
     from hydramind.harness.provider import ModelProvider
     from hydramind.orchestration.execution_harness import (
-        ExecutionEpisodeOutcome,
-        ExecutionEpisodeRequest,
         ExecutionHarness,
     )
+    from hydramind.orchestration.node_episode import NodeEpisodeBinding
 
 PROVIDER_CREDENTIAL_KEYS: tuple[str, ...] = (
     "DEEPSEEK_API_KEY",
@@ -94,7 +94,7 @@ async def run_live_acceptance(
     *,
     provider: ModelProvider | None = None,
     harness: ExecutionHarness | None = None,
-    request: ExecutionEpisodeRequest | None = None,
+    request: NodeEpisodeBinding | None = None,
     outcome: ExecutionEpisodeOutcome | None = None,
     env: Mapping[str, str] | None = None,
 ) -> LiveAcceptanceOutcome:
@@ -143,13 +143,11 @@ def _structural_evidence_gap(
     task: LiveAcceptanceTask,
     provider: ModelProvider,
     harness: ExecutionHarness,
-    request: ExecutionEpisodeRequest,
+    request: NodeEpisodeBinding,
     outcome: object,
 ) -> str | None:
-    from hydramind.orchestration.execution_harness import (
-        ExecutionEpisodeOutcome,
-        HydraMindExecutionHarness,
-    )
+    from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
+    from hydramind.orchestration.execution_harness import HydraMindExecutionHarness
 
     if provider.runtime_kind is not ProviderRuntimeKind.LIVE:
         return (

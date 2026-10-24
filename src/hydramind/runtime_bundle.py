@@ -95,6 +95,7 @@ def build_goal_runtime_bundle(
     store_path: str | Path | None = None,
     emitter: Emitter | None = None,
     planner_name: str = "auto",
+    execution_harness_factory: ExecutionHarnessFactory | None = None,
     artifact_root: str | Path | None = None,
     approved_tools: tuple[str, ...] = (),
     allowed_process_commands: tuple[str, ...] = (),
@@ -161,6 +162,9 @@ def build_goal_runtime_bundle(
         planner_name,
         selected_provider,
         memory_retriever=memory_runtime.memory_retriever,
+        execution_harness_factory=execution_harness_factory,
+        emitter=memory_runtime.emitter,
+        max_tool_rounds=resolved_max_tool_rounds,
     )
     verifier_runner = _build_default_goal_verifier_runner(
         artifact_root=tool_runtime.environment.artifact_root,
@@ -169,6 +173,7 @@ def build_goal_runtime_bundle(
         provider=selected_provider,
         control=control_runtime.control,
         planner=planner,
+        execution_harness_factory=execution_harness_factory,
         prompts=goal_prompts,
         tool_provider=tool_runtime.tools,
         tool_runner=tool_runtime.tools,
@@ -273,8 +278,15 @@ def _create_goal_planner(
     provider: ModelProvider,
     *,
     memory_retriever: MemoryContextRetriever | None = None,
+    execution_harness_factory: ExecutionHarnessFactory | None = None,
+    emitter: Emitter | None = None,
+    max_tool_rounds: int = 4,
 ) -> PlannerProvider:
     normalized = planner_name.lower().replace("-", "_")
     if normalized in ("auto", "model"):
-        return ModelGoalPlanner(provider, memory_retriever=memory_retriever)
+        return ModelGoalPlanner(
+            provider, memory_retriever=memory_retriever,
+            execution_harness_factory=execution_harness_factory, emitter=emitter,
+            max_tool_rounds=max_tool_rounds,
+        )
     raise ValueError(f"unknown goal planner {planner_name!r}")

@@ -14,6 +14,7 @@ from hydramind.control.models import RuntimeSession
 from hydramind.harness import ModelProvider, ToolSpec
 from hydramind.observability import Emitter
 from hydramind.orchestration.agent import (
+    ExecutionHarnessFactory,
     OrchestratorAgent,
     ReportBuilder,
     ToolProvider,
@@ -56,6 +57,7 @@ class GoalAgentFactory:
         provider: ModelProvider,
         control: ControlPlane,
         prompts: PromptLibrary | None = None,
+        execution_harness_factory: ExecutionHarnessFactory | None = None,
         tool_provider: ToolProvider | None = None,
         tool_runner: ToolRunner | None = None,
         report_builder: ReportBuilder | None = None,
@@ -66,6 +68,7 @@ class GoalAgentFactory:
         memory_retriever: MemoryContextRetriever | None = None,
         effective_execution_profile: EffectiveExecutionProfile,
     ) -> None:
+        self._execution_harness_factory = execution_harness_factory
         self._provider = provider
         self._control = control
         self._prompts = prompts
@@ -88,6 +91,7 @@ class GoalAgentFactory:
         if tool_provider is not None:
             tool_provider = PlanScopedToolProvider(plan, tool_provider)
         return OrchestratorAgent(
+            execution_harness_factory=self._execution_harness_factory,
             provider=self._provider,
             control=self._control,
             workflow=plan.to_blueprint(),

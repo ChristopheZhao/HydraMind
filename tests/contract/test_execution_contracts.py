@@ -3,7 +3,7 @@
 These prove the hidden cross-layer contracts removed in PLAN-20260618-001 S2a:
 
 * a conformant ``ToolRunner`` satisfies the *typed* protocol with no duck-typing
-  (``runtime_checkable`` isinstance + ``AgentToolLoop`` works with no
+  (``runtime_checkable`` isinstance + ``AgentToolExecutor`` works with no
   ``getattr``/``TypeError`` fallback);
 * provider/harness swap does not change reasoning/subagent attribution, because
   those signals are typed ``InvocationResult`` fields, not ``raw`` keys.
@@ -19,9 +19,8 @@ import hydramind.orchestration.agent_tools as agent_tools_module
 from hydramind.control import ControlPlane, InMemorySessionStore, SessionService
 from hydramind.harness.base import InvocationResult, StopReason, ToolCall, ToolResultBlock
 from hydramind.orchestration.agent_tools import (
-    AgentToolLoop,
+    AgentToolExecutor,
     ToolRunner,
-    _reasoning_content,
     subagent_tool_origin,
 )
 from hydramind.tools import (
@@ -102,7 +101,7 @@ def test_agent_tool_loop_has_no_getattr_fallback() -> None:
 
 @pytest.mark.asyncio
 async def test_agent_tool_loop_drives_conformant_runner_via_typed_calls(tmp_path) -> None:
-    """``AgentToolLoop`` drives a typed-only runner end to end with no fallback."""
+    """``AgentToolExecutor`` drives a typed-only runner end to end with no fallback."""
 
     del tmp_path
     runner = _ConformantRunner()
@@ -111,15 +110,10 @@ async def test_agent_tool_loop_drives_conformant_runner_via_typed_calls(tmp_path
     async def _noop_emit(*_args, **_kwargs) -> None:
         return None
 
-    async def _noop_invoke(**_kwargs) -> InvocationResult:
-        raise AssertionError("invoke_model should not be reached in this test")
-
-    loop = AgentToolLoop(
+    loop = AgentToolExecutor(
         control=plane,
         tool_runner=runner,
         emit_trace=_noop_emit,
-        invoke_model=_noop_invoke,
-        max_tool_rounds=1,
     )
 
     context = loop.tool_context_for("node", "writer")
@@ -169,7 +163,7 @@ def test_provider_swap_preserves_reasoning_and_subagent_attribution() -> None:
         raw={"provider": "kimi"},
     )
 
-    assert _reasoning_content(backend_a) == _reasoning_content(backend_b) == "step-by-step"
+    assert backend_a.reasoning_content == backend_b.reasoning_content == "step-by-step"
     assert subagent_tool_origin(backend_a, "writer") == subagent_tool_origin(backend_b, "writer")
     assert subagent_tool_origin(backend_a, "writer") == {
         "execution_mode": "subagent",
@@ -188,7 +182,7 @@ def test_raw_debug_payload_is_not_load_bearing() -> None:
         reasoning_content=None,
         raw={"reasoning_content": "SHOULD-BE-IGNORED"},
     )
-    assert _reasoning_content(result) is None
+    assert result.reasoning_content is None
     assert subagent_tool_origin(result, "writer") is None
 
 

@@ -3,8 +3,6 @@ decision point (R5a); a declared session keeps the recipe rule (R5 FAILED)."""
 
 from __future__ import annotations
 
-import functools
-
 import pytest
 
 import hydramind.orchestration.goal_agent_factory as goal_agent_factory
@@ -37,10 +35,6 @@ from hydramind.orchestration import (
     OrchestratorAgent,
     PlanDelta,
 )
-from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeRequest,
-    HydraMindExecutionHarness,
-)
 from hydramind.queue import InMemoryQueueAdapter
 from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -60,46 +54,37 @@ from tests.orchestration.test_goal_repair_runtime import (
     _autonomous_session_with_decision,
     _verifier_gate_fn,
 )
-from tests.orchestration.test_runtime_error_abort import _RefusedChildHarness
+from tests.orchestration.test_runtime_error_abort import _install_refused_child_adapter
 
 _REASON = "provider returned 500"
 
 
-class _FailFirstEpisodeHarness(HydraMindExecutionHarness):
-    """Reports one execution failure, then executes normally."""
+class _FailFirstNodeAgent(OrchestratorAgent):
+    """Inject one node result at the adapter boundary, then execute normally."""
 
     failures = 0
 
-    async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeOutcome:
+    async def _invoke_for_node(self, **kwargs) -> ExecutionEpisodeOutcome:
         if type(self).failures:
-            return await super().run_episode(request)
+            return await super()._invoke_for_node(**kwargs)
         type(self).failures += 1
+        from hydramind.orchestration.node_episode import NodeEpisodeBinding
+        request = NodeEpisodeBinding(session_id=kwargs.pop("session").id, **kwargs)
+        harness_id = self._execution_harness.name
         report = AgentReport(
-            node_key=request.node_key,
-            agent_id=request.agent_role,
-            harness_id=self.name,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
-            lease_token=request.lease_token,
-            error=_REASON,
+            node_key=request.node_key, agent_id=request.agent_role,
+            harness_id=harness_id, execution_id=request.execution_id,
+            trace_id=request.trace_id, lease_token=request.lease_token, error=_REASON,
         )
         return ExecutionEpisodeOutcome(
-            session_id=request.session.id,
-            node_key=request.node_key,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
-            harness_id=self.name,
-            lease_token=request.lease_token,
-            report=report,
+            session_id=request.session_id, node_key=request.node_key,
+            execution_id=request.execution_id, trace_id=request.trace_id,
+            harness_id=harness_id, lease_token=request.lease_token, report=report,
             failure=FailureCategory.MODEL_ERROR,
-            trace_event_refs=(f"{request.trace_id}:episode:{self.name}",),
-            proposed_transitions=(
-                ProposedStateTransition(
-                    node_key=request.node_key,
-                    kind=ProposedTransitionKind.FAIL,
-                    reason=_REASON,
-                ),
-            ),
+            trace_event_refs=(f"{request.trace_id}:episode:{harness_id}",),
+            proposed_transitions=(ProposedStateTransition(
+                node_key=request.node_key, kind=ProposedTransitionKind.FAIL, reason=_REASON,
+            ),),
         )
 
 
@@ -152,16 +137,11 @@ def _execution_failed_decision(
 async def test_autonomous_execution_failure_stops_for_the_orchestrator_and_redo_completes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _FailFirstEpisodeHarness.failures = 0
+    _FailFirstNodeAgent.failures = 0
     monkeypatch.setattr(
         goal_agent_factory,
         "OrchestratorAgent",
-        functools.partial(
-            OrchestratorAgent,
-            execution_harness_factory=lambda deps: _FailFirstEpisodeHarness(
-                node_invoker=deps.node_invoker
-            ),
-        ),
+        _FailFirstNodeAgent,
     )
     planner = _SequencedPlanner(
         PlanDelta(rationale="run it again", resolution=NodeResolution.REDO),
@@ -303,7 +283,8 @@ async def test_r5a_admits_no_human_decision(resolution: NodeResolution) -> None:
 
 
 @pytest.mark.asyncio
-async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a() -> None:
+async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_refused_child_adapter(monkeypatch)
     hub = await open_hub_session(
         hub_team(TEAM_AUTONOMOUS), orchestration=SessionOrchestration.AUTONOMOUS
     )
@@ -311,9 +292,6 @@ async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a() ->
         MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
         hub.control,
         blueprint(hub.team),
-        execution_harness_factory=lambda deps: _RefusedChildHarness(
-            node_invoker=deps.node_invoker
-        ),
     )
     queue = InMemoryQueueAdapter(max_delivery_attempts=3)
     await queue.enqueue(hub.session_id)

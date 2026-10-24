@@ -45,6 +45,7 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
+from hydramind.orchestration.execution_harness import ExecutionEpisodeResult
 
 NODE_KEY = "collaborate"
 
@@ -200,7 +201,7 @@ async def _run_subagent(
     session_id: str,
     provider: ModelProvider,
     worker_id: str,
-) -> InvocationResult:
+) -> ExecutionEpisodeResult:
     agent = OrchestratorAgent(
         provider=provider,
         control=control,
@@ -514,5 +515,5 @@ async def test_fresh_parent_reuses_committed_subagent_after_outer_commit_crash()
         worker_id="subagent-after-outer-commit-crash",
     )
 
-    assert result.content == "subagent-output"
+    assert result.invocation.content == "subagent-output"
     assert side_effects == {"m1": 1}

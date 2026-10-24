@@ -1,57 +1,27 @@
-"""Typed ``ExecutionHarness`` contract around an execution episode (S2b; N1).
-
-See ``docs/architecture/95-execution-harness-correction.md`` Phase 2 and
-``docs/plans/active/PLAN-20260619-001.md`` §0.4 + §8 (N1 contract).
-
-This module names the *episode-level* execution seam. A single node execution
-is one episode: prompt/context construction, mode dispatch (direct / subagent /
-team), the (multi-turn) tool loop, report building, and verifier integration.
-The default :class:`HydraMindExecutionHarness` composes the *existing*
-orchestration pieces (via
-:class:`~hydramind.orchestration.agent_invocation.AgentNodeInvoker`) behind this
-typed contract; it does not reimplement them.
-
-Harness scope (PLAN-20260619-001 §0.4, research-faithful): the ``ExecutionHarness``
-is the BROAD single-agent execution envelope. It owns the multi-turn loop,
-context/prompt and memory-retrieval behavior, in-loop verifier integration,
-trace/evidence EMISSION, subagent strategy, and recovery behavior. The carve-out
-is by OWNERSHIP TYPE, not by topic (§0.3 litmus): the harness PROPOSES outcomes
-and EMITS evidence; Control owns the DURABLE state transitions and GateResult
-AUTHORIZATION. ``run_episode`` therefore never mutates ``RuntimeSession`` — it
-returns an :class:`ExecutionEpisodeOutcome` whose typed outputs (final result,
-model invocations, tool/verifier evidence, trace refs, failure classification,
-proposed transitions, recovery signals) Control later consumes to decide
-apply/gate/fail.
-
-The default harness composes ``AgentNodeInvoker`` and populates the typed outputs
-from already-available report data. Swapping the harness changes neither who
-WRITES durable state nor who AUTHORIZES transitions.
-"""
+"""The shared single-Agent model/tool loop, independent of node governance."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hydramind.control.episode_contracts import (
-    AgentReport,
-    ExecutionEpisodeOutcome,
-    FailureCategory,
-    ModelInvocationEvidence,
-    ProposedStateTransition,
-    ProposedTransitionKind,
-    RecoverySignal,
-    RecoverySignalKind,
-    ToolCallEvidence,
+from hydramind.control.episode_contracts import ModelInvocationEvidence, ToolCallEvidence
+from hydramind.harness.base import (
+    InvocationResult,
+    Message,
+    MessageRole,
+    ModelHint,
+    ToolCall,
+    ToolResultBlock,
+    ToolSpec,
 )
-from hydramind.control.models import RuntimeSession
-from hydramind.harness.base import Message, ToolSpec
 from hydramind.harness.provider import ModelProvider
-
-if TYPE_CHECKING:
-    from hydramind.orchestration.agent_invocation import AgentNodeInvoker
+from hydramind.mas import AgentSpec
+from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind, compact_text
 
 
 class ChildExecutionRefusedError(RuntimeError):
@@ -256,253 +226,156 @@ class ProviderExecutionHarnessRuntime:
         raise NotImplementedError("provider-backed explicit compaction is not implemented")
 
 
-class ResumeContext(BaseModel):
-    """Typed lease/resume context handed to the harness for a resumed episode.
-
-    Carries control-owned identifiers ONLY (lease token, prior attempt/resume
-    markers); the harness reads them but does not own the durable lease.
-    """
+class AgentExecutionTrace(BaseModel):
+    """Observation coordinates; absent durable coordinates stay absent."""
 
     model_config = ConfigDict(frozen=True)
+    trace_id: str
+    session_id: str = ""
+    node_key: str | None = None
+    execution_id: str | None = None
 
-    lease_token: str | None = None
-    resume_from_attempt_id: str | None = None
-    prior_failure: FailureCategory | None = None
-    retry_no: int = Field(default=0, ge=0)
+
+@runtime_checkable
+class ToolRoundExecutor(Protocol):
+    async def __call__(
+        self, tool_calls: tuple[ToolCall, ...], *, round_no: int
+    ) -> tuple[ToolResultBlock, ...]: ...
 
 
 class ExecutionEpisodeRequest(BaseModel):
-    """Typed input to one execution episode (one node turn).
-
-    ``node_config`` is the node recipe/config — an *input*, not a load-bearing
-    output — so a plain ``dict`` is acceptable here. ``resume`` carries the typed
-    control-owned lease/resume context. ``session`` IS the control-owned
-    session/interaction snapshot the harness reads (never mutates).
-    """
+    """An Agent's permitted context and model parameters, without a node contract."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+    agent: AgentSpec
+    messages: tuple[Message, ...]
+    model_role: str
+    model_hint: ModelHint = ModelHint.BALANCED
+    max_tokens: int | None = None
+    tools: tuple[ToolSpec, ...] = ()
+    trace: AgentExecutionTrace
+    execute_tools: ToolRoundExecutor | None = None
 
-    session: RuntimeSession
-    node_key: str
-    agent_role: str
-    node_config: dict[str, Any]
-    execution_id: str
-    trace_id: str
-    lease_token: str | None = None
-    resume: ResumeContext | None = None
-    delegation: SubagentSpawnRequest | None = None
+
+class ExecutionEpisodeResult(BaseModel):
+    """Raw Agent output and actual invocation/tool evidence; no node transition."""
+
+    model_config = ConfigDict(frozen=True)
+    invocation: InvocationResult
+    harness_id: str
+    model_invocations: tuple[ModelInvocationEvidence, ...] = ()
+    tool_evidence: tuple[ToolCallEvidence, ...] = ()
+    trace_event_refs: tuple[str, ...] = ()
 
 
 @runtime_checkable
 class ExecutionHarness(Protocol):
-    """Replaceable BROAD single-agent execution shell around one episode.
-
-    The contract OWNS the multi-turn execution policy (loop + context + memory
-    retrieval + recovery strategy + in-loop verification + trace emission +
-    subagents + budget); it PROPOSES outcomes and EMITS evidence. Durable state
-    writes + transition authorization stay in control/gating (§0.3 litmus).
-    """
-
     name: str
 
-    async def run_episode(
-        self, request: ExecutionEpisodeRequest
-    ) -> ExecutionEpisodeOutcome: ...
+    async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeResult: ...
+
+
+@dataclass(frozen=True)
+class ExecutionHarnessDependencies:
+    provider: ModelProvider
+    emitter: Emitter | None = None
+    max_tool_rounds: int = 4
+
+
+ExecutionHarnessFactory = Callable[[ExecutionHarnessDependencies], ExecutionHarness]
+
+
+def default_execution_harness_factory(deps: ExecutionHarnessDependencies) -> ExecutionHarness:
+    return HydraMindExecutionHarness(
+        provider=deps.provider, emitter=deps.emitter, max_tool_rounds=deps.max_tool_rounds
+    )
 
 
 class HydraMindExecutionHarness:
-    """Default :class:`ExecutionHarness` composing the existing pieces.
-
-    It adapts an :class:`ExecutionEpisodeRequest` to the existing
-    :class:`AgentNodeInvoker` (prompt/context + multi-turn dispatch + tool-loop +
-    report + verifier) and wraps the returned report in an
-    :class:`ExecutionEpisodeOutcome` with a typed failure classification plus the
-    typed broad outputs populated from already-available report data.
-
-    Exceptions from ``node_invoker.invoke`` propagate UNCHANGED: a runtime
-    error is not an episode result, and Control aborts the execution (ADR-0015
-    D6). Reaching the tool-turn limit ends the loop with the calls it did not
-    execute recorded in the report.
-
-    The injected ``max_tool_rounds`` budget bounds the tool loop. The typed broad
-    outputs are derived from the report without additional side effects.
-    """
+    """One initial model call followed by at most N tool/result/model rounds."""
 
     name = "HydraMindExecutionHarness"
 
-    def __init__(self, *, node_invoker: AgentNodeInvoker) -> None:
-        self._node_invoker = node_invoker
+    def __init__(
+        self, *, provider: ModelProvider, emitter: Emitter | None = None,
+        max_tool_rounds: int = 4,
+    ) -> None:
+        self._provider = provider
+        self._emitter = emitter
+        self._max_tool_rounds = max_tool_rounds
 
-    async def run_episode(
-        self, request: ExecutionEpisodeRequest
-    ) -> ExecutionEpisodeOutcome:
-        lease_token = (
-            request.resume.lease_token
-            if request.resume is not None and request.resume.lease_token is not None
-            else request.lease_token
-        )
-        if request.delegation is None:
-            try:
-                invocation_outcome = await self._node_invoker.invoke(
-                    session=request.session,
-                    node_key=request.node_key,
-                    agent_role=request.agent_role,
-                    node_config=request.node_config,
-                    execution_id=request.execution_id,
-                    trace_id=request.trace_id,
-                    harness_id=self.name,
-                    lease_token=lease_token,
-                    child_harness=self,
+    async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeResult:
+        messages = list(request.messages)
+        current = await self._invoke_model(request, messages, round_no=0)
+        model_evidence = [_model_evidence(current, 0, request.trace.trace_id)]
+        tool_evidence: list[ToolCallEvidence] = []
+        if request.tools and request.execute_tools is not None:
+            for round_no in range(1, self._max_tool_rounds + 1):
+                if not current.tool_calls:
+                    break
+                results = await request.execute_tools(current.tool_calls, round_no=round_no)
+                if len(results) != len(current.tool_calls) or any(
+                    result.tool_call_id != call.id
+                    for call, result in zip(current.tool_calls, results, strict=True)
+                ):
+                    raise RuntimeError("tool results do not match the requested call occurrences")
+                tool_evidence.extend(
+                    ToolCallEvidence(
+                        tool_call_id=call.id, tool_name=call.name, round_no=round_no,
+                        is_error=result.is_error, effect_request_id=result.effect_request_id,
+                    )
+                    for call, result in zip(current.tool_calls, results, strict=True)
                 )
-            except ChildExecutionRefusedError as exc:
-                return child_refused_outcome(
-                    request, harness_id=self.name, lease_token=lease_token, error=exc
-                )
-        else:
-            invocation_outcome = await self._node_invoker.invoke_delegation(
-                session=request.session,
-                node_key=request.node_key,
-                node_config=request.node_config,
-                execution_id=request.execution_id,
-                trace_id=request.trace_id,
-                harness_id=self.name,
-                lease_token=lease_token,
-                delegation=request.delegation,
-            )
-        report = invocation_outcome.report
-        report = _with_harness_identity(report, self.name)
-        # Verifier results are delivery facts for the Gate, never a failure of
-        # the episode: the node still proposes COMPLETE (ADR-0015 D1/D2).
-        failure = FailureCategory.NONE
-        return ExecutionEpisodeOutcome(
-            session_id=request.session.id,
-            node_key=request.node_key,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
-            harness_id=self.name,
-            lease_token=lease_token,
-            report=report,
-            failure=failure,
-            final_result=_final_result(report),
-            model_invocations=invocation_outcome.model_invocations,
-            tool_evidence=invocation_outcome.tool_evidence,
-            verifier_evidence=tuple(report.verifier_results),
-            trace_event_refs=(f"{request.trace_id}:episode:{self.name}",),
-            proposed_transitions=_proposed_transitions(report, failure),
-            recovery_signals=_recovery_signals(failure),
+                messages.append(Message(
+                    role=MessageRole.ASSISTANT, content=current.content,
+                    tool_calls=current.tool_calls, reasoning_content=current.reasoning_content,
+                ))
+                messages.append(Message(role=MessageRole.TOOL, tool_results=results))
+                current = await self._invoke_model(request, messages, round_no=round_no)
+                model_evidence.append(_model_evidence(current, round_no, request.trace.trace_id))
+        return ExecutionEpisodeResult(
+            invocation=current, harness_id=self.name,
+            model_invocations=tuple(model_evidence), tool_evidence=tuple(tool_evidence),
+            trace_event_refs=(f"{request.trace.trace_id}:episode:{self.name}",),
         )
 
+    async def _invoke_model(
+        self, request: ExecutionEpisodeRequest, messages: list[Message], *, round_no: int,
+    ) -> InvocationResult:
+        await self._emit(request, ObservationEventKind.MODEL_INVOKE_STARTED, {
+            "role": request.model_role, "round": round_no,
+            "message_count": len(messages), "tool_count": len(request.tools),
+            "model_hint": request.model_hint.value,
+        })
+        result = await self._provider.complete(
+            messages=messages, system=request.agent.instructions,
+            tools=list(request.tools) or None, role=request.model_role,
+            model_hint=request.model_hint, max_tokens=request.max_tokens,
+        )
+        await self._emit(request, ObservationEventKind.MODEL_INVOKE_COMPLETED, {
+            "role": request.model_role, "round": round_no,
+            "model_id": result.model_id, "stop_reason": result.stop_reason.value,
+            "tool_call_count": len(result.tool_calls),
+            "content_preview": compact_text(result.content), "usage": result.usage.model_dump(),
+        })
+        return result
 
-def child_refused_outcome(
-    request: ExecutionEpisodeRequest,
-    *,
-    harness_id: str,
-    lease_token: str | None,
-    error: ChildExecutionRefusedError,
-) -> ExecutionEpisodeOutcome:
-    """End the episode on a recorded child refusal with a FAIL proposal.
+    async def _emit(
+        self, request: ExecutionEpisodeRequest, kind: ObservationEventKind,
+        detail: dict[str, Any],
+    ) -> None:
+        if self._emitter is not None:
+            await self._emitter.emit(ObservationEvent(
+                kind=kind, **request.trace.model_dump(), actor=request.agent.id,
+                source="orchestration", detail=detail,
+            ))
 
-    The refusal is an execution result, not a harness failure category: the
-    outcome carries no ``FailureCategory`` and the gate authorizes the FAIL
-    like any proposal, subject to the node's declared checks.
-    """
 
-    reason = str(error)
-    report = AgentReport(
-        node_key=request.node_key,
-        agent_id=request.agent_role,
-        harness_id=harness_id,
-        execution_id=request.execution_id,
-        trace_id=request.trace_id,
-        lease_token=lease_token,
+def _model_evidence(
+    result: InvocationResult, round_no: int, trace_id: str,
+) -> ModelInvocationEvidence:
+    return ModelInvocationEvidence(
+        model_id=result.model_id, round_no=round_no,
+        input_tokens=result.usage.input_tokens, output_tokens=result.usage.output_tokens,
+        stop_reason=result.stop_reason.value, trace_id=trace_id,
     )
-    return ExecutionEpisodeOutcome(
-        session_id=request.session.id,
-        node_key=request.node_key,
-        execution_id=request.execution_id,
-        trace_id=request.trace_id,
-        harness_id=harness_id,
-        lease_token=lease_token,
-        report=report,
-        trace_event_refs=(f"{request.trace_id}:child-refused:{harness_id}",),
-        proposed_transitions=(
-            ProposedStateTransition(
-                node_key=request.node_key,
-                kind=ProposedTransitionKind.FAIL,
-                reason=reason,
-            ),
-        ),
-    )
-
-
-def _with_harness_identity(report: AgentReport, harness_id: str) -> AgentReport:
-    """Attach report-level harness identity without changing user output."""
-
-    return report.model_copy(update={"harness_id": harness_id})
-
-
-def _final_result(report: AgentReport) -> str | None:
-    """Best-effort typed final-result text from already-available report output."""
-
-    text = report.output.get("text")
-    return text if isinstance(text, str) else None
-
-
-def _proposed_transitions(
-    report: AgentReport, failure: FailureCategory
-) -> tuple[ProposedStateTransition, ...]:
-    """Propose (advisory) the transition implied by the completed report.
-
-    Control AUTHORIZES + WRITES; this is emission-only derivation from existing
-    data, so it adds no side effects and does not change behavior.
-    """
-
-    if failure is FailureCategory.NONE:
-        kind = ProposedTransitionKind.COMPLETE
-        reason = ""
-    else:
-        kind = ProposedTransitionKind.FAIL
-        reason = failure.value
-    return (
-        ProposedStateTransition(node_key=report.node_key, kind=kind, reason=reason),
-    )
-
-
-def _recovery_signals(failure: FailureCategory) -> tuple[RecoverySignal, ...]:
-    """Derive an advisory recovery signal from the typed failure classification."""
-
-    if failure is FailureCategory.NONE:
-        return ()
-    return (
-        RecoverySignal(
-            kind=RecoverySignalKind.NON_RETRYABLE,
-            failure=failure,
-            detail=failure.value,
-        ),
-    )
-
-
-__all__ = [
-    "ChildExecutionRefusedError",
-    "CompactionResult",
-    "ContextCompactionRequest",
-    "ExecutionEpisodeOutcome",
-    "ExecutionEpisodeRequest",
-    "ExecutionHarness",
-    "ExecutionHarnessCapabilities",
-    "ExecutionHarnessCapabilityError",
-    "ExecutionHarnessFeature",
-    "ExecutionHarnessRuntime",
-    "FailureCategory",
-    "HydraMindExecutionHarness",
-    "ModelInvocationEvidence",
-    "ProposedStateTransition",
-    "ProposedTransitionKind",
-    "ProviderExecutionHarnessRuntime",
-    "RecoverySignal",
-    "RecoverySignalKind",
-    "ResumeContext",
-    "SubagentContext",
-    "SubagentSpawnRequest",
-    "ToolCallEvidence",
-]

@@ -14,7 +14,6 @@ import pytest
 
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
-    AgentReport,
     AttemptStatus,
     CheckStatus,
     ControlPlane,
@@ -54,10 +53,6 @@ from hydramind.harness import (
 from hydramind.harness.base import InvocationResult
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import OrchestratorAgent
-from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeRequest,
-    HydraMindExecutionHarness,
-)
 from hydramind.queue import InMemoryQueueAdapter
 from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -384,40 +379,27 @@ async def test_team_member_runtime_error_resumes_on_the_next_attempt(
     assert completed is not None and completed.status is InteractionStatus.COMPLETED
 
 
-class _RefusedChildHarness(HydraMindExecutionHarness):
-    """Every child episode returns a failure, so Control records its turn unauthorized."""
+def _install_refused_child_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hydramind.orchestration.agent_execution as execution_module
 
-    async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeOutcome:
-        if request.delegation is None:
-            return await super().run_episode(request)
-        report = AgentReport(
-            node_key=request.node_key,
-            agent_id=request.agent_role,
-            harness_id=self.name,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
-            lease_token=request.lease_token,
-            error="child gave up",
-        )
-        return ExecutionEpisodeOutcome(
-            session_id=request.session.id,
-            node_key=request.node_key,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
-            harness_id=self.name,
-            lease_token=request.lease_token,
-            report=report,
-            failure=FailureCategory.UNKNOWN,
-            proposed_transitions=(
-                ProposedStateTransition(
-                    node_key=request.node_key, kind=ProposedTransitionKind.FAIL
-                ),
-            ),
-        )
+    original = execution_module.node_execution_outcome
+
+    def refused(binding, report, result):
+        outcome = original(binding, report, result)
+        return outcome.model_copy(update={
+            "report": outcome.report.model_copy(update={"error": "child gave up"}),
+            "failure": FailureCategory.UNKNOWN,
+            "proposed_transitions": (ProposedStateTransition(
+                node_key=binding.node_key, kind=ProposedTransitionKind.FAIL,
+            ),),
+        })
+
+    monkeypatch.setattr(execution_module, "node_execution_outcome", refused)
 
 
 @pytest.mark.asyncio
-async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None:
+async def test_recorded_child_refusal_ends_the_node_once_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_refused_child_adapter(monkeypatch)
     # A recorded child refusal is an execution result: a FAIL proposal the gate
     # authorizes; in this declared session the failed node ends the session.
     # Never an abort that redelivery would turn into a conflict.
@@ -426,9 +408,6 @@ async def test_recorded_child_refusal_ends_the_node_once_without_retry() -> None
         MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
         hub.control,
         blueprint(hub.team),
-        execution_harness_factory=lambda deps: _RefusedChildHarness(
-            node_invoker=deps.node_invoker
-        ),
     )
     queue = InMemoryQueueAdapter(max_delivery_attempts=3)
     await queue.enqueue(hub.session_id)

@@ -55,7 +55,7 @@ from hydramind.orchestration import (
 )
 from hydramind.orchestration.agent_context import AgentPromptContextBuilder
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
-from hydramind.orchestration.agent_tools import AgentToolLoop
+from hydramind.orchestration.agent_tools import AgentToolExecutor
 from hydramind.testing import MockProvider, ScriptedTurn
 from hydramind.tools import (
     ToolContext,
@@ -167,9 +167,9 @@ def test_agent_tool_loop_boundary_is_internal() -> None:
     assert not hasattr(OrchestratorAgent, "_tool_execution_metadata")
     assert not hasattr(OrchestratorAgent, "_tool_result_metadata")
 
-    assert hasattr(AgentToolLoop, "drain_tool_calls")
-    assert hasattr(AgentToolLoop, "execute_tool_round")
-    assert "AgentToolLoop" not in orchestration_api.__all__
+    assert not hasattr(AgentToolExecutor, "drain_tool_calls")
+    assert hasattr(AgentToolExecutor, "execute_tool_round")
+    assert "AgentToolExecutor" not in orchestration_api.__all__
 
 
 def test_agent_prompt_context_boundary_is_internal() -> None:
@@ -215,7 +215,7 @@ def test_agent_execution_support_boundary_is_internal() -> None:
     assert not hasattr(agent_module, "_lease_heartbeat_interval_seconds")
 
     assert hasattr(AgentExecutionRuntime, "invoke_with_lease_heartbeat")
-    assert hasattr(AgentExecutionRuntime, "invoke_model")
+    assert not hasattr(AgentExecutionRuntime, "invoke_model")
     assert hasattr(AgentExecutionRuntime, "invoke_subagent")
     assert "AgentExecutionRuntime" not in orchestration_api.__all__
 

@@ -1,49 +1,40 @@
-"""Single-node invocation runtime for OrchestratorAgent."""
-
+"""Node-side context, collaboration, report and verifier binding."""
 from __future__ import annotations
 
-import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from hydramind.control.episode_contracts import (
-    AgentReport,
-    ModelInvocationEvidence,
-    ToolCallEvidence,
-)
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.control.models import RuntimeSession
-from hydramind.harness.base import (
-    InvocationResult,
-    Message,
-    MessageRole,
-    ToolCall,
-    ToolSpec,
-)
+from hydramind.harness.base import Message, MessageRole, ToolSpec
+from hydramind.mas import AgentSpec
 from hydramind.orchestration.agent_context import AgentPromptContextBuilder
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
-from hydramind.orchestration.agent_tools import AgentToolLoop
-from hydramind.orchestration.agent_tools import (
-    subagent_tool_origin as _subagent_tool_origin,
-)
+from hydramind.orchestration.agent_tools import AgentToolExecutor
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
-from hydramind.orchestration.collaboration_contracts import (
-    CollaborationInvocationResult,
+from hydramind.orchestration.execution_harness import (
+    AgentExecutionTrace,
+    ChildExecutionRefusedError,
+    ExecutionEpisodeRequest,
+    ExecutionEpisodeResult,
+    ExecutionHarness,
+)
+from hydramind.orchestration.node_episode import (
+    NodeEpisodeBinding,
+    ReportBuilder,
+    build_node_report,
+    child_refused_outcome,
+    default_report_builder,
+    node_execution_outcome,
 )
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
     resolve_node_execution_mode,
 )
 from hydramind.orchestration.verification import VerifierRunner
-
-if TYPE_CHECKING:
-    from hydramind.orchestration.execution_harness import (
-        ExecutionHarness,
-        SubagentSpawnRequest,
-    )
 
 
 @runtime_checkable
@@ -53,45 +44,8 @@ class ToolProvider(Protocol):
     def tools_for(self, node_key: str) -> list[ToolSpec]: ...
 
 
-ReportBuilder = Callable[
-    [str, str, InvocationResult],
-    Awaitable[AgentReport] | AgentReport,
-]
-"""(node_key, agent_id, invocation_result) -> AgentReport."""
 
-
-NodeDispatchResult = InvocationResult | CollaborationInvocationResult
-NodeInvocationHandler = Callable[..., Awaitable[NodeDispatchResult]]
-"""A node dispatch handler keyed on :class:`NodeExecutionMode`."""
-
-
-async def default_report_builder(
-    node_key: str, agent_id: str, result: InvocationResult
-) -> AgentReport:
-    text = (result.content or "").strip()
-    output: dict[str, Any] = {"text": text}
-    if text.startswith("{") and text.endswith("}"):
-        try:
-            output = json.loads(text)
-        except json.JSONDecodeError:
-            pass
-    return AgentReport(node_key=node_key, agent_id=agent_id, output=output)
-
-
-def with_unexecuted_tool_calls(
-    report: AgentReport, tool_calls: tuple[ToolCall, ...]
-) -> AgentReport:
-    """Record the calls a loop ended without executing; they have no results."""
-
-    if not tool_calls:
-        return report
-    unexecuted = [
-        {"id": call.id, "name": call.name, "arguments": call.arguments}
-        for call in tool_calls
-    ]
-    return report.model_copy(
-        update={"output": {**report.output, "unexecuted_tool_calls": unexecuted}}
-    )
+NodeInvocationHandler = Callable[..., Awaitable[ExecutionEpisodeResult]]
 
 
 class _NoToolProvider:
@@ -99,42 +53,24 @@ class _NoToolProvider:
         return []
 
 
-@dataclass(frozen=True)
-class AgentNodeInvocationResult:
-    """Typed report plus evidence collected without parsing report output."""
-
-    report: AgentReport
-    model_invocations: tuple[ModelInvocationEvidence, ...]
-    tool_evidence: tuple[ToolCallEvidence, ...]
-
-
 class AgentNodeInvoker:
-    """Owns prompt, dispatch, tool-loop, report, and verifier wiring for one node."""
+    """Compose node behavior around the selected general Agent Harness."""
 
     def __init__(
-        self,
-        *,
-        execution: AgentExecutionRuntime,
-        context_builder: AgentPromptContextBuilder,
-        tool_provider: ToolProvider | None,
-        tool_loop: AgentToolLoop,
-        collaboration: CollaborationExecutor,
-        report_builder: ReportBuilder | None,
+        self, *, execution: AgentExecutionRuntime, context_builder: AgentPromptContextBuilder,
+        tool_provider: ToolProvider | None, tool_executor: AgentToolExecutor,
+        collaboration: CollaborationExecutor, report_builder: ReportBuilder | None,
         verifier_runner: VerifierRunner | None,
     ) -> None:
         self._execution = execution
         self._context_builder = context_builder
         self._tools = tool_provider or _NoToolProvider()
-        self._tool_loop = tool_loop
+        self._tool_executor = tool_executor
         self._collaboration = collaboration
-        self._report_builder = report_builder or default_report_builder
+        self._report_builder = report_builder
         self._verifier_runner = verifier_runner
 
-    def dispatch_table(
-        self,
-    ) -> dict[NodeExecutionMode, NodeInvocationHandler]:
-        """Return typed node dispatch handlers for every execution mode."""
-
+    def dispatch_table(self) -> dict[NodeExecutionMode, NodeInvocationHandler]:
         return {
             NodeExecutionMode.DIRECT: self._dispatch_direct,
             NodeExecutionMode.SUBAGENT: self._dispatch_subagent,
@@ -142,291 +78,76 @@ class AgentNodeInvoker:
         }
 
     async def invoke(
-        self,
-        *,
-        session: RuntimeSession,
-        node_key: str,
-        agent_role: str,
-        node_config: dict[str, Any],
-        execution_id: str,
-        trace_id: str,
-        harness_id: str,
-        child_harness: ExecutionHarness | None = None,
-        lease_token: str | None = None,
-    ) -> AgentNodeInvocationResult:
-        system, user = await self._context_builder.compose_messages(
-            session,
-            node_key,
-            agent_role,
+        self, *, session: RuntimeSession, node_key: str, agent_role: str,
+        node_config: dict[str, Any], execution_id: str, trace_id: str,
+        harness: ExecutionHarness, lease_token: str | None = None,
+    ) -> ExecutionEpisodeOutcome:
+        system, user = await self._context_builder.compose_messages(session, node_key, agent_role)
+        request = CollaborationExecutionRequest(
+            session_id=session.id, node_key=node_key, execution_id=execution_id,
+            trace_id=trace_id, messages=[Message(role=MessageRole.USER, content=user)],
+            system=system, tools=self._tools.tools_for(node_key) or None,
+            agent_role=agent_role, node_config=node_config, harness_id=harness.name,
+            child_harness=harness,
         )
-        tools = self._tools.tools_for(node_key) or None
-        messages = [Message(role=MessageRole.USER, content=user)]
-        mode = resolve_node_execution_mode(node_config)
-        collaboration_request = CollaborationExecutionRequest(
-            session_id=session.id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            messages=messages,
-            system=system,
-            tools=tools,
-            agent_role=agent_role,
+        binding = NodeEpisodeBinding(
+            session_id=session.id, node_key=node_key, agent_role=agent_role,
+            execution_id=execution_id, trace_id=trace_id, lease_token=lease_token,
             node_config=node_config,
-            harness_id=harness_id,
-            child_harness=child_harness,
         )
-        handler = self.dispatch_table()[mode]
-        dispatched = await handler(
-            session_id=session.id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            messages=messages,
-            system=system,
-            tools=tools,
-            role=agent_role,
-            harness_id=harness_id,
-            collaboration_request=collaboration_request,
-        )
-        if isinstance(dispatched, CollaborationInvocationResult):
-            invocation = dispatched.invocation
-            model_invocations = dispatched.model_invocations
-            tool_evidence = dispatched.tool_evidence
-        else:
-            invocation = dispatched
-            model_invocations = (
-                _model_invocation_evidence(invocation, round_no=0, trace_id=trace_id),
-            )
-            tool_evidence = ()
-        if tools and mode is not NodeExecutionMode.TEAM:
-            tool_origin = (
-                _subagent_tool_origin(invocation, agent_role)
-                if mode is NodeExecutionMode.SUBAGENT
-                else None
-            )
-            drained = await self._tool_loop.drain_tool_calls(
-                session_id=session.id,
-                node_key=node_key,
-                execution_id=execution_id,
-                trace_id=trace_id,
-                invocation=invocation,
-                messages=messages,
-                system=system,
-                tools=tools,
-                agent_role=agent_role,
-                tool_origin=tool_origin,
-            )
-            invocation = drained.invocation
-            model_invocations = drained.model_invocations
-            tool_evidence = drained.tool_evidence
-        # Reaching the turn limit ends this loop: the report carries what the
-        # agent produced and states any remaining calls as unexecuted.
-        pending = invocation.tool_calls
-        built = self._report_builder(
-            node_key, agent_role, invocation.model_copy(update={"tool_calls": ()})
-        )
-        report = built if isinstance(built, AgentReport) else await built
-        report = with_unexecuted_tool_calls(report, pending).model_copy(
-            update={
-                "execution_id": execution_id,
-                "trace_id": trace_id,
-                "lease_token": lease_token,
-            }
-        )
+        try:
+            result = await self.dispatch_table()[resolve_node_execution_mode(node_config)](request)
+        except ChildExecutionRefusedError as exc:
+            return child_refused_outcome(binding, harness_id=harness.name,
+                                         lease_token=lease_token, error=exc)
+        report = await build_node_report(binding, result, self._report_builder)
         if self._verifier_runner is not None:
             report = await self._verifier_runner.verify(
-                session=session,
-                node_config=node_config,
-                report=report,
+                session=session, node_config=node_config, report=report,
             )
-        return AgentNodeInvocationResult(
-            report=report,
-            model_invocations=model_invocations,
-            tool_evidence=tool_evidence,
-        )
+        return node_execution_outcome(binding, report, result)
 
-    async def invoke_delegation(
-        self,
-        *,
-        session: RuntimeSession,
-        node_key: str,
-        node_config: dict[str, Any],
-        execution_id: str,
-        trace_id: str,
-        harness_id: str,
-        lease_token: str | None,
-        delegation: SubagentSpawnRequest,
-    ) -> AgentNodeInvocationResult:
-        """Run an admitted child delegation as a direct episode in this Harness."""
+    async def _dispatch_direct(self, request: CollaborationExecutionRequest) -> ExecutionEpisodeResult:
+        harness = request.child_harness
+        if harness is None:
+            raise RuntimeError("direct Agent execution requires the selected Harness")
+        tools = tuple(request.tools or ())
+        return await harness.run_episode(ExecutionEpisodeRequest(
+            agent=AgentSpec(id=request.agent_role, role=request.agent_role, instructions=request.system,
+                            tools=tuple(tool.name for tool in tools)),
+            messages=tuple(request.messages), model_role=request.agent_role,
+            model_hint=self._execution.model_hint, tools=tools,
+            trace=AgentExecutionTrace(
+                session_id=request.session_id, node_key=request.node_key,
+                execution_id=request.execution_id, trace_id=request.trace_id,
+            ),
+            execute_tools=self._tool_executor.bind(
+                session_id=request.session_id, node_key=request.node_key,
+                execution_id=request.execution_id, trace_id=request.trace_id,
+                tools=tools, agent_role=request.agent_role,
+            ),
+        ))
 
-        tools = list(delegation.tools) or None
-        messages = list(
-            delegation.parent_context.seed_messages
-            if delegation.parent_context is not None
-            else ()
-        )
-        invocation = await self._execution.invoke_model(
-            session_id=session.id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            messages=messages,
-            system=delegation.instructions,
-            tools=tools,
-            role=delegation.role,
-            round_no=0,
-        )
-        model_invocations: tuple[ModelInvocationEvidence, ...] = (
-            _model_invocation_evidence(invocation, round_no=0, trace_id=trace_id),
-        )
-        tool_evidence: tuple[ToolCallEvidence, ...] = ()
-        if tools:
-            drained = await self._tool_loop.drain_tool_calls(
-                session_id=session.id,
-                node_key=node_key,
-                execution_id=execution_id,
-                trace_id=trace_id,
-                invocation=invocation,
-                messages=messages,
-                system=delegation.instructions,
-                tools=tools,
-                agent_role=delegation.role,
-            )
-            invocation = drained.invocation
-            model_invocations = drained.model_invocations
-            tool_evidence = drained.tool_evidence
-        pending = invocation.tool_calls
-        built = self._report_builder(
-            node_key, delegation.role, invocation.model_copy(update={"tool_calls": ()})
-        )
-        report = built if isinstance(built, AgentReport) else await built
-        report = with_unexecuted_tool_calls(report, pending).model_copy(
-            update={
-                "execution_id": execution_id,
-                "trace_id": trace_id,
-                "harness_id": harness_id,
-                "lease_token": lease_token,
-            }
-        )
-        # A team member may be only one partial contribution. Task-level
-        # verification stays on the outer node episode; the child GateResult
-        # still proves execution integrity and any persisted child gate policy.
-        return AgentNodeInvocationResult(
-            report=report,
-            model_invocations=model_invocations,
-            tool_evidence=tool_evidence,
-        )
-
-    async def _dispatch_direct(
-        self,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        messages: list[Message],
-        system: str,
-        tools: list[ToolSpec] | None,
-        role: str,
-        harness_id: str,
-        collaboration_request: CollaborationExecutionRequest,
-    ) -> InvocationResult:
-        del collaboration_request, harness_id
-        return await self._execution.invoke_model(
-            session_id=session_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            messages=messages,
-            system=system,
-            tools=tools,
-            role=role,
-            round_no=0,
-        )
-
-    async def _dispatch_subagent(
-        self,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        messages: list[Message],
-        system: str,
-        tools: list[ToolSpec] | None,
-        role: str,
-        harness_id: str,
-        collaboration_request: CollaborationExecutionRequest,
-    ) -> InvocationResult:
-        child_harness = collaboration_request.child_harness
-        if child_harness is None:
+    async def _dispatch_subagent(self, request: CollaborationExecutionRequest) -> ExecutionEpisodeResult:
+        if request.child_harness is None:
             raise RuntimeError("subagent execution requires the selected Harness")
         return await self._execution.invoke_subagent(
-            session_id=session_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            messages=messages,
-            system=system,
-            tools=tools,
-            role=role,
-            harness_id=harness_id,
-            node_config=collaboration_request.node_config,
-            child_harness=child_harness,
+            session_id=request.session_id, node_key=request.node_key,
+            execution_id=request.execution_id, trace_id=request.trace_id,
+            messages=request.messages, system=request.system, tools=request.tools,
+            role=request.agent_role, harness_id=request.harness_id,
+            node_config=request.node_config, child_harness=request.child_harness,
         )
 
-    async def _dispatch_team(
-        self,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        messages: list[Message],
-        system: str,
-        tools: list[ToolSpec] | None,
-        role: str,
-        harness_id: str,
-        collaboration_request: CollaborationExecutionRequest,
-    ) -> CollaborationInvocationResult:
-        if collaboration_request.child_harness is None:
+    async def _dispatch_team(self, request: CollaborationExecutionRequest) -> ExecutionEpisodeResult:
+        if request.child_harness is None:
             raise RuntimeError("team execution requires the selected Harness")
-        del (
-            session_id,
-            node_key,
-            execution_id,
-            trace_id,
-            messages,
-            system,
-            tools,
-            role,
-            harness_id,
+        result = await self._collaboration.invoke_team(request)
+        return ExecutionEpisodeResult(
+            invocation=result.invocation, harness_id=request.harness_id,
+            model_invocations=result.model_invocations, tool_evidence=result.tool_evidence,
+            trace_event_refs=(f"{request.trace_id}:episode:{request.harness_id}",),
         )
-        return await self._collaboration.invoke_team(collaboration_request)
 
 
-def _model_invocation_evidence(
-    invocation: InvocationResult,
-    *,
-    round_no: int,
-    trace_id: str,
-) -> ModelInvocationEvidence:
-    return ModelInvocationEvidence(
-        model_id=invocation.model_id,
-        round_no=round_no,
-        input_tokens=invocation.usage.input_tokens,
-        output_tokens=invocation.usage.output_tokens,
-        stop_reason=invocation.stop_reason.value,
-        trace_id=trace_id,
-    )
-
-
-__all__ = [
-    "AgentNodeInvocationResult",
-    "AgentNodeInvoker",
-    "NodeInvocationHandler",
-    "ReportBuilder",
-    "ToolProvider",
-    "default_report_builder",
-    "with_unexecuted_tool_calls",
-]
+__all__ = ["AgentNodeInvoker", "NodeInvocationHandler", "ReportBuilder", "ToolProvider", "default_report_builder"]

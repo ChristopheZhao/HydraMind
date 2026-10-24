@@ -1,14 +1,8 @@
-"""S2b contract tests: typed ``ExecutionHarness`` episode contract.
+"""Shared Harness execution and Orchestration node-binding contract tests.
 
-Prove (PLAN-20260618-001 S2b / 95 Phase 2):
-
-* ``ExecutionEpisodeRequest``/``ExecutionEpisodeOutcome`` are frozen and their
-  load-bearing fields are typed (no ``Any``-typed load-bearing output);
-* ``HydraMindExecutionHarness`` satisfies the ``ExecutionHarness`` Protocol and
-  ``run_episode`` returns an ``ExecutionEpisodeOutcome`` wrapping the report;
-* the harness does NOT mutate ``RuntimeSession`` ("harness proposes, control
-  owns transitions");
-* the harness is on the live orchestrator path (full session still completes).
+Raw Agent results stay separate from typed node reports, verifier evidence and
+Control proposals. Real node paths preserve those bindings without granting the
+Harness durable authority.
 """
 
 from __future__ import annotations
@@ -33,31 +27,34 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ModelInvocationEvidence,
+    ProposedStateTransition,
+    ProposedTransitionKind,
+    RecoverySignal,
+    ToolCallEvidence,
+)
 from hydramind.control.models import VerifierResult
 from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
-from hydramind.harness.base import StopReason, ToolCall
+from hydramind.harness.base import InvocationResult, StopReason, ToolCall
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration import OrchestratorAgent
 from hydramind.orchestration.agent import ExecutionHarnessDependencies
 from hydramind.orchestration.execution_harness import (
     ContextCompactionRequest,
-    ExecutionEpisodeOutcome,
     ExecutionEpisodeRequest,
+    ExecutionEpisodeResult,
     ExecutionHarness,
     ExecutionHarnessCapabilities,
     ExecutionHarnessCapabilityError,
     ExecutionHarnessFeature,
     ExecutionHarnessRuntime,
-    FailureCategory,
     HydraMindExecutionHarness,
-    ModelInvocationEvidence,
-    ProposedStateTransition,
-    ProposedTransitionKind,
     ProviderExecutionHarnessRuntime,
-    RecoverySignal,
     SubagentSpawnRequest,
-    ToolCallEvidence,
 )
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -144,30 +141,15 @@ class _SingleShotHarness:
 
     async def run_episode(
         self, request: ExecutionEpisodeRequest
-    ) -> ExecutionEpisodeOutcome:
-        return ExecutionEpisodeOutcome(
-            session_id=request.session.id,
-            node_key=request.node_key,
-            execution_id=request.execution_id,
-            trace_id=request.trace_id,
+    ) -> ExecutionEpisodeResult:
+        del request
+        return ExecutionEpisodeResult(
+            invocation=InvocationResult(
+                provider_id="single-shot-test", content="single shot",
+                model_id="single-shot-model",
+                stop_reason=StopReason.END_TURN,
+            ),
             harness_id=self.name,
-            lease_token=request.lease_token,
-            report=AgentReport(
-                node_key=request.node_key,
-                agent_id=request.agent_role,
-                harness_id=self.name,
-                execution_id=request.execution_id,
-                trace_id=request.trace_id,
-                lease_token=request.lease_token,
-                output={"text": "single shot"},
-            ),
-            final_result="single shot",
-            proposed_transitions=(
-                ProposedStateTransition(
-                    node_key=request.node_key,
-                    kind=ProposedTransitionKind.COMPLETE,
-                ),
-            ),
         )
 
 
@@ -176,7 +158,7 @@ class _ExplodingHarness:
 
     async def run_episode(
         self, request: ExecutionEpisodeRequest
-    ) -> ExecutionEpisodeOutcome:
+    ) -> ExecutionEpisodeResult:
         del request
         raise RuntimeError("harness exploded")
 
@@ -187,6 +169,7 @@ def _exploding_factory(_deps: ExecutionHarnessDependencies) -> _ExplodingHarness
 
 def test_request_and_outcome_are_frozen() -> None:
     assert ExecutionEpisodeRequest.model_config.get("frozen") is True
+    assert ExecutionEpisodeResult.model_config.get("frozen") is True
     assert ExecutionEpisodeOutcome.model_config.get("frozen") is True
 
 
@@ -234,7 +217,7 @@ def test_harness_satisfies_protocol() -> None:
     agent, _ = _wire(MockProvider())
     assert isinstance(agent._execution_harness, ExecutionHarness)
     assert isinstance(
-        HydraMindExecutionHarness(node_invoker=agent._node_invoker),
+        HydraMindExecutionHarness(provider=MockProvider()),
         ExecutionHarness,
     )
 
@@ -310,14 +293,14 @@ def test_execution_helpers_are_not_public_api() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_episode_wraps_report_and_does_not_mutate_session() -> None:
+async def test_node_adapter_wraps_report_and_does_not_mutate_session() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"outline": "ok"}')])
     agent, service = _wire(backend)
     session = await agent.start_session(input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
     session = await service.get_session(session.id)
 
     before = session.model_dump()
-    request = ExecutionEpisodeRequest(
+    outcome = await agent._invoke_for_node(
         session=session,
         node_key="plan",
         agent_role="planner",
@@ -325,13 +308,12 @@ async def test_run_episode_wraps_report_and_does_not_mutate_session() -> None:
         execution_id="exec-1",
         trace_id="trace-1",
     )
-    outcome = await agent._execution_harness.run_episode(request)
 
     assert isinstance(outcome, ExecutionEpisodeOutcome)
     assert isinstance(outcome.report, AgentReport)
     assert outcome.report.node_key == "plan"
     assert outcome.failure is FailureCategory.NONE
-    # Harness proposes; control owns transitions -> session unchanged.
+    # Orchestration proposes; Control owns transitions -> session unchanged.
     assert session.model_dump() == before
 
 
@@ -385,13 +367,8 @@ def _verifier_result(status: VerifierProofStatus) -> VerifierResult:
 
 
 @pytest.mark.asyncio
-async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
-    """N1: enriched typed outputs are populated from existing report data,
-    behavior-preserving, and ``run_episode`` does not mutate ``RuntimeSession``.
-
-    The default harness produces these outputs from the SAME ``AgentNodeInvoker``
-    path without changing episode behavior.
-    """
+async def test_node_adapter_populates_broad_typed_outputs_additively() -> None:
+    """Node binding preserves typed outputs without mutating RuntimeSession."""
 
     backend = MockProvider(scripted=[ScriptedTurn(content='{"text": "draft body"}')])
     agent, service = _wire(backend)
@@ -399,7 +376,7 @@ async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
     session = await service.get_session(session.id)
 
     before = session.model_dump()
-    request = ExecutionEpisodeRequest(
+    outcome = await agent._invoke_for_node(
         session=session,
         node_key="plan",
         agent_role="planner",
@@ -407,7 +384,6 @@ async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
         execution_id="exec-1",
         trace_id="trace-1",
     )
-    outcome = await agent._execution_harness.run_episode(request)
 
     # Typed broad outputs derived from already-available report data.
     assert outcome.failure is FailureCategory.NONE
@@ -422,7 +398,7 @@ async def test_run_episode_populates_broad_typed_outputs_additively() -> None:
     # Success episode emits no recovery signal.
     assert outcome.recovery_signals == ()
     assert outcome.proposed_transitions[0].kind.value == "complete"
-    # Harness proposes; control owns transitions -> session unchanged.
+    # Orchestration proposes; Control owns transitions -> session unchanged.
     assert session.model_dump() == before
 
 
@@ -490,15 +466,13 @@ async def test_default_harness_multi_round_tools_and_final_answer() -> None:
     )
     snapshot = await service.get_session(session.id)
 
-    outcome = await agent._execution_harness.run_episode(
-        ExecutionEpisodeRequest(
-            session=snapshot,
-            node_key="work",
-            agent_role="worker",
-            node_config={},
-            execution_id=execution.id,
-            trace_id="trace-multi-round",
-        )
+    outcome = await agent._invoke_for_node(
+        session=snapshot,
+        node_key="work",
+        agent_role="worker",
+        node_config={},
+        execution_id=execution.id,
+        trace_id="trace-multi-round",
     )
 
     assert outcome.report.harness_id == HydraMindExecutionHarness.name
@@ -539,15 +513,13 @@ async def test_default_harness_threads_verifier_failure_as_evidence_not_failure(
     )
     snapshot = await service.get_session(session.id)
 
-    outcome = await agent._execution_harness.run_episode(
-        ExecutionEpisodeRequest(
-            session=snapshot,
-            node_key="work",
-            agent_role="worker",
-            node_config={},
-            execution_id=execution.id,
-            trace_id="trace-default-fail",
-        )
+    outcome = await agent._invoke_for_node(
+        session=snapshot,
+        node_key="work",
+        agent_role="worker",
+        node_config={},
+        execution_id=execution.id,
+        trace_id="trace-default-fail",
     )
 
     assert outcome.report.harness_id == HydraMindExecutionHarness.name
@@ -610,15 +582,13 @@ async def test_default_team_mode_threads_verifier_failure_as_evidence_not_failur
     )
     snapshot = await service.get_session(session.id)
 
-    outcome = await agent._execution_harness.run_episode(
-        ExecutionEpisodeRequest(
-            session=snapshot,
-            node_key="collaborate",
-            agent_role="coordinator",
-            node_config=node_config,
-            execution_id=execution.id,
-            trace_id="trace-default-team-fail",
-        )
+    outcome = await agent._invoke_for_node(
+        session=snapshot,
+        node_key="collaborate",
+        agent_role="coordinator",
+        node_config=node_config,
+        execution_id=execution.id,
+        trace_id="trace-default-team-fail",
     )
 
     assert outcome.report.harness_id == HydraMindExecutionHarness.name

@@ -1,8 +1,8 @@
 """Assembly helpers for the PLAN-20260809-001 WP0R production RED module.
 
 Everything here wires the REAL production entry
-``OrchestratorAgent.run_session -> ExecutionHarness -> AgentNodeInvoker ->
-NativeTeamExecutor -> Control child admission -> child ExecutionHarness ->
+``OrchestratorAgent.run_session -> AgentNodeInvoker -> NativeTeamExecutor ->
+Control child admission -> shared ExecutionHarness -> node result binding ->
 GateResult -> Control commit`` with two observation seams that live entirely in
 the test process:
 
@@ -70,6 +70,7 @@ from hydramind.orchestration.agent import (
 from hydramind.orchestration.builtin_prompts.orchestrator import MESSAGE_ID_HEADER_TEMPLATE
 from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
+    ExecutionEpisodeResult,
     HydraMindExecutionHarness,
 )
 from tests.goal_control import goal_execution_profile
@@ -309,22 +310,26 @@ class RecordingHarness(HydraMindExecutionHarness):
     def __init__(
         self,
         *,
-        node_invoker: Any,
+        deps: ExecutionHarnessDependencies,
         log: EffectLog,
         crash_actors: frozenset[str] = frozenset(),
     ) -> None:
-        super().__init__(node_invoker=node_invoker)
+        super().__init__(
+            provider=deps.provider,
+            emitter=deps.emitter,
+            max_tool_rounds=deps.max_tool_rounds,
+        )
         self._log = log
         self._crash_actors = crash_actors
 
-    async def run_episode(self, request: ExecutionEpisodeRequest) -> Any:
-        delegation = request.delegation
-        if delegation is None:
-            self._log.append(EffectRecord(kind="parent_episode", actor=request.agent_role))
+    async def run_episode(
+        self, request: ExecutionEpisodeRequest
+    ) -> ExecutionEpisodeResult:
+        actor = request.agent.id
+        turn_index = _turn_index_from_trace(request.trace.trace_id)
+        if turn_index is None:
+            self._log.append(EffectRecord(kind="parent_episode", actor=actor))
             return await super().run_episode(request)
-        metadata = delegation.parent_context.metadata if delegation.parent_context else {}
-        actor = str(metadata.get("member_id") or delegation.role)
-        turn_index = _turn_index_from_trace(request.trace_id)
         if actor in self._crash_actors:
             self._log.append(EffectRecord(kind="crash", actor=actor, turn_index=turn_index))
             raise HardCrash(f"{actor} killed before its first model effect")
@@ -562,7 +567,7 @@ async def run_attempt(
     crash = frozenset(crash_actors)
 
     def factory(deps: ExecutionHarnessDependencies) -> RecordingHarness:
-        return RecordingHarness(node_invoker=deps.node_invoker, log=log, crash_actors=crash)
+        return RecordingHarness(deps=deps, log=log, crash_actors=crash)
 
     agent = OrchestratorAgent(
         provider,

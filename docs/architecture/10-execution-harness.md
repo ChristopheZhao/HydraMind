@@ -8,8 +8,8 @@ the model provider, not the queue, and not the durable state owner.
 | Layer | Holds fixed on harness swap | Swappable on harness swap |
 |---|---|---|
 | Provider | `ModelProvider` / `LLMProvider`, role routes, provider credentials, concrete model id | Nothing |
-| Harness | Harness contract, typed episode I/O, admitted tools and execution limits | Context policy, prompt/message driving, model/tool loop mechanics, trace/evidence emission, verifier integration |
-| Orchestration | Main Agent's planning/delegation/recovery decision authority, native MAS protocol scheduling and spawn, aggregation, tool registry, task inputs | The injected `ExecutionHarness` implementation on the currently supported node path |
+| Harness | General Agent request/result contract, admitted tools and execution limits | Model/tool loop mechanics, in-episode message handling, trace/evidence emission |
+| Orchestration | Main Agent's planning/delegation/recovery decision authority, native MAS protocol scheduling and spawn, node report/verifier binding, aggregation, tool registry, task inputs | The injected `ExecutionHarness` implementation for main, nodes, and members |
 | Control/gating | `RuntimeSession`, durable interaction state, leases, gate authorization | Nothing |
 | Governance | Acceptance taxonomy and authoritative verdicts | Nothing |
 
@@ -27,16 +27,23 @@ does not transfer spawn or coordination authority to it (ADR-0012/0013).
 
 ## Built-in Implementation and Injection Boundary
 
-`HydraMindExecutionHarness` is the only built-in `ExecutionHarness`. It composes
-`AgentNodeInvoker` and preserves the normal multi-round tool-drain loop. The
+`HydraMindExecutionHarness` is the only built-in `ExecutionHarness`. It runs
+the initial model invocation and the subsequent model/tool loop. The
 common ReAct-style model → tool-call → observation → model cycle is a capability
 of this general loop, not a separate harness identity (ADR-0017).
 
 The `ExecutionHarness` protocol and `execution_harness_factory` remain the
 extension boundary: an external implementation can be injected without changing
-provider, tools, Control, gates, or orchestration. This describes the current
-node execution path: the factory does not yet cover the session main Agent's
-planning/replanning calls. Live acceptance deliberately
+provider, tools, Control, gates, or orchestration. Factory dependencies are
+`provider`, `emitter`, and `max_tool_rounds`; they contain no node invoker or
+workflow. Goal runtime assembly supplies the factory to the default main
+planner and `GoalAgentFactory`; node and member execution use the selected
+harness. Queued goal execution carries the configured factory into reconstructed
+agents. It is runtime configuration supplied when assembling the worker, not a
+callable serialized into durable session state. Instances may differ while
+using the same selected implementation and configuration.
+
+Live acceptance deliberately
 accepts only the exact built-in type; an injected or synthetic harness remains
 fail-closed `NOT_PROVEN`.
 
@@ -58,35 +65,57 @@ through Control) without moving the capability to another layer.
 
 ## Episode Contract
 
-Currently the harness runs an execution episode bound to a scheduled node or
-member turn. `ExecutionEpisodeRequest` requires a `RuntimeSession` and node
-execution context; it is not yet a general request for every Agent in the MAS.
-Its typed request and outcome live in
+The harness runs one Agent episode through `run_episode`. Its typed request and
+raw result live in
 `src/hydramind/orchestration/execution_harness.py`.
 
-Session-level main decisions still use `ModelGoalPlanner` and
-`PlannerJsonInvoker` to call `ModelProvider` directly. Autonomous TEAM coordination turns
-use the harness through the node execution path. This is a known split in
-execution and context, not evidence that planning needs its own harness entry.
-The proposed `run_decision_episode` entry was withdrawn. Integrating the main
-Agent with the harness is to be accepted together with M2's unification of the
-main decision loop (ADR-0018), rather than by adding an entry for each Agent behavior.
-That migration is not implemented by this documentation correction.
+- `ExecutionEpisodeRequest` carries an `AgentSpec` (identity, role, instructions),
+  messages, model route/hint/`max_tokens`, permitted tool specs, optional bound
+  tool executor, and `AgentExecutionTrace` observation coordinates.
+- `ExecutionEpisodeResult` contains the final raw `InvocationResult`, harness
+  identity, model/tool evidence, and trace references. It contains no node
+  report, verifier result, or state transition.
 
-The harness owns execution policy:
+The request requires no `RuntimeSession`, workflow node, lease, or fake execution
+record. `ModelGoalPlanner` supplies the main's explicit `orchestrator` identity,
+goal/feedback prompt, and `planner` route to this same loop; the direct Provider
+path and `PlannerJsonInvoker` have been removed. The main retains
+`ModelHint.POWERFUL` and the configured `max_tokens` (default `None`). Its request
+has no tools or tool executor, preserving one model call per decision attempt.
+Initial planning can therefore run before any session exists.
 
-- prompt/context construction;
-- memory retrieval/injection policy;
-- model invocation through the supplied `ModelProvider`;
-- tool-loop execution and termination within the admitted limits;
-- in-loop verifier integration;
-- trace/evidence emission;
-- the injected `max_tool_rounds` turn budget.
+Current prompt construction and opt-in memory retrieval occur in the main/node
+context assembly, which supplies the resulting messages to the harness. The
+harness calls `ModelProvider`, appends actual tool-call/result messages, emits
+execution evidence, and enforces its configured loop limit. Node tool execution
+is supplied by an Orchestration-bound callable that preserves Control effect
+identity, permission checks, and durable effect accounting.
+
+`AgentNodeInvoker` composes node execution around the harness. After the Agent
+loop, `node_episode.py` binds the raw result to an `AgentReport`, and the node's
+configured `VerifierRunner` checks that report before the adapter builds the
+`ExecutionEpisodeOutcome` for Control. Child execution binds its own report and
+evidence without rerunning the enclosing node's task verifier. TEAM scheduling
+and parent aggregation stay in Orchestration; aggregation itself adds no model
+call, and a SUBAGENT parent does not drain the completed child a second time.
+Runtime validation remains in place: tool/effect checks run at execution, and
+configured node verification runs after the loop. These checks do not transfer
+business decisions or gate authorization into the harness.
 
 `ExecutionEpisodeRequest` carries no blanket execution-policy object. The former
 empty policy types were retired rather than presented as enforcement (ADR-0017).
-Reaching `max_tool_rounds` returns the report and records unexecuted calls; it is
-not a runtime error.
+`max_tool_rounds=N` permits the initial model invocation plus at most N rounds
+of tool execution followed by another model invocation. Reaching the limit
+returns the current raw result with any unexecuted calls; the node adapter
+records those calls in its report. Reaching the limit is not a runtime error.
+
+This M2-AGENT implementation shares the execution machinery, while session main
+and autonomous TEAM coordination still have separate context scopes and
+coordination paths. M2-COORDINATION must unify assignments and authoritative
+member feedback and retire the autonomous TEAM hub; M3 separately retires the
+duplicate durable substrate under its parity conditions. Removing the Provider
+bypass alone does not close ADR-0018's full migration. The withdrawn
+`run_decision_episode` proposal remains withdrawn.
 
 Spawning sub-agents and team composition belong to Orchestration; sub-agents are
 leaves (ADR-0012, ADR-0013). A pass/fail never triggers a retry or repair by

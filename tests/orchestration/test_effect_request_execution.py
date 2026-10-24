@@ -1,4 +1,4 @@
-"""Production AgentToolLoop coverage for S2B effect-request identity."""
+"""Production AgentToolExecutor coverage for S2B effect-request identity."""
 
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.states import SessionOrchestration
-from hydramind.harness import InvocationResult, StopReason, ToolCall
+from hydramind.harness import ToolCall
 from hydramind.observability import ObservationEventKind
 from hydramind.orchestration.agent_tools import (
-    AgentToolLoop,
+    AgentToolExecutor,
     EffectRequestRedeliveryRef,
 )
 from hydramind.tools import (
@@ -38,13 +38,6 @@ async def _noop_emit(
 ) -> None:
     return None
 
-
-async def _unused_invoke(**_kwargs: Any) -> InvocationResult:
-    return InvocationResult(
-        provider_id="effect-test",
-        content="",
-        stop_reason=StopReason.END_TURN,
-    )
 
 
 async def _runtime(
@@ -86,18 +79,16 @@ async def _runtime(
         handler=handler,
         policy=ToolPolicy(risk_class=ToolRiskClass.EXTERNAL_CALL),
     )
-    loop = AgentToolLoop(
+    loop = AgentToolExecutor(
         control=control,
         tool_runner=registry,
         emit_trace=_noop_emit,
-        invoke_model=_unused_invoke,
-        max_tool_rounds=2,
     )
     return service, control, registry, loop, session, execution
 
 
 async def _execute(
-    loop: AgentToolLoop,
+    loop: AgentToolExecutor,
     registry: ToolRegistry,
     session_id: str,
     execution_id: str,

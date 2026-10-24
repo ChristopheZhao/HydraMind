@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hydramind.control.control_plane import ControlPlane
-from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome, ModelInvocationEvidence
 from hydramind.control.interaction_state import (
     DurableInteractionKind,
     durable_interaction_id,
@@ -25,19 +25,28 @@ from hydramind.harness.base import (
     Usage,
 )
 from hydramind.harness.provider import ModelProvider
+from hydramind.mas import AgentSpec
 from hydramind.observability import (
     Emitter,
     ObservationEvent,
     ObservationEventKind,
-    compact_text,
 )
+from hydramind.orchestration.agent_tools import AgentToolExecutor, ToolRunner
 from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
+    AgentExecutionTrace,
     ChildExecutionRefusedError,
     ExecutionEpisodeRequest,
+    ExecutionEpisodeResult,
     ExecutionHarness,
     SubagentContext,
     SubagentSpawnRequest,
+)
+from hydramind.orchestration.node_episode import (
+    NodeEpisodeBinding,
+    ReportBuilder,
+    build_node_report,
+    node_execution_outcome,
 )
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 
@@ -57,6 +66,8 @@ class AgentExecutionRuntime:
     control: ControlPlane
     emitter: Emitter | None
     model_hint: ModelHint
+    tool_runner: ToolRunner | None = None
+    report_builder: ReportBuilder | None = None
     child_lease_ttl_seconds: int = 120
     child_lease_heartbeat_interval_seconds: float | None = None
 
@@ -128,7 +139,7 @@ class AgentExecutionRuntime:
         harness_id: str,
         node_config: dict[str, Any],
         child_harness: ExecutionHarness,
-    ) -> InvocationResult:
+    ) -> ExecutionEpisodeResult:
         del harness_id
         seed_messages = tuple(_with_speaker_name(message, role) for message in messages)
         spawn_request = SubagentSpawnRequest(
@@ -154,10 +165,21 @@ class AgentExecutionRuntime:
             child_trace_id=child_trace_id,
             child_harness=child_harness,
         )
-        return invocation_from_child_outcome(
-            outcome,
-            provider_id=self.provider.name,
-            subagent_id=outcome.execution_id,
+        invocation = invocation_from_child_outcome(
+            outcome, provider_id=self.provider.name, subagent_id=outcome.execution_id,
+        )
+        # Preserve the existing parent aggregate projection. Actual per-call/tool
+        # evidence belongs to the durably committed child occurrence, not this
+        # parent's effect ledger; trace refs retain the link to that occurrence.
+        return ExecutionEpisodeResult(
+            invocation=invocation, harness_id=outcome.harness_id,
+            model_invocations=(ModelInvocationEvidence(
+                model_id=invocation.model_id, round_no=0,
+                input_tokens=invocation.usage.input_tokens,
+                output_tokens=invocation.usage.output_tokens,
+                stop_reason=invocation.stop_reason.value, trace_id=trace_id,
+            ),),
+            trace_event_refs=outcome.trace_event_refs,
         )
 
     async def invoke_child_episode(
@@ -229,28 +251,42 @@ class AgentExecutionRuntime:
             child_id=turn.attempt_id,
             harness_name=child_harness.name,
         )
-        child_session = await self.control.service.get_session(session_id)
-        outcome = await self._invoke_child_with_turn_lease_heartbeat(
-            lambda: child_harness.run_episode(
-                ExecutionEpisodeRequest(
-                    session=child_session,
-                    node_key=node_key,
+        binding = NodeEpisodeBinding(
+            session_id=session_id, node_key=node_key, agent_role=spawned.request.role,
+            execution_id=spawned.id, trace_id=child_trace_id,
+            lease_token=turn.turn_lease_token, node_config=node_config,
+        )
+        tool_executor = AgentToolExecutor(
+            control=self.control, tool_runner=self.tool_runner, emit_trace=self.emit_trace,
+        )
+
+        async def execute() -> ExecutionEpisodeOutcome:
+            result = await child_harness.run_episode(ExecutionEpisodeRequest(
+                agent=AgentSpec(id=actor_id, role=spawned.request.role,
+                                instructions=spawned.request.instructions,
+                                tools=tuple(tool.name for tool in spawned.request.tools)),
+                messages=(spawned.request.parent_context.seed_messages
+                          if spawned.request.parent_context is not None else ()),
+                model_role=spawned.request.role, model_hint=self.model_hint,
+                tools=spawned.request.tools,
+                trace=AgentExecutionTrace(
+                    session_id=session_id, node_key=node_key,
+                    execution_id=spawned.id, trace_id=child_trace_id,
+                ),
+                execute_tools=tool_executor.bind(
+                    session_id=session_id, node_key=node_key, execution_id=spawned.id,
+                    trace_id=child_trace_id, tools=spawned.request.tools,
                     agent_role=spawned.request.role,
-                    node_config=node_config,
-                    execution_id=spawned.id,
-                    trace_id=child_trace_id,
-                    lease_token=turn.turn_lease_token,
-                    delegation=spawned.request,
-                )
-            ),
-            session_id=session_id,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            lease_token=turn.turn_lease_token,
+                ),
+            ))
+            report = await build_node_report(binding, result, self.report_builder)
+            return node_execution_outcome(binding, report, result)
+
+        outcome = await self._invoke_child_with_turn_lease_heartbeat(
+            execute, session_id=session_id, interaction_id=interaction_id,
+            turn_index=turn_index, lease_token=turn.turn_lease_token,
             lease_ttl_seconds=self.child_lease_ttl_seconds,
-            lease_heartbeat_interval_seconds=(
-                self.child_lease_heartbeat_interval_seconds
-            ),
+            lease_heartbeat_interval_seconds=self.child_lease_heartbeat_interval_seconds,
         )
         committed = await self.control.consume_child_execution_outcome(
             session_id,
@@ -351,58 +387,6 @@ class AgentExecutionRuntime:
                     ttl_seconds=ttl_seconds,
                 )
 
-    async def invoke_model(
-        self,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        trace_id: str,
-        messages: list[Message],
-        system: str,
-        tools: list[ToolSpec] | None,
-        role: str,
-        round_no: int,
-    ) -> InvocationResult:
-        await self.emit_trace(
-            ObservationEventKind.MODEL_INVOKE_STARTED,
-            session_id=session_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            detail={
-                "role": role,
-                "round": round_no,
-                "message_count": len(messages),
-                "tool_count": len(tools or ()),
-                "model_hint": self.model_hint.value,
-            },
-        )
-        result = await self.provider.complete(
-            messages=messages,
-            system=system,
-            tools=tools,
-            role=role,
-            model_hint=self.model_hint,
-        )
-        await self.emit_trace(
-            ObservationEventKind.MODEL_INVOKE_COMPLETED,
-            session_id=session_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            detail={
-                "role": role,
-                "round": round_no,
-                "model_id": result.model_id,
-                "stop_reason": result.stop_reason.value,
-                "tool_call_count": len(result.tool_calls),
-                "content_preview": compact_text(result.content),
-                "usage": result.usage.model_dump(),
-            },
-        )
-        return result
-
     async def emit_trace(
         self,
         kind: ObservationEventKind,
@@ -460,6 +444,11 @@ def invocation_from_child_outcome(
     """Project one committed child outcome back to its parent Harness."""
 
     content = outcome.final_result
+    # Carry the complete report when pending-call facts coexist with text. It
+    # remains report content: never reinterpret arbitrary business output as
+    # executable ToolCalls, and never drain a child's pending calls in its parent.
+    if "unexecuted_tool_calls" in outcome.report.output:
+        content = json.dumps(outcome.report.output, ensure_ascii=False, sort_keys=True)
     if content is None:
         text = outcome.report.output.get("text")
         content = (

@@ -7,8 +7,6 @@ the control plane, and act on the resulting RuntimeDecision.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -50,17 +48,17 @@ from hydramind.orchestration.agent_invocation import (
     default_report_builder,
 )
 from hydramind.orchestration.agent_tools import (
-    AgentToolLoop,
+    AgentToolExecutor,
     ToolRunner,
 )
 from hydramind.orchestration.collaboration import (
     CollaborationExecutor,
 )
 from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeRequest,
-    ExecutionHarness,
-    HydraMindExecutionHarness,
+    ExecutionHarnessDependencies,
+    ExecutionHarnessFactory,
     ProviderExecutionHarnessRuntime,
+    default_execution_harness_factory,
 )
 from hydramind.orchestration.graph import WorkflowGraph
 from hydramind.orchestration.memory_context import MemoryContextRetriever
@@ -90,30 +88,6 @@ class SessionCompletionRefusedError(RuntimeError):
 
 class StaticExecutionBindingError(RuntimeError):
     """A static runtime does not match the session facts fixed at admission."""
-
-
-@dataclass(frozen=True)
-class ExecutionHarnessDependencies:
-    """Already-built collaborators available to an injected harness."""
-
-    execution: AgentExecutionRuntime
-    context_builder: AgentPromptContextBuilder
-    tool_provider: ToolProvider | None
-    tool_loop: AgentToolLoop
-    collaboration: CollaborationExecutor
-    report_builder: ReportBuilder | None
-    verifier_runner: VerifierRunner | None
-    node_invoker: AgentNodeInvoker
-    max_tool_rounds: int
-
-
-ExecutionHarnessFactory = Callable[[ExecutionHarnessDependencies], ExecutionHarness]
-
-
-def _default_execution_harness_factory(
-    deps: ExecutionHarnessDependencies,
-) -> ExecutionHarness:
-    return HydraMindExecutionHarness(node_invoker=deps.node_invoker)
 
 
 class OrchestratorAgent:
@@ -162,18 +136,18 @@ class OrchestratorAgent:
             control=self._control,
             emitter=emitter,
             model_hint=self._model_hint,
+            tool_runner=tool_runner,
+            report_builder=report_builder,
         )
         self._context_builder = AgentPromptContextBuilder(
             workflow=self._workflow,
             prompts=prompts or PromptLibrary(),
             memory_retriever=memory_retriever,
         )
-        self._tool_loop = AgentToolLoop(
+        self._tool_executor = AgentToolExecutor(
             control=self._control,
             tool_runner=tool_runner,
             emit_trace=self._execution.emit_trace,
-            invoke_model=self._execution.invoke_model,
-            max_tool_rounds=self._max_tool_rounds,
         )
         self._collaboration = CollaborationExecutor(
             execution=self._execution,
@@ -185,29 +159,14 @@ class OrchestratorAgent:
             execution=self._execution,
             context_builder=self._context_builder,
             tool_provider=tool_provider,
-            tool_loop=self._tool_loop,
+            tool_executor=self._tool_executor,
             collaboration=self._collaboration,
             report_builder=report_builder,
             verifier_runner=verifier_runner,
         )
-        # Route node execution through the typed episode-level ExecutionHarness
-        # (95 Phase 2 / S2b). The harness proposes outcomes + evidence; Control
-        # still owns durable RuntimeSession transitions.
         self._execution_harness = (
-            execution_harness_factory or _default_execution_harness_factory
-        )(
-            ExecutionHarnessDependencies(
-                execution=self._execution,
-                context_builder=self._context_builder,
-                tool_provider=tool_provider,
-                tool_loop=self._tool_loop,
-                collaboration=self._collaboration,
-                report_builder=report_builder,
-                verifier_runner=verifier_runner,
-                node_invoker=self._node_invoker,
-                max_tool_rounds=self._max_tool_rounds,
-            )
-        )
+            execution_harness_factory or default_execution_harness_factory
+        )(ExecutionHarnessDependencies(provider, emitter, max_tool_rounds))
 
     @property
     def workflow(self) -> WorkflowBlueprint:
@@ -534,15 +493,6 @@ class OrchestratorAgent:
         trace_id: str,
         lease_token: str | None = None,
     ) -> ExecutionEpisodeOutcome:
-        request = ExecutionEpisodeRequest(
-            session=session,
-            node_key=node_key,
-            agent_role=agent_role,
-            node_config=node_config,
-            execution_id=execution_id,
-            trace_id=trace_id,
-            lease_token=lease_token,
-        )
         await self._execution.emit_trace(
             ObservationEventKind.EXECUTION_HARNESS_SELECTED,
             session_id=session.id,
@@ -551,8 +501,11 @@ class OrchestratorAgent:
             trace_id=trace_id,
             detail={"harness_id": self._execution_harness.name},
         )
-        outcome = await self._execution_harness.run_episode(request)
-        return outcome
+        return await self._node_invoker.invoke(
+            session=session, node_key=node_key, agent_role=agent_role,
+            node_config=node_config, execution_id=execution_id, trace_id=trace_id,
+            harness=self._execution_harness, lease_token=lease_token,
+        )
 
 
 def _decision_budget_near(session: RuntimeSession) -> bool:

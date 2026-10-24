@@ -20,6 +20,7 @@ from hydramind.orchestration import (
     PromptLibrary,
     StaticExecutionBindingError,
 )
+from hydramind.orchestration.agent import ExecutionHarnessFactory
 from hydramind.runtime_support import create_session_store, load_env_file
 
 
@@ -62,6 +63,7 @@ def build_goal_session_orchestrator(
     store_path: str | Path | None,
     emitter: Any | None,
     planner_name: str,
+    execution_harness_factory: ExecutionHarnessFactory | None = None,
     artifact_root: str | Path | None,
     approved_tools: tuple[str, ...],
     allowed_process_commands: tuple[str, ...],
@@ -87,6 +89,7 @@ def build_goal_session_orchestrator(
         store_path=store_path,
         emitter=emitter,
         planner_name=planner_name,
+        execution_harness_factory=execution_harness_factory,
         artifact_root=artifact_root,
         approved_tools=approved_tools,
         allowed_process_commands=allowed_process_commands,
@@ -114,6 +117,7 @@ class QueuedGoalSessionOrchestrator:
         store_path: str | Path | None,
         emitter: Any | None,
         planner_name: str,
+        execution_harness_factory: ExecutionHarnessFactory | None = None,
         artifact_root: str | Path | None,
         approved_tools: tuple[str, ...],
         allowed_process_commands: tuple[str, ...],
@@ -135,6 +139,7 @@ class QueuedGoalSessionOrchestrator:
         self._store_path = store_path
         self._emitter = emitter
         self._planner_name = planner_name
+        self._execution_harness_factory = execution_harness_factory
         self._artifact_root = artifact_root
         self._approved_tools = approved_tools
         self._allowed_process_commands = allowed_process_commands
@@ -207,6 +212,7 @@ class QueuedGoalSessionOrchestrator:
             store_path=self._store_path,
             emitter=self._emitter,
             planner_name=self._planner_name,
+            execution_harness_factory=self._execution_harness_factory,
             artifact_root=self._artifact_root,
             approved_tools=self._approved_tools,
             allowed_process_commands=self._allowed_process_commands,

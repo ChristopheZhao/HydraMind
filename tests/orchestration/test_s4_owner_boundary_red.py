@@ -36,10 +36,7 @@ from hydramind.harness import (
 )
 from hydramind.harness.provider import ModelProvider
 from hydramind.mas import AgentSpec, TeamSpec
-from hydramind.orchestration.agent_context import AgentPromptContextBuilder
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
-from hydramind.orchestration.agent_invocation import AgentNodeInvoker
-from hydramind.orchestration.agent_tools import AgentToolLoop
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
@@ -49,7 +46,6 @@ from hydramind.orchestration.execution_harness import (
     ProviderExecutionHarnessRuntime,
     SubagentSpawnRequest,
 )
-from hydramind.orchestration.prompts import PromptLibrary
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,31 +183,12 @@ async def _run_team(
         emitter=None,
         model_hint=ModelHint.BALANCED,
     )
-    tool_loop = AgentToolLoop(
-        control=control,
-        tool_runner=None,
-        emit_trace=runtime.emit_trace,
-        invoke_model=runtime.invoke_model,
-        max_tool_rounds=2,
-    )
     executor = CollaborationExecutor(
         execution=runtime,
         model_hint=ModelHint.BALANCED,
         emit_trace=emit_trace,
     )
-    node_invoker = AgentNodeInvoker(
-        execution=runtime,
-        context_builder=AgentPromptContextBuilder(
-            workflow=_blueprint(),
-            prompts=PromptLibrary(),
-        ),
-        tool_provider=None,
-        tool_loop=tool_loop,
-        collaboration=executor,
-        report_builder=None,
-        verifier_runner=None,
-    )
-    harness = HydraMindExecutionHarness(node_invoker=node_invoker)
+    harness = HydraMindExecutionHarness(provider=provider, max_tool_rounds=2)
     resolved_team = team or _team()
     return await executor.invoke_team(
         CollaborationExecutionRequest(
@@ -323,32 +300,7 @@ async def test_s4_red_subagent_child_has_control_claim_before_provider_effect() 
         emitter=None,
         model_hint=ModelHint.BALANCED,
     )
-    tool_loop = AgentToolLoop(
-        control=control,
-        tool_runner=None,
-        emit_trace=runtime.emit_trace,
-        invoke_model=runtime.invoke_model,
-        max_tool_rounds=2,
-    )
-    collaboration = CollaborationExecutor(
-        execution=runtime,
-        model_hint=ModelHint.BALANCED,
-        emit_trace=runtime.emit_trace,
-    )
-    harness = HydraMindExecutionHarness(
-        node_invoker=AgentNodeInvoker(
-            execution=runtime,
-            context_builder=AgentPromptContextBuilder(
-                workflow=_blueprint(),
-                prompts=PromptLibrary(),
-            ),
-            tool_provider=None,
-            tool_loop=tool_loop,
-            collaboration=collaboration,
-            report_builder=None,
-            verifier_runner=None,
-        )
-    )
+    harness = HydraMindExecutionHarness(provider=provider, max_tool_rounds=2)
     parent = await control.open_node_execution(
         session_id,
         NODE_KEY,
@@ -539,32 +491,7 @@ async def test_s4_child_episode_heartbeats_the_same_control_claim(
         child_lease_ttl_seconds=1,
         child_lease_heartbeat_interval_seconds=0.01,
     )
-    tool_loop = AgentToolLoop(
-        control=control,
-        tool_runner=None,
-        emit_trace=runtime.emit_trace,
-        invoke_model=runtime.invoke_model,
-        max_tool_rounds=2,
-    )
-    executor = CollaborationExecutor(
-        execution=runtime,
-        model_hint=ModelHint.BALANCED,
-        emit_trace=runtime.emit_trace,
-    )
-    harness = HydraMindExecutionHarness(
-        node_invoker=AgentNodeInvoker(
-            execution=runtime,
-            context_builder=AgentPromptContextBuilder(
-                workflow=_blueprint(),
-                prompts=PromptLibrary(),
-            ),
-            tool_provider=None,
-            tool_loop=tool_loop,
-            collaboration=executor,
-            report_builder=None,
-            verifier_runner=None,
-        )
-    )
+    harness = HydraMindExecutionHarness(provider=provider, max_tool_rounds=2)
     parent = await control.open_node_execution(
         session_id,
         NODE_KEY,

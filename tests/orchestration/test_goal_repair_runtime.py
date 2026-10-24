@@ -89,7 +89,7 @@ from hydramind.orchestration.goal_repair import (
 )
 from hydramind.orchestration.goal_repair_runtime import decision_trigger
 from hydramind.orchestration.goal_session_state import GoalSessionState
-from hydramind.orchestration.planning_invocation import PlannerOutputError
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.gate_facts import FixedFactEvaluator
 from tests.goal_control import goal_execution_profile, goal_session_service

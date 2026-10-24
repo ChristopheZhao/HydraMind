@@ -8,11 +8,15 @@
 User code → OrchestratorAgent.run_session(...)
               │
               ▼ for each ready node:
-            ExecutionHarness.run_episode(...)
+            AgentNodeInvoker (context + mode dispatch)
               │
-              ▼ uses ModelProvider for model calls
+              ▼ DIRECT or admitted member Agent:
+            ExecutionHarness.run_episode(Agent request)
               │
-              ▼ build complete ExecutionEpisodeOutcome
+              ▼ ModelProvider + bound tools → raw result/evidence
+            Orchestration node binding (report + configured verifier)
+              │
+              ▼ complete ExecutionEpisodeOutcome
             ControlPlane.consume_execution_outcome(session_id, outcome)
               │
               ▼ (CONTINUE / AWAIT_GATE / FAIL)
@@ -80,19 +84,21 @@ loop step 1..max_steps:
         return control.consume_session_transition_proposal(session_id, proposal)
     role_prompt = prompts.lookup(blueprint.node_spec(next_node).role)
     tools = tool_provider.tools_for(next_node) if tool_provider else None
-    outcome = await execution_harness.run_episode(ExecutionEpisodeRequest(...))
+    outcome = await node_invoker.invoke(..., harness=selected_harness)
     decision = await control.consume_execution_outcome(session_id, outcome)
     if decision.kind != CONTINUE: return decision
 ```
 
-The loop is intentionally simple: ready-node scheduling, one harness episode per
-node, one control commit per episode. DAG exhaustion is an Orchestrator decision,
+The loop performs ready-node scheduling, Orchestration node execution, and one
+Control outcome commit for each node occurrence. DIRECT nodes run one Agent
+episode; SUBAGENT and TEAM modes admit members whose Agent episodes run through
+the same harness. TEAM's parent aggregation adds no model invocation. DAG exhaustion is an Orchestrator decision,
 but not a direct state write: the typed session proposal crosses the same gate
 authorization and atomic Control boundary. Branching and parallel
 execution are P1+ — they extend this loop without changing its shape. In an
 autonomous session the orchestrator replans at its ADR-0014 D5 decision points
 (no ready and no in-flight node, a declared delivery check failed, decision
-rounds near budget); see §7.1.
+rounds near budget), plus ADR-0016's execution-failure route; see §7.2.
 
 ## 4. Topological Scheduling
 
@@ -127,19 +133,31 @@ prompts were hard-coded Python strings.
 
 ## 6. Output Parsing
 
-The active `ExecutionHarness` returns an `ExecutionEpisodeOutcome` carrying an
-`AgentReport` plus typed model invocation, tool, verifier, trace, failure, and
-recovery evidence. The default `HydraMindExecutionHarness` builds that outcome
-from the existing node-invocation path. The lower-level model invocation returns
-free-form `InvocationResult.content` plus structured `tool_calls`; the default
-report-building strategy is:
+The active `ExecutionHarness` returns an `ExecutionEpisodeResult`: a raw
+`InvocationResult` plus harness identity, model/tool evidence, and trace
+references. Its request contains the Agent identity/instructions, messages,
+model parameters, allowed tools, optional bound tool executor, and observation
+coordinates. It requires no node or `RuntimeSession`.
 
-1. If `tool_calls` is non-empty and a `ToolRunner` is configured → execute the calls, feed `ToolResultBlock`s back into the harness, and continue until a non-tool turn or `max_tool_rounds`.
-2. If `tool_calls` remains non-empty without a runner → surface the calls as structured output.
-3. If `content` parses as JSON → use as `AgentReport.output`.
-4. Otherwise → `AgentReport.output = {"text": content}`.
+The harness executes permitted tool calls through the supplied callback, appends
+the real tool results, and continues the model loop within `max_tool_rounds`.
+With no executor, or after the limit, remaining calls stay in the raw result.
+Node report construction happens afterwards in `node_episode.py`:
+
+1. `build_node_report` applies the configured `ReportBuilder` (the default uses
+   a JSON object as output when parseable, otherwise `{"text": content}`).
+2. It records remaining tool calls as `unexecuted_tool_calls` and binds the
+   actual node occurrence, lease, trace, and harness identity.
+3. `AgentNodeInvoker` runs the configured node verifier on that report, then
+   `node_execution_outcome` assembles the complete `ExecutionEpisodeOutcome`
+   for Control, retaining model/tool/verifier evidence and transition proposals.
 
 Users can supply a custom `ReportBuilder` if their workflow needs richer parsing.
+The configured verifier runs after the node's Agent execution, not as an extra
+model/tool-loop turn. Child report binding preserves its evidence without
+running the enclosing task's verifier again. Runtime tool/effect checks and
+node verification remain active; separating this binding from the generic
+harness does not remove those checks or change their authorization boundaries.
 
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
@@ -287,18 +305,32 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 - **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
   it may never fabricate a conclude (see ADR-0008 addendum).
 
-### 7.2 Current split and the main Agent unification target
+### 7.2 Shared Agent execution and the remaining coordination split
 
-Session and autonomous TEAM coordination use the same actor label, `orchestrator`, but
-currently have separate contexts and execution paths. At **session scope**,
-`GoalDrivenOrchestratorAgent` uses `ModelGoalPlanner.initial_plan` / `revise_plan`
-and `PlannerJsonInvoker` to call `ModelProvider` directly; plan/revise uses the
-`planner` model route and emits `orchestrator_planning_completed` with usage on
-success. At **node scope**, the TEAM coordination turn of §7.1 runs through the
-harness using the interaction's task and committed messages. A shared actor
-label does not establish one continuous decision context or a unified main
-Agent loop. Custom `execution_harness_factory` injection currently covers node
-execution, not the session planning path.
+The session main, DIRECT nodes, and SUBAGENT/TEAM members now use the selected
+harness's same initial model invocation and model/tool loop. At **session
+scope**, `GoalDrivenOrchestratorAgent` uses `ModelGoalPlanner.initial_plan` /
+`revise_plan` for prompt and typed plan handling. `ModelGoalPlanner` supplies an
+explicit `AgentSpec(id="orchestrator", role="orchestrator", ...)`, goal/feedback
+messages and model parameters to the general `run_episode`; the old
+`PlannerJsonInvoker` Provider bypass has been removed. The main retains the
+`planner` model route, `POWERFUL` hint and configured `max_tokens` (default
+`None`), and emits `orchestrator_planning_completed` with usage on success.
+It supplies no tools or bound executor, so this shared loop still makes one
+model call for each main decision attempt. Initial planning needs no session
+or fabricated node occurrence.
+
+`execution_harness_factory` flows through goal runtime assembly,
+`GoalAgentFactory`, and node/member execution. Queue assembly also passes the
+configured factory when rebuilding goal agents from durable state; the worker
+receives this callable as runtime configuration rather than recovering a
+serialized callable from the session. No common Python instance is required.
+
+At **node scope**, autonomous TEAM coordination still uses the interaction's
+task and committed messages (§7.1). Its actor label is also `orchestrator`, but
+the context scope and coordination loop remain separate from the session main.
+Shared execution machinery does not establish a unified assignment/feedback
+loop or retire that autonomous TEAM hub.
 
 A `revise_plan` triggered at a decision point (an orchestrator
 decision; a human decides R2/R4 stops directly and never invokes it) receives typed, bounded `ReplanNodeFacts`
@@ -315,13 +347,16 @@ interpretation, replanning, and completion decisions, supported by the harness's
 execution loop, context handling, permitted tools, evidence, and limits.
 Continuity means reconstructible decision context from authoritative state; it
 does not require one Python instance or an indefinitely resident context window.
-The withdrawn `run_decision_episode` proposal does not realize this target, and
-renaming that wrapper would not unify the Agent. Main harness integration is to
-be accepted with M2's decision-loop unification (ADR-0014 D1/D3, amended by ADR-0018); M3 separately
-retires the duplicate durable substrate under its parity conditions (D2).
-Neither migration is complete. Until M2 the node-scope turns of §7.1 do not
-consume session decision rounds. This correction introduces no tools, budgets,
-decision triggers, or new public entry points.
+The withdrawn `run_decision_episode` proposal remains withdrawn. M2-AGENT
+changes the running machinery and node binding; node-level acceptance remains
+the prerequisite for M2-COORDINATION to unify assignments/member feedback,
+retire the autonomous TEAM hub, and migrate recipe/mode/decision accounting.
+The full M2 target is subject to their joint behavioral acceptance
+(ADR-0014 D1/D3, amended by ADR-0018). M3 separately retires the duplicate
+durable substrate under its parity conditions (D2). Until coordination
+migration, the node-scope turns of §7.1 do not consume session decision rounds.
+This execution refactor introduces no tools, budgets, decision triggers, or
+behavior-specific public entry points.
 
 A session-scope decision round is one model call (PLAN-20261002-001 WP2b,
 ADR-0014 D4/D6/D7). The output must be, after stripping outer whitespace, exactly

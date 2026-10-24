@@ -37,6 +37,10 @@ class PlannerOutputError(Exception):
     so a broad ``except ValueError`` never mistakes a code defect for it.
     """
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.invocation: dict[str, Any] | None = None
+
 
 def resolve_node_execution_mode(node_config: dict[str, Any]) -> NodeExecutionMode:
     """Parse a node config into its typed execution mode (fail-closed).

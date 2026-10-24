@@ -12,17 +12,16 @@ import pytest
 
 from hydramind.control import (
     AgentReport,
-    NodeState,
     ProposedStateTransition,
     ProposedTransitionKind,
-    RuntimeSession,
     VerifierProofStatus,
     VerifierResult,
-    WorkflowBlueprint,
-    WorkflowNodeSpec,
 )
-from hydramind.control.states import SessionOrchestration
-from hydramind.control.workflow_contract import workflow_blueprint_digest
+from hydramind.control.episode_contracts import (
+    ExecutionEpisodeOutcome,
+    FailureCategory,
+    ModelInvocationEvidence,
+)
 from hydramind.governance import (
     AcceptanceClass,
     LiveAcceptanceProofStatus,
@@ -34,12 +33,9 @@ from hydramind.governance.live_acceptance import PROVIDER_CREDENTIAL_KEYS
 from hydramind.harness import OpenAICompatibleProvider
 from hydramind.harness.routing import ModelRouter
 from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeOutcome,
-    ExecutionEpisodeRequest,
-    FailureCategory,
     HydraMindExecutionHarness,
-    ModelInvocationEvidence,
 )
+from hydramind.orchestration.node_episode import NodeEpisodeBinding
 from hydramind.testing import MockProvider
 
 
@@ -64,13 +60,13 @@ def _live_env() -> dict[str, str]:
     }
 
 
-class _UnusedNodeInvoker:
-    async def invoke(self, **_: object) -> AgentReport:
-        raise AssertionError("live acceptance observation must not execute the Harness")
+class _UnusedProvider(MockProvider):
+    async def complete(self, *args: object, **kwargs: object):
+        raise AssertionError("live acceptance observation must not invoke the model")
 
 
 def _harness() -> HydraMindExecutionHarness:
-    return HydraMindExecutionHarness(node_invoker=_UnusedNodeInvoker())  # type: ignore[arg-type]
+    return HydraMindExecutionHarness(provider=_UnusedProvider())
 
 
 class _CustomHarness(HydraMindExecutionHarness):
@@ -129,20 +125,9 @@ def _episode_outcome(
     )
 
 
-def _request() -> ExecutionEpisodeRequest:
-    blueprint = WorkflowBlueprint(
-        name="acceptance",
-        nodes=(WorkflowNodeSpec(key="fixed-task-1", role="executor"),),
-    )
-    return ExecutionEpisodeRequest(
-        session=RuntimeSession(
-            id="acceptance-session",
-            workflow_name="acceptance",
-            workflow_blueprint=blueprint,
-            workflow_digest=workflow_blueprint_digest(blueprint),
-            nodes={"fixed-task-1": NodeState(key="fixed-task-1")},
-            orchestration=SessionOrchestration.DECLARED,
-        ),
+def _request() -> NodeEpisodeBinding:
+    return NodeEpisodeBinding(
+        session_id="acceptance-session",
         node_key="fixed-task-1",
         agent_role="executor",
         node_config={},
@@ -213,7 +198,7 @@ async def test_custom_harness_cannot_generate_live_success() -> None:
     outcome = await run_live_acceptance(
         _task(),
         provider=_provider(),
-        harness=_CustomHarness(node_invoker=_UnusedNodeInvoker()),  # type: ignore[arg-type]
+        harness=_CustomHarness(provider=_UnusedProvider()),
         request=_request(),
         outcome=_episode_outcome(),
         env=_live_env(),
