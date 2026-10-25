@@ -18,6 +18,7 @@ from hydramind.control.verifier_contracts import (
     expected_verifier_profile,
     persisted_contract_provenance,
     required_verifier_refs,
+    verifier_occurrence_issue,
 )
 from hydramind.gating.base import GateContract
 
@@ -57,7 +58,7 @@ class VerifierFeedbackEvaluator:
         coverage_issue = _coverage_issue(
             evidence=evidence,
             provenance=provenance,
-        )
+        ) or verifier_occurrence_issue(session, node.key, outcome)
 
         # A failed deterministic check subsumes proof it made unavailable
         # (e.g. containment of a missing artifact), so FAILED precedes NOT_PROVEN.

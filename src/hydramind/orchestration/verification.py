@@ -93,7 +93,7 @@ class TaskContractVerifierRunner:
         if provenance is None:
             return report
         if provenance.issue is not None or provenance.task_contract is None:
-            return _append_provenance_failure(report, provenance)
+            return _append_provenance_failure(report, provenance, session_id=session.id)
         contract = provenance.task_contract
         results: list[VerifierResult] = []
         feedback: list[FeedbackRecord] = []
@@ -102,6 +102,10 @@ class TaskContractVerifierRunner:
                 self.artifact_root,
                 contract,
                 provenance,
+                session_id=session.id,
+                node_key=report.node_key,
+                execution_id=report.execution_id,
+                trace_id=report.trace_id,
             )
             results.append(result)
             if result.proof_status is not VerifierProofStatus.PROVEN:
@@ -153,7 +157,7 @@ class ArtifactContainmentVerifierRunner:
         if provenance is None:
             return report
         if provenance.issue is not None or provenance.task_contract is None:
-            return _append_provenance_failure(report, provenance)
+            return _append_provenance_failure(report, provenance, session_id=session.id)
         contract = provenance.task_contract
         if contract.quality_contract is None:
             return report
@@ -179,6 +183,9 @@ class ArtifactContainmentVerifierRunner:
             report.node_key,
             provenance,
             source_artifact_available=artifact_path is not None,
+            session_id=session.id,
+            execution_id=report.execution_id,
+            trace_id=report.trace_id,
         )
         return report.model_copy(
             update={
@@ -238,6 +245,8 @@ def validate_workflow_proof_producers(
 def _append_provenance_failure(
     report: AgentReport,
     provenance: VerificationContractProvenance,
+    *,
+    session_id: str,
 ) -> AgentReport:
     if any(
         item.evaluator_ref == "task_contract.provenance"
@@ -245,6 +254,10 @@ def _append_provenance_failure(
     ):
         return report
     result = VerifierResult(
+        session_id=session_id,
+        node_key=report.node_key,
+        execution_id=report.execution_id,
+        trace_id=report.trace_id,
         evaluator_ref="task_contract.provenance",
         evaluator_profile_ref=_PROVENANCE_PROFILE_REF,
         evaluator_profile_version=_PROVENANCE_PROFILE_VERSION,

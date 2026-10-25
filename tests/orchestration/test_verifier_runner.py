@@ -100,3 +100,43 @@ async def test_task_contract_verifier_rejects_path_escape(tmp_path) -> None:
     assert result.artifact_evidence is not None
     assert result.artifact_evidence.invalid_refs == ("../escape.txt",)
     assert verified.feedback[0].evidence_refs == ("../escape.txt",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runner_kind", ["artifact", "containment", "provenance"])
+async def test_new_proof_binds_producer_occurrence_without_rebinding_existing_proof(tmp_path, runner_kind):
+    from hydramind.control import GoalArtifactQualityContract
+    from hydramind.orchestration import ArtifactContainmentVerifierRunner
+
+    (tmp_path / "report.md").write_text("report with no external assets", encoding="utf-8")
+    contract = TaskContract(
+        expected_artifacts=("report.md",), quality_contract=GoalArtifactQualityContract(),
+    )
+    session = _session(contract)
+    old_report = AgentReport(
+        node_key="write", agent_id="writer", execution_id="old-attempt", trace_id="old-trace",
+    )
+    old_verified = await TaskContractVerifierRunner(tmp_path).verify(
+        session=session, node_config=_node_config(contract), report=old_report,
+    )
+    old_proof = old_verified.verifier_results[0]
+    current = old_verified.model_copy(update={"execution_id": "new-attempt", "trace_id": "new-trace"})
+    runner = (
+        ArtifactContainmentVerifierRunner(tmp_path) if runner_kind == "containment"
+        else TaskContractVerifierRunner(tmp_path)
+    )
+    config = _node_config(contract)
+    if runner_kind == "provenance":
+        config = _node_config(TaskContract(expected_artifacts=("different.md",)))
+    verified = await runner.verify(session=session, node_config=config, report=current)
+
+    assert verified.verifier_results[0] == old_proof
+    assert (old_proof.execution_id, old_proof.trace_id) == ("old-attempt", "old-trace")
+    fresh = verified.verifier_results[-1]
+    assert fresh != old_proof
+    assert (fresh.session_id, fresh.node_key, fresh.execution_id, fresh.trace_id) == (
+        session.id, "write", "new-attempt", "new-trace",
+    )
+    if runner_kind == "provenance":
+        assert fresh.evaluator_ref == "task_contract.provenance"
+        assert fresh.proof_status is VerifierProofStatus.NOT_PROVEN

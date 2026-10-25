@@ -31,6 +31,11 @@ def verify_expected_artifacts(
     artifact_root: Path,
     contract: TaskContract,
     provenance: VerificationContractProvenance,
+    *,
+    session_id: str | None = None,
+    node_key: str | None = None,
+    execution_id: str | None = None,
+    trace_id: str | None = None,
 ) -> VerifierResult:
     present: list[str] = []
     missing: list[str] = []
@@ -44,6 +49,10 @@ def verify_expected_artifacts(
         else:
             missing.append(raw_path)
     return VerifierResult(
+        session_id=session_id,
+        node_key=node_key,
+        execution_id=execution_id,
+        trace_id=trace_id,
         evaluator_ref="artifact.exists",
         evaluator_profile_ref=ARTIFACT_PROFILE_REF,
         evaluator_profile_version=ARTIFACT_PROFILE_VERSION,
@@ -172,6 +181,9 @@ def check_local_assets(
     provenance: VerificationContractProvenance,
     *,
     source_artifact_available: bool = True,
+    session_id: str | None = None,
+    execution_id: str | None = None,
+    trace_id: str | None = None,
 ) -> VerifierResult:
     present: list[str] = []
     missing: list[str] = []
@@ -190,6 +202,10 @@ def check_local_assets(
         else:
             missing.append(target)
     result = VerifierResult(
+        session_id=session_id,
+        node_key=node_key,
+        execution_id=execution_id,
+        trace_id=trace_id,
         evaluator_ref="artifact.local_assets_contained",
         evaluator_profile_ref=CONTAINMENT_PROFILE_REF,
         evaluator_profile_version=CONTAINMENT_PROFILE_VERSION,

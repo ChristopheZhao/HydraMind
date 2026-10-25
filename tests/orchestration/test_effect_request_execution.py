@@ -104,7 +104,6 @@ async def _execute(
         trace_id="trace-effect",
         tool_calls=calls,
         round_no=round_no,
-        tools=registry.specs_for(),
         agent_role="writer",
         tool_context=registry.context_for_node("work", "writer"),
         origin=None,

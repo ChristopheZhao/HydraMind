@@ -341,6 +341,15 @@ def _validate_lease(
 def _validate_model_and_verifier_evidence(
     outcome: ExecutionEpisodeOutcome,
 ) -> None:
+    occurrences: set[tuple[int, int]] = set()
+    for fact in outcome.tool_permission_violations:
+        occurrence = (fact.model_round_no, fact.call_index)
+        if (fact.trace_id != outcome.trace_id or occurrence in occurrences
+                or fact.tool_name in fact.allowed_tool_names
+                or not any(item.round_no == fact.model_round_no and item.trace_id == fact.trace_id
+                           for item in outcome.model_invocations)):
+            raise EpisodeAdmissionError("tool permission evidence does not match its model occurrence")
+        occurrences.add(occurrence)
     for item in outcome.model_invocations:
         if item.trace_id != outcome.trace_id:
             raise EpisodeAdmissionError(

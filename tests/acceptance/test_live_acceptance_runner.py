@@ -80,6 +80,10 @@ def _episode_outcome(
 ) -> ExecutionEpisodeOutcome:
     evidence = (
         VerifierResult(
+            session_id="acceptance-session",
+            node_key="fixed-task-1",
+            execution_id="exec-1",
+            trace_id="trace-fixed-task-1",
             evaluator_ref="fixed-evaluator",
             evaluator_profile_ref="test.fixed-evaluator",
             evaluator_profile_version="1",

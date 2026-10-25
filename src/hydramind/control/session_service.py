@@ -28,6 +28,7 @@ from hydramind.control.episode_admission import (
     validate_child_episode_outcome,
     validate_episode_outcome,
 )
+from hydramind.control.episode_checks import mandatory_episode_checks, node_spec_digest
 from hydramind.control.episode_contracts import (
     CommittedNodeTransitionRef,
     ExecutionEpisodeOutcome,
@@ -444,6 +445,7 @@ class SessionService:
         node = self._require_node(session, node_key)
         attempt = NodeAttempt(
             node_key=node_key,
+            node_spec_digest=node_spec_digest(session.workflow_blueprint.node_spec(node_key)),
             harness_id=harness_id,
             lease_mode=lease_mode,
             attempt_no=len(node.attempts) + 1,
@@ -2027,6 +2029,7 @@ class SessionService:
         admission: EpisodeAdmissionResult,
         result: GateResult,
     ) -> None:
+        self._validate_mandatory_checks(session, node, admission.snapshot, result)
         proposal = admission.snapshot.proposed_transitions[0]
         subject = result.subject
         expected = (
@@ -2056,6 +2059,7 @@ class SessionService:
         admission: ChildEpisodeAdmissionResult,
         result: GateResult,
     ) -> None:
+        self._validate_mandatory_checks(session, node, admission.snapshot, result)
         proposal = admission.snapshot.proposed_transitions[0]
         subject = result.subject
         expected = (
@@ -2080,6 +2084,15 @@ class SessionService:
             raise InvalidTransitionError(
                 "GateResult policy does not match the persisted child policy"
             )
+
+    @staticmethod
+    def _validate_mandatory_checks(
+        session: RuntimeSession, node: NodeState,
+        outcome: ExecutionEpisodeOutcome, result: GateResult,
+    ) -> None:
+        if any(check not in result.evaluator_results
+               for check in mandatory_episode_checks(session, node.key, outcome)):
+            raise InvalidTransitionError("GateResult omits mandatory episode checks")
 
     def _duplicate_node_commit_result(
         self,

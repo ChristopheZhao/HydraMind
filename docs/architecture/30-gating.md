@@ -88,7 +88,9 @@ task is or is not acceptable.
 Each fact has a category (`legality` | `delivery`), a status
 (`passed` | `failed` | `unverifiable`), a `reason_code`, and evidence bound to this
 execution and contract. The gate authorizes the original proposal only when every
-fact passed (or the persisted built-in no-gate policy applies). Otherwise it does not authorize, and Control routes by the fixed table:
+fact passed. The canonical no-gate policy declares that no domain gate is required;
+mandatory execution-legality and proof-source checks still apply. Otherwise the
+gate does not authorize, and Control routes by the fixed table:
 
 | Facts | Route | Allowed |
 |---|---|---|
@@ -120,6 +122,22 @@ by Control on commit, not a gate check.
 Structural gaps are unverifiable facts (R2): a missing or mismatched policy or profile,
 a missing required verifier gate, no applicable evaluator, unproven task-contract
 provenance, a missing gate callable, and an evaluator returning nothing.
+
+At the Control-to-Gate composition boundary, mandatory deterministic checks are
+combined with the configured gate's facts. A tool-permission violation remains a
+legality failure under NO_GATE_REQUIRED or a custom GateFn. Missing or mismatched
+proof occurrence identity and missing required node proof are unverifiable facts.
+The commit boundary verifies these mandatory facts again; an authorizing result
+cannot erase them. A configured gate's runtime exception still propagates.
+
+Task verifiers bind each newly produced proof to its session, node, execution and
+trace, in addition to its contract identity. Existing proof is never relabeled for
+a new occurrence. Parent task verification remains at the session-node boundary;
+a child sharing its parent's node key does not inherit that task-proof obligation.
+A parent's legality facts can reference a committed child's legality failure,
+after verifying the child outcome, GateResult and parent task-spec identity. This
+also supports a parent interrupted before its own commit, without rerunning the
+refused child or converting its legality failure into an ordinary FAIL proposal.
 
 ## 4. Built-in Evaluators (P0)
 

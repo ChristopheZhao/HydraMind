@@ -274,8 +274,8 @@ nodes:
 
     session = await run_workflow_file(workflow, provider=backend, env_file=None)
 
-    # The undeclared call ends the loop unexecuted; the report states it.
-    assert session.status is SessionStatus.COMPLETED
+    # Empty permission is still a permission boundary: Control applies R1.
+    assert session.status is SessionStatus.FAILED
     attempt = session.nodes["work"].latest_attempt()
     assert attempt is not None and attempt.admitted_outcome is not None
     assert attempt.admitted_outcome.report.output["unexecuted_tool_calls"] == [

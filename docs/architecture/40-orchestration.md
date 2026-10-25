@@ -159,6 +159,16 @@ running the enclosing task's verifier again. Runtime tool/effect checks and
 node verification remain active; separating this binding from the generic
 harness does not remove those checks or change their authorization boundaries.
 
+Typed permission facts are carried directly from the execution result to the
+Control outcome, independently of report formatting. Task proof records the
+producer's actual occurrence identity; binding a report does not rebind old proof.
+For a parent interrupted after a committed child legality failure, Orchestration
+can reuse that authoritative refusal for the same admitted task and submit the
+current parent outcome to Gate/Control. Control-created node-spec digests prevent
+old task facts from contaminating a legally revised task. The existing interaction
+identity limitation when revising back into another child-mode task remains part
+of the coordination/substrate migration; no new interaction ledger is introduced.
+
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
 (artifact existence) → `ArtifactContainmentVerifierRunner` (artifact-root containment).

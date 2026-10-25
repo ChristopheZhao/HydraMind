@@ -405,6 +405,14 @@ async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() 
     profile = expected_verifier_profile("artifact.exists")
     assert profile is not None
 
+    execution = await plane.open_node_execution(
+        session.id,
+        "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-control-test",
+    )
+
     await _consume_report(
         plane,
         session.id,
@@ -414,6 +422,10 @@ async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() 
             output={"result": "unproven"},
             verifier_results=(
                 VerifierResult(
+                    session_id=session.id,
+                    node_key="only",
+                    execution_id=execution.id,
+                    trace_id="trace-control-test",
                     evaluator_ref="artifact.exists",
                     evaluator_profile_ref=profile[0],
                     evaluator_profile_version=profile[1],
@@ -428,6 +440,7 @@ async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() 
                 ),
             ),
         ),
+        execution_id=execution.id,
     )
 
     stored = await service.get_session(session.id)
@@ -501,8 +514,10 @@ async def _consume_report(
     plane: ControlPlane,
     session_id: str,
     report: AgentReport,
+    *,
+    execution_id: str | None = None,
 ) -> RuntimeDecision:
-    outcome = await _episode_for_report(plane, session_id, report)
+    outcome = await _episode_for_report(plane, session_id, report, execution_id=execution_id)
     return await plane.consume_execution_outcome(session_id, outcome)
 
 @pytest.mark.asyncio
@@ -1194,6 +1209,14 @@ async def test_agent_report_persists_verifier_feedback(
     profile = expected_verifier_profile("task_contract.provenance")
     assert profile is not None
 
+    execution = await plane.open_node_execution(
+        session.id,
+        "only",
+        harness_id="control-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-control-test",
+    )
+
     await _consume_report(
         plane,
         session.id,
@@ -1203,6 +1226,10 @@ async def test_agent_report_persists_verifier_feedback(
             output={"answer": "ok"},
             verifier_results=(
                 VerifierResult(
+                    session_id=session.id,
+                    node_key="only",
+                    execution_id=execution.id,
+                    trace_id="trace-control-test",
                     evaluator_ref="task_contract.provenance",
                     evaluator_profile_ref=profile[0],
                     evaluator_profile_version=profile[1],
@@ -1221,6 +1248,7 @@ async def test_agent_report_persists_verifier_feedback(
                 ),
             ),
         ),
+        execution_id=execution.id,
     )
 
     s = await service.get_session(session.id)

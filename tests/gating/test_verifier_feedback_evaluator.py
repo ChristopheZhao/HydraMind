@@ -9,6 +9,8 @@ from hydramind.control import (
     AgentReport,
     ArtifactVerificationEvidence,
     ExecutionEpisodeOutcome,
+    ExecutionLeaseMode,
+    NodeAttempt,
     NodeState,
     ProposedStateTransition,
     ProposedTransitionKind,
@@ -24,6 +26,7 @@ from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import (
     expected_verifier_profile,
     persisted_contract_provenance,
+    verifier_occurrence_issue,
 )
 from hydramind.control.workflow_contract import workflow_blueprint_digest
 from hydramind.gating import GateRegistry, VerifierFeedbackEvaluator
@@ -67,6 +70,10 @@ def _result(
     profile = expected_verifier_profile(evaluator_ref)
     assert profile is not None
     return VerifierResult(
+        session_id=session.id,
+        node_key="write",
+        execution_id="execution-verifier-test",
+        trace_id="trace-verifier-test",
         evaluator_ref=evaluator_ref,
         evaluator_profile_ref=profile[0],
         evaluator_profile_version=profile[1],
@@ -318,3 +325,54 @@ async def test_task_with_verification_obligation_rejects_noncanonical_gate_profi
     assert "required_verifier_gate_missing" in {
         item.reason_code for item in result.evaluator_results
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["session_id", "node_key", "execution_id", "trace_id"])
+@pytest.mark.parametrize("value", [None, "", "foreign-occurrence"])
+async def test_proof_from_missing_or_foreign_occurrence_is_unverifiable(field, value) -> None:
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    proof = _result(
+        session,
+        evaluator_ref="artifact.exists",
+        proof_status=VerifierProofStatus.PROVEN,
+        artifact_refs=("report.md",),
+        evidence_refs=("report.md",),
+        artifact_evidence=ArtifactVerificationEvidence(present_refs=("report.md",)),
+    ).model_copy(update={field: value})
+
+    result = await _registry().to_gate_fn()(
+        session, session.nodes["write"], _outcome(session, (proof,)),
+    )
+
+    assert result.disposition.value == "safety_halt"
+    fact = result.evaluator_results[-1]
+    assert fact.status.value == "unverifiable"
+    assert fact.reason_code == (
+        "verifier_occurrence_binding_missing" if not value
+        else "verifier_occurrence_binding_mismatch"
+    )
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_missing_proof_obligation_applies_to_node_occurrence_not_child(required):
+    session = _session(TaskContract(expected_artifacts=("report.md",) if required else ()))
+    outcome = _outcome(session, ())
+    session.nodes["write"].attempts.append(NodeAttempt(
+        id=outcome.execution_id, node_key="write", harness_id="test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id=outcome.trace_id,
+    ))
+    assert verifier_occurrence_issue(session, "write", outcome) == (
+        "verifier_occurrence_evidence_missing" if required else None
+    )
+    child = outcome.model_copy(update={"execution_id": "child-occurrence"})
+    assert verifier_occurrence_issue(session, "write", child) is None
+
+
+def test_child_proof_if_supplied_must_match_its_own_occurrence():
+    session = _session(TaskContract(expected_artifacts=("report.md",)))
+    proof = _result(
+        session, evaluator_ref="artifact.exists", proof_status=VerifierProofStatus.PROVEN,
+    )
+    child = _outcome(session, (proof,)).model_copy(update={"execution_id": "child-occurrence"})
+    assert verifier_occurrence_issue(session, "write", child) == "verifier_occurrence_binding_mismatch"

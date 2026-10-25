@@ -9,7 +9,6 @@ import pytest
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
-    AttemptStatus,
     CheckStatus,
     ControlPlane,
     DecisionActorKind,
@@ -1013,7 +1012,7 @@ async def test_budget_exhausted_before_invocation_fails_session(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_undeclared_tool_call_aborts_goal_node(tmp_path) -> None:
+async def test_undeclared_tool_call_is_a_committed_legality_failure(tmp_path) -> None:
     store = InMemorySessionStore()
     service = goal_session_service(store)
     backend = MockProvider(
@@ -1043,25 +1042,21 @@ async def test_undeclared_tool_call_aborts_goal_node(tmp_path) -> None:
         tool_runner=tools,
     )
 
-    # ADR-0015 D6: the unauthorized call raises and aborts the execution; it
-    # is neither executed nor rewritten into a FAILED node.
-    with pytest.raises(RuntimeError, match=r"unauthorized tool calls: image\.generate"):
-        await agent.run_goal(
-            GoalSpec(
-                objective="Write text only",
-                available_tools=("artifact.write_text",),
-            )
-        )
-
+    await agent.run_goal(GoalSpec(
+        objective="Write text only", available_tools=("artifact.write_text",),
+    ))
     (session_id,) = await store.all_ids()
     session = await service.get_session(session_id)
-    assert session.status is SessionStatus.RUNNING
-    assert session.nodes["work"].status is NodeStatus.QUEUED
+    assert session.status is SessionStatus.FAILED
+    assert session.nodes["work"].status is NodeStatus.FAILED
     attempt = session.nodes["work"].latest_attempt()
-    assert attempt.status is AttemptStatus.ABORTED
-    assert attempt.admitted_outcome is None
-    assert attempt.tool_executions == []
-    assert session.effect_requests == {}
+    assert attempt.admitted_outcome is not None
+    assert attempt.committed_gate_result is not None
+    assert any(fact.reason_code == "tool_call_not_permitted"
+               for fact in attempt.committed_gate_result.evaluator_results)
+    assert attempt.admitted_outcome.tool_permission_violations[0].tool_name == "image.generate"
+    assert attempt.tool_executions == [] and session.effect_requests == {}
+    assert len(backend.invocations) == 1
 
 
 def test_execution_plan_applies_delta_with_dependency_validation() -> None:

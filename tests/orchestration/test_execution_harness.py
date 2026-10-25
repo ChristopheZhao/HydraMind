@@ -35,6 +35,7 @@ from hydramind.control.episode_contracts import (
     ProposedTransitionKind,
     RecoverySignal,
     ToolCallEvidence,
+    ToolPermissionViolation,
 )
 from hydramind.control.models import VerifierResult
 from hydramind.control.states import SessionOrchestration
@@ -108,11 +109,11 @@ class _PassingVerifier:
         node_config: dict[str, object],
         report: AgentReport,
     ) -> AgentReport:
-        del session, node_config
+        del node_config
         return report.model_copy(
             update={
                 "verifier_results": (
-                    _verifier_result(VerifierProofStatus.PROVEN),
+                    _verifier_result(VerifierProofStatus.PROVEN, session, report),
                 )
             }
         )
@@ -126,11 +127,11 @@ class _FailingVerifier:
         node_config: dict[str, object],
         report: AgentReport,
     ) -> AgentReport:
-        del session, node_config
+        del node_config
         return report.model_copy(
             update={
                 "verifier_results": (
-                    _verifier_result(VerifierProofStatus.FAILED),
+                    _verifier_result(VerifierProofStatus.FAILED, session, report),
                 )
             }
         )
@@ -189,6 +190,7 @@ def test_outcome_load_bearing_fields_are_typed() -> None:
         "final_result",
         "model_invocations",
         "tool_evidence",
+        "tool_permission_violations",
         "verifier_evidence",
         "trace_event_refs",
         "proposed_transitions",
@@ -200,6 +202,7 @@ def test_outcome_load_bearing_fields_are_typed() -> None:
     assert fields["final_result"].annotation == (str | None)
     assert fields["model_invocations"].annotation == tuple[ModelInvocationEvidence, ...]
     assert fields["tool_evidence"].annotation == tuple[ToolCallEvidence, ...]
+    assert fields["tool_permission_violations"].annotation == tuple[ToolPermissionViolation, ...]
     assert fields["verifier_evidence"].annotation == tuple[VerifierResult, ...]
     assert fields["trace_event_refs"].annotation == tuple[str, ...]
     assert (
@@ -354,8 +357,14 @@ async def test_s3_red_orchestrator_preserves_complete_episode_outcome() -> None:
     assert candidate.final_result == "single shot"
 
 
-def _verifier_result(status: VerifierProofStatus) -> VerifierResult:
+def _verifier_result(
+    status: VerifierProofStatus, session: RuntimeSession, report: AgentReport,
+) -> VerifierResult:
     return VerifierResult(
+        session_id=session.id,
+        node_key=report.node_key,
+        execution_id=report.execution_id,
+        trace_id=report.trace_id,
         evaluator_ref="execution.conformance",
         evaluator_profile_ref="test.execution-conformance",
         evaluator_profile_version="1",

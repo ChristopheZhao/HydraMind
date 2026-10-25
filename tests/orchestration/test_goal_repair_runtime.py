@@ -1875,6 +1875,10 @@ async def _open_failed_decision(
         trace_id="trace-goal-repair",
     )
     verifier = VerifierResult(
+        session_id=session_id,
+        node_key="work",
+        execution_id=execution.id,
+        trace_id="trace-goal-repair",
         evaluator_ref=evaluator_ref,
         evaluator_profile_ref=evaluator_profile_ref,
         evaluator_profile_version="1",

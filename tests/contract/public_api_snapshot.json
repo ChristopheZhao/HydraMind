@@ -83,6 +83,7 @@
     "ToolCallEvidence",
     "ToolExecution",
     "ToolExecutionStatus",
+    "ToolPermissionViolation",
     "TransitionAuthorization",
     "TransitionAuthorizationScope",
     "TransitionAuthorizationSource",

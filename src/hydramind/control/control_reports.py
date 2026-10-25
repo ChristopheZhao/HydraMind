@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
+from hydramind.control.episode_checks import mandatory_episode_checks
 from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
     SessionTransitionProposal,
@@ -39,9 +40,27 @@ async def evaluate_gate_result(
 ) -> GateResult:
     """Evaluate the configured gate without applying or persisting a transition."""
 
-    if gate_fn is None:
-        return _missing_gate_callable_result(session, node, outcome)
-    return await gate_fn(session, node, outcome)
+    result = (
+        _missing_gate_callable_result(session, node, outcome)
+        if gate_fn is None else await gate_fn(session, node, outcome)
+    )
+    required = mandatory_episode_checks(session, node.key, outcome)
+    if not required:
+        return result
+    names = {item.evaluator_ref for item in required}
+    facts = tuple(item for item in result.evaluator_results if item.evaluator_ref not in names) + required
+    consumed_ids = {ref for item in facts for ref in item.consumed_verifier_result_ids}
+    evidence = {item.result_id: item for item in (*result.consumed_verifier_evidence, *outcome.verifier_evidence)}
+    return GateResult.model_validate({
+        **result.model_dump(), "evaluator_results": facts,
+        "consumed_verifier_evidence": tuple(evidence[key] for key in sorted(consumed_ids)),
+        "disposition": GateDisposition.SAFETY_HALT, "authorized_proposal_digest": None,
+        "safety_halt": SafetyHalt(
+            session_id=session.id, node_key=node.key, execution_id=outcome.execution_id,
+            outcome_digest=outcome.canonical_digest(),
+            original_proposal_digest=outcome.proposed_transitions[0].canonical_digest(),
+        ),
+    })
 
 
 def evaluate_session_transition_gate(

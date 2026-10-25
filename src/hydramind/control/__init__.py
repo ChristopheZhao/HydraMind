@@ -44,6 +44,7 @@ from hydramind.control.episode_contracts import (
     SessionTransitionKind,
     SessionTransitionProposal,
     ToolCallEvidence,
+    ToolPermissionViolation,
     VerifierProofStatus,
 )
 from hydramind.control.gate_contracts import (
@@ -212,6 +213,7 @@ __all__ = [
     "ToolCallEvidence",
     "ToolExecution",
     "ToolExecutionStatus",
+    "ToolPermissionViolation",
     "TransitionAuthorization",
     "TransitionAuthorizationScope",
     "TransitionAuthorizationSource",

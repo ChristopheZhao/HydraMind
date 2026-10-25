@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.control.gate_contracts import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
@@ -90,6 +91,37 @@ def required_verifier_refs(contract: TaskContract) -> frozenset[str]:
         if quality.min_local_image_refs > 0:
             required.add("quality.local_image_refs")
     return frozenset(required)
+
+
+def verifier_occurrence_issue(
+    session: RuntimeSession,
+    node_key: str,
+    outcome: ExecutionEpisodeOutcome,
+) -> str | None:
+    """Check producer occurrence without imposing a parent task on child turns."""
+
+    evidence = outcome.verifier_evidence
+    node = session.nodes.get(node_key)
+    if node is not None and any(
+        attempt.id == outcome.execution_id for attempt in node.attempts
+    ):
+        provenance = persisted_contract_provenance(session=session, node_key=node_key)
+        if provenance is not None and provenance.task_contract is not None:
+            required = required_verifier_refs(provenance.task_contract)
+            supplied = {item.evaluator_ref for item in evidence}
+            if required - supplied:
+                return (
+                    "verifier_occurrence_coverage_missing" if evidence
+                    else "verifier_occurrence_evidence_missing"
+                )
+    expected = (session.id, node_key, outcome.execution_id, outcome.trace_id)
+    for item in evidence:
+        actual = (item.session_id, item.node_key, item.execution_id, item.trace_id)
+        if not all(actual):
+            return "verifier_occurrence_binding_missing"
+        if actual != expected:
+            return "verifier_occurrence_binding_mismatch"
+    return None
 
 
 def implemented_verifier_refs(contract: TaskContract) -> frozenset[str]:
@@ -248,4 +280,5 @@ __all__ = [
     "persisted_contract_provenance",
     "required_verifier_refs",
     "task_contract_has_verification_obligation",
+    "verifier_occurrence_issue",
 ]

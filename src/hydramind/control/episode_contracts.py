@@ -40,6 +40,10 @@ class VerifierResult(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    session_id: str | None = None
+    node_key: str | None = None
+    execution_id: str | None = None
+    trace_id: str | None = None
     evaluator_ref: str = Field(min_length=1)
     evaluator_profile_ref: str = Field(min_length=1)
     evaluator_profile_version: str = Field(min_length=1)
@@ -150,6 +154,19 @@ class ModelInvocationEvidence(BaseModel):
     output_tokens: int = Field(default=0, ge=0)
     stop_reason: str | None = None
     trace_id: str | None = None
+
+
+class ToolPermissionViolation(BaseModel):
+    """One model-requested call outside its episode's permitted tool set."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    trace_id: str = Field(min_length=1)
+    model_round_no: int = Field(ge=0)
+    call_index: int = Field(ge=0)
+    tool_call_id: str
+    tool_name: str
+    allowed_tool_names: tuple[str, ...]
 
 
 class ToolCallEvidence(BaseModel):
@@ -268,6 +285,7 @@ class ExecutionEpisodeOutcome(BaseModel):
     final_result: str | None = None
     model_invocations: tuple[ModelInvocationEvidence, ...] = ()
     tool_evidence: tuple[ToolCallEvidence, ...] = ()
+    tool_permission_violations: tuple[ToolPermissionViolation, ...] = ()
     verifier_evidence: tuple[VerifierResult, ...] = ()
     trace_event_refs: tuple[str, ...] = ()
     proposed_transitions: tuple[ProposedStateTransition, ...] = ()
@@ -306,6 +324,7 @@ __all__ = [
     "SessionTransitionKind",
     "SessionTransitionProposal",
     "ToolCallEvidence",
+    "ToolPermissionViolation",
     "VerifierProofStatus",
     "VerifierResult",
 ]

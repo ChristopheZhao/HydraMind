@@ -9,7 +9,11 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hydramind.control.episode_contracts import ModelInvocationEvidence, ToolCallEvidence
+from hydramind.control.episode_contracts import (
+    ModelInvocationEvidence,
+    ToolCallEvidence,
+    ToolPermissionViolation,
+)
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -236,11 +240,33 @@ class AgentExecutionTrace(BaseModel):
     execution_id: str | None = None
 
 
+class ToolRoundResult(BaseModel):
+    """A scoped tool capability returns results or a batch permission refusal."""
+
+    model_config = ConfigDict(frozen=True)
+    tool_results: tuple[ToolResultBlock, ...] = ()
+    tool_permission_violations: tuple[ToolPermissionViolation, ...] = ()
+
+
+def check_tool_permissions(
+    calls: tuple[ToolCall, ...], *, tools: tuple[ToolSpec, ...],
+    trace_id: str, model_round_no: int,
+) -> tuple[ToolPermissionViolation, ...]:
+    allowed = tuple(tool.name for tool in tools)
+    return tuple(
+        ToolPermissionViolation(
+            trace_id=trace_id, model_round_no=model_round_no, call_index=index,
+            tool_call_id=call.id, tool_name=call.name, allowed_tool_names=allowed,
+        )
+        for index, call in enumerate(calls) if call.name not in allowed
+    )
+
+
 @runtime_checkable
 class ToolRoundExecutor(Protocol):
     async def __call__(
         self, tool_calls: tuple[ToolCall, ...], *, round_no: int
-    ) -> tuple[ToolResultBlock, ...]: ...
+    ) -> ToolRoundResult: ...
 
 
 class ExecutionEpisodeRequest(BaseModel):
@@ -265,6 +291,7 @@ class ExecutionEpisodeResult(BaseModel):
     harness_id: str
     model_invocations: tuple[ModelInvocationEvidence, ...] = ()
     tool_evidence: tuple[ToolCallEvidence, ...] = ()
+    tool_permission_violations: tuple[ToolPermissionViolation, ...] = ()
     trace_event_refs: tuple[str, ...] = ()
 
 
@@ -309,33 +336,44 @@ class HydraMindExecutionHarness:
         current = await self._invoke_model(request, messages, round_no=0)
         model_evidence = [_model_evidence(current, 0, request.trace.trace_id)]
         tool_evidence: list[ToolCallEvidence] = []
-        if request.tools and request.execute_tools is not None:
-            for round_no in range(1, self._max_tool_rounds + 1):
-                if not current.tool_calls:
-                    break
-                results = await request.execute_tools(current.tool_calls, round_no=round_no)
-                if len(results) != len(current.tool_calls) or any(
-                    result.tool_call_id != call.id
-                    for call, result in zip(current.tool_calls, results, strict=True)
-                ):
-                    raise RuntimeError("tool results do not match the requested call occurrences")
-                tool_evidence.extend(
-                    ToolCallEvidence(
-                        tool_call_id=call.id, tool_name=call.name, round_no=round_no,
-                        is_error=result.is_error, effect_request_id=result.effect_request_id,
-                    )
-                    for call, result in zip(current.tool_calls, results, strict=True)
+        violations: tuple[ToolPermissionViolation, ...] = ()
+        for model_round_no in range(self._max_tool_rounds + 1):
+            violations = check_tool_permissions(
+                current.tool_calls, tools=request.tools,
+                trace_id=request.trace.trace_id, model_round_no=model_round_no,
+            )
+            if (violations or not current.tool_calls or request.execute_tools is None
+                    or model_round_no == self._max_tool_rounds):
+                break
+            round_no = model_round_no + 1
+            batch = await request.execute_tools(current.tool_calls, round_no=round_no)
+            if batch.tool_permission_violations:
+                violations = batch.tool_permission_violations
+                break
+            results = batch.tool_results
+            if len(results) != len(current.tool_calls) or any(
+                result.tool_call_id != call.id
+                for call, result in zip(current.tool_calls, results, strict=True)
+            ):
+                raise RuntimeError("tool results do not match the requested call occurrences")
+            tool_evidence.extend(
+                ToolCallEvidence(
+                    tool_call_id=call.id, tool_name=call.name, round_no=round_no,
+                    is_error=result.is_error, effect_request_id=result.effect_request_id,
                 )
-                messages.append(Message(
-                    role=MessageRole.ASSISTANT, content=current.content,
-                    tool_calls=current.tool_calls, reasoning_content=current.reasoning_content,
-                ))
-                messages.append(Message(role=MessageRole.TOOL, tool_results=results))
-                current = await self._invoke_model(request, messages, round_no=round_no)
-                model_evidence.append(_model_evidence(current, round_no, request.trace.trace_id))
+                for call, result in zip(current.tool_calls, results, strict=True)
+            )
+            messages.append(Message(
+                role=MessageRole.ASSISTANT, content=current.content,
+                tool_calls=current.tool_calls, reasoning_content=current.reasoning_content,
+            ))
+            messages.append(Message(role=MessageRole.TOOL, tool_results=results))
+            current = await self._invoke_model(request, messages, round_no=round_no)
+            model_evidence.append(_model_evidence(current, round_no, request.trace.trace_id))
         return ExecutionEpisodeResult(
             invocation=current, harness_id=self.name,
             model_invocations=tuple(model_evidence), tool_evidence=tuple(tool_evidence),
+            tool_permission_violations=violations,
             trace_event_refs=(f"{request.trace.trace_id}:episode:{self.name}",),
         )
 

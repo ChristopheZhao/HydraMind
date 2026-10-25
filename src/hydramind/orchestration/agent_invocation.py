@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, runtime_checkable
 
+from hydramind.control.episode_checks import committed_child_legality_checks
 from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.control.models import RuntimeSession
 from hydramind.harness.base import Message, MessageRole, ToolSpec
@@ -95,11 +96,17 @@ class AgentNodeInvoker:
             execution_id=execution_id, trace_id=trace_id, lease_token=lease_token,
             node_config=node_config,
         )
+        authority = await self._execution.control.service.get_session(session.id)
+        if committed_child_legality_checks(authority, node_key, execution_id):
+            return child_refused_outcome(
+                binding, harness_id=harness.name, lease_token=lease_token,
+                reason="Control retained a child legality refusal",
+            )
         try:
             result = await self.dispatch_table()[resolve_node_execution_mode(node_config)](request)
         except ChildExecutionRefusedError as exc:
             return child_refused_outcome(binding, harness_id=harness.name,
-                                         lease_token=lease_token, error=exc)
+                                         lease_token=lease_token, reason=str(exc))
         report = await build_node_report(binding, result, self._report_builder)
         if self._verifier_runner is not None:
             report = await self._verifier_runner.verify(

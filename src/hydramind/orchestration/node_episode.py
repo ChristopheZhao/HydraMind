@@ -18,7 +18,6 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.harness.base import InvocationResult, ToolCall
 from hydramind.orchestration.execution_harness import (
-    ChildExecutionRefusedError,
     ExecutionEpisodeResult,
 )
 
@@ -97,6 +96,7 @@ def node_execution_outcome(
         harness_id=result.harness_id, lease_token=binding.lease_token, report=report,
         failure=failure, final_result=_final_result(report),
         model_invocations=result.model_invocations, tool_evidence=result.tool_evidence,
+        tool_permission_violations=result.tool_permission_violations,
         verifier_evidence=tuple(report.verifier_results), trace_event_refs=result.trace_event_refs,
         proposed_transitions=_proposed_transitions(report, failure),
         recovery_signals=_recovery_signals(failure),
@@ -108,16 +108,10 @@ def child_refused_outcome(
     *,
     harness_id: str,
     lease_token: str | None,
-    error: ChildExecutionRefusedError,
+    reason: str,
 ) -> ExecutionEpisodeOutcome:
-    """End the episode on a recorded child refusal with a FAIL proposal.
+    """Propose FAIL; mandatory Gate checks retain committed child legality facts."""
 
-    The refusal is an execution result, not a harness failure category: the
-    outcome carries no ``FailureCategory`` and the gate authorizes the FAIL
-    like any proposal, subject to the node's declared checks.
-    """
-
-    reason = str(error)
     report = AgentReport(
         node_key=request.node_key,
         agent_id=request.agent_role,

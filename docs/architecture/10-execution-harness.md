@@ -73,7 +73,8 @@ raw result live in
   messages, model route/hint/`max_tokens`, permitted tool specs, optional bound
   tool executor, and `AgentExecutionTrace` observation coordinates.
 - `ExecutionEpisodeResult` contains the final raw `InvocationResult`, harness
-  identity, model/tool evidence, and trace references. It contains no node
+  identity, model/tool evidence, typed tool-permission violations, and trace
+  references. It contains no node
   report, verifier result, or state transition.
 
 The request requires no `RuntimeSession`, workflow node, lease, or fake execution
@@ -90,6 +91,15 @@ harness calls `ModelProvider`, appends actual tool-call/result messages, emits
 execution evidence, and enforces its configured loop limit. Node tool execution
 is supplied by an Orchestration-bound callable that preserves Control effect
 identity, permission checks, and durable effect accounting.
+
+The default loop checks each returned tool batch before its executor or turn-limit
+branch. A batch containing an unpermitted call produces typed facts and no tool
+effects or repair invocation. The bound tool capability also checks its immutable
+permission set before effects, including when an injected harness invokes it
+directly. Its typed batch result separates tool results from permission facts;
+an injected harness must return these facts through the episode result contract.
+Node binding preserves them independently of a custom report builder. Gate
+composition evaluates them as legality facts; Control applies its existing route.
 
 `AgentNodeInvoker` composes node execution around the harness. After the Agent
 loop, `node_episode.py` binds the raw result to an `AgentReport`, and the node's

@@ -241,6 +241,10 @@ async def test_authoritative_harness_and_lease_modes_fail_closed() -> None:
 async def test_verification_failure_uses_verifier_evidence_not_report_error() -> None:
     service, _plane, session, execution = await _runtime()
     failed = VerifierResult(
+        session_id=session.id,
+        node_key="work",
+        execution_id=execution.id,
+        trace_id="trace-1",
         evaluator_ref="quality",
         evaluator_profile_ref="test.quality",
         evaluator_profile_version="1",

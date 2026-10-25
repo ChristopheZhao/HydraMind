@@ -22,6 +22,7 @@ from hydramind.observability import (
     redacted_tool_result_preview,
 )
 from hydramind.observability.event_details import EVENT_DETAIL_SCHEMA_VERSION
+from hydramind.orchestration.execution_harness import ToolRoundResult, check_tool_permissions
 from hydramind.tools.base import ToolContext, ToolExecutionMetadata
 
 
@@ -114,7 +115,6 @@ class AgentToolExecutor:
         trace_id: str,
         tool_calls: tuple[ToolCall, ...],
         round_no: int,
-        tools: list[ToolSpec],
         agent_role: str,
         tool_context: ToolContext,
         origin: dict[str, Any] | None,
@@ -133,17 +133,6 @@ class AgentToolExecutor:
                 **_origin_detail(origin),
             },
         )
-        allowed_names = {tool.name for tool in tools}
-        unauthorized = [
-            call.name
-            for call in tool_calls
-            if call.name not in allowed_names
-        ]
-        if unauthorized:
-            raise RuntimeError(
-                "unauthorized tool calls: "
-                f"{', '.join(sorted(set(unauthorized)))}"
-            )
         tool_results: list[ToolResultBlock] = []
         for call_index, call in enumerate(tool_calls):
             typed_metadata = self.tool_execution_metadata(
@@ -420,11 +409,16 @@ class BoundToolExecutor:
 
     async def __call__(
         self, tool_calls: tuple[ToolCall, ...], *, round_no: int,
-    ) -> tuple[ToolResultBlock, ...]:
-        return tuple(await self.executor.execute_tool_round(
+    ) -> ToolRoundResult:
+        violations = check_tool_permissions(
+            tool_calls, tools=self.tools, trace_id=self.trace_id, model_round_no=round_no - 1,
+        )
+        if violations:
+            return ToolRoundResult(tool_permission_violations=violations)
+        return ToolRoundResult(tool_results=tuple(await self.executor.execute_tool_round(
             session_id=self.session_id, node_key=self.node_key, execution_id=self.execution_id,
             trace_id=self.trace_id, tool_calls=tool_calls, round_no=round_no,
-            tools=list(self.tools), agent_role=self.agent_role,
+            agent_role=self.agent_role,
             tool_context=self.executor.tool_context_for(self.node_key, self.agent_role),
             origin=None, effect_request_redeliveries=self.redeliveries,
-        ))
+        )))

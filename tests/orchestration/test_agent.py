@@ -37,7 +37,7 @@ from hydramind.control import (
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateContract, GateRegistry
-from hydramind.harness.base import StopReason, ToolCall
+from hydramind.harness.base import StopReason, ToolCall, ToolSpec
 from hydramind.mas import AgentSpec, CollaborationProtocol, SharedWorkspace, TeamSpec
 from hydramind.memory import InMemoryMemoryStore, MemoryScope
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
@@ -574,7 +574,15 @@ async def test_unresolved_tool_calls_end_the_loop_without_failing() -> None:
             ScriptedTurn(content='{"final": true}'),
         ]
     )
-    agent, service = _wire(provider=backend)
+    class SearchTools:
+        def tools_for(self, node_key: str) -> list[ToolSpec]:
+            return [ToolSpec(name="search", description="search", input_schema={})] if node_key == "plan" else []
+
+    service = SessionService(InMemorySessionStore())
+    agent = OrchestratorAgent(
+        provider=backend, control=_control(service), workflow=_linear_blueprint(),
+        tool_provider=SearchTools(), max_tool_rounds=0,
+    )
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     decision = await agent.run_session(session.id)
 

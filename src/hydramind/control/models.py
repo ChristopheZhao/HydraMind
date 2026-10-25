@@ -269,6 +269,7 @@ class NodeAttempt(BaseModel):
 
     id: str = Field(default_factory=lambda: _new_id("att"))
     node_key: str
+    node_spec_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     harness_id: str = Field(min_length=1)
     lease_mode: ExecutionLeaseMode
     attempt_no: int = 1
