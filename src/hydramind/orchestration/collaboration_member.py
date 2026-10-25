@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from hydramind.control.session_durable_interactions import child_result_content
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -100,7 +101,7 @@ class NativeTeamMemberRunner:
                 member=member,
                 subagent_id=outcome.execution_id,
                 result=result,
-                summary=result.subagent_summary or result.content,
+                content=child_result_content(outcome),
                 drained_tool_calls=len(outcome.tool_evidence),
                 execution_harness=outcome.harness_id,
             ),
@@ -153,7 +154,7 @@ def member_result_payload(
     member: AgentSpec,
     subagent_id: str,
     result: InvocationResult,
-    summary: str,
+    content: str,
     drained_tool_calls: int,
     execution_harness: str,
 ) -> dict[str, Any]:
@@ -161,8 +162,10 @@ def member_result_payload(
         "agent_id": member.id,
         "role": member.role,
         "subagent_id": subagent_id,
-        "content": result.content,
-        "summary": summary,
+        # TEAM communication follows Control's committed content, while the
+        # SUBAGENT parent projection separately preserves complete report facts.
+        "content": content,
+        "summary": content,
         "model_id": result.model_id,
         "stop_reason": result.stop_reason.value,
         "tool_call_count": drained_tool_calls,
