@@ -28,7 +28,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from hydramind.memory.base import MemoryEntry, MemoryScope, MemoryStore
+from hydramind.memory.base import MemoryEntry, MemoryOrigin, MemoryScope, MemoryStore
 
 
 class MemoryWriteClass(StrEnum):
@@ -99,6 +99,7 @@ class MemoryWriteAuthority:
         write_class: MemoryWriteClass,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        origin: MemoryOrigin | None = None,
     ) -> MemoryEntry:
         """Authorize + durably append one runtime-influencing memory record.
 
@@ -139,6 +140,7 @@ class MemoryWriteAuthority:
                 key,
                 value,
                 metadata=merged,
+                origin=origin,
             )
         except Exception as exc:  # surface, do not swallow
             raise MemoryWriteError(

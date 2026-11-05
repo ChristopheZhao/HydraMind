@@ -40,6 +40,7 @@ async def test_store_memory_context_retriever_scans_explicit_scope_with_limit() 
                         scope=MemoryScope.WORKFLOW,
                         scope_id="article-workflow",
                         key_prefix="episode.",
+                        unattributed="business",
                         limit=1,
                     ),
                 ),

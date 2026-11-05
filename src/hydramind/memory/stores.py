@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from hydramind.memory.base import MemoryEntry, MemoryScope
+from hydramind.memory.base import MemoryEntry, MemoryOrigin, MemoryScope
 
 
 class InMemoryMemoryStore:
@@ -41,6 +41,7 @@ class InMemoryMemoryStore:
         value: Any,
         *,
         metadata: dict[str, Any] | None = None,
+        origin: MemoryOrigin | None = None,
     ) -> MemoryEntry:
         counter_key = (scope, scope_id, key)
         idx = self._append_counters.get(counter_key, 0)
@@ -52,6 +53,7 @@ class InMemoryMemoryStore:
             key=composite_key,
             value=value,
             metadata=metadata or {},
+            origin=origin,
         )
         await self.put(entry)
         return entry
@@ -133,6 +135,7 @@ class SqliteMemoryStore:
         value: Any,
         *,
         metadata: dict[str, Any] | None = None,
+        origin: MemoryOrigin | None = None,
     ) -> MemoryEntry:
         with self._connect() as conn:
             conn.execute("begin immediate")
@@ -157,6 +160,7 @@ class SqliteMemoryStore:
                     key=f"{key}.{idx}",
                     value=value,
                     metadata=metadata or {},
+                    origin=origin,
                 )
                 conn.execute(
                     """

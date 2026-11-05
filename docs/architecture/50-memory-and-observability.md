@@ -10,6 +10,12 @@ memory** (per-workflow scope, ephemeral) from long-term **episodic memory**
 (cross-session snapshots). HydraMind keeps the same shape but with pluggable
 stores and explicit scoping.
 
+Storage, retrieval, memory semantics and input eligibility have separate owners.
+`MemoryStore` owns persistence; scope-bound facades express caller memory use;
+orchestration selects the current context. Working memory can be persisted for
+recovery, and episodic memory does not require a vector store. Source categories
+below neither introduce new memory modes nor change existing scopes.
+
 ### Primitives
 
 ```python
@@ -26,7 +32,15 @@ class MemoryEntry(BaseModel):
     value: Any
     created_at: datetime
     metadata: dict[str, Any]
+    origin: MemoryOrigin | None
 ```
+
+`MemoryOrigin` is a frozen writer-supplied binding with a `kind` and optional
+`source_ref`. Its kinds are `business`, `episode_statistics`,
+`observation_message`, and `communication`. It lives outside arbitrary payload
+and metadata, and stores preserve it through `put`/`append`/`get`/`scan` and JSON
+round trips. It is an interface contract for trusted producers and extensions,
+not a signature or sandbox against malicious application code.
 
 ### Store Protocol
 
@@ -34,7 +48,7 @@ class MemoryEntry(BaseModel):
 class MemoryStore(Protocol):
     async def put(self, entry: MemoryEntry) -> None: ...
     async def get(self, scope, scope_id, key) -> MemoryEntry | None: ...
-    async def append(self, scope, scope_id, key, value, metadata=None) -> MemoryEntry: ...
+    async def append(self, scope, scope_id, key, value, *, metadata=None, origin=None) -> MemoryEntry: ...
     async def scan(self, scope, scope_id, *, key_prefix=None) -> list[MemoryEntry]: ...
     async def delete(self, scope, scope_id, key) -> None: ...
 ```
@@ -79,6 +93,9 @@ concrete backend directly in the runtime entrypoint.
 
 `AgentMemory(store, agent_id)` and `EpisodicMemory(store, workflow_name)`
 are thin facades that bind a scope/scope_id and offer ergonomic methods.
+Their write methods declare caller-provided business memory with a `business`
+origin; application code copying communication must preserve its actual origin
+rather than redeclare it as business memory.
 `AgentMemory` binds `MemoryScope.AGENT` to one agent identity (a team member id)
 so an agent's own turn history is recoverable independently of the flat session
 trajectory. Users can ignore the facades and talk to `MemoryStore` directly if
@@ -88,13 +105,52 @@ they prefer.
 writes compact episode summaries with `trace_id` / `execution_id` references,
 including an ordered who-acted-next `agent_turns` sequence reconstructed from the
 first-class agent/turn events. It does not store raw trajectory as memory and
-never mutates `RuntimeSession`.
+never mutates `RuntimeSession`. The projector binds `episode_statistics` to the
+terminal observation event; these summaries contain no message bodies.
 
 `AgentTurnMemoryObserver` is the opt-in production write path for
 `MemoryScope.AGENT`: on each `AGENT_MESSAGE_SENT` event it appends the acting
 agent's turn output under its agent id. Like the episode projector it is
 observe-only — it reads events and writes memory, never touching
-`RuntimeSession` or the control plane.
+`RuntimeSession` or the control plane. It binds `observation_message` to the
+source event. Its existing critical/PROMPT_AFFECTING write classification,
+versioning, idempotency and visible failures remain a write reliability
+contract; that classification does not authorize later prompt use.
+
+### Source admission into Agent context
+
+Control remains the authority for submitted communication, execution results
+and runtime state. Agents decide communication intent, planning and replanning;
+the Harness runs their general model/tool loop. Formal feedback uses existing
+Control readers and admitted context references. Memory introduces no relay,
+new communication authority or task-state ledger.
+
+Orchestration admits `business` and non-body `episode_statistics` records into
+explicitly configured memory queries. `observation_message` and `communication`
+records stay available for inspection but are excluded from memory prompt
+projection, including their metadata. Every main initial/revise and node
+default/role-template path rechecks retriever results before model input.
+Excluded items leave bounded reference/reason diagnostics in
+`MemoryContext.exclusions`; `as_prompt_payload()` omits those diagnostics.
+
+Existing records without `origin` remain in their stores. A caller can declare
+an explicitly selected legacy business source with
+`MemoryContextQuery(..., unattributed="business")`. The built-in store reader
+binds that current declaration to its projection, not to the persisted record.
+Known legacy agent-turn producer markers only exclude records; metadata, key
+names, payload shape and `memory://` addresses never grant eligibility.
+Undeclared records remain excluded. A business object's `content_preview`
+field, other actor name or historical session does not itself disqualify it.
+
+Trusted custom retrievers preserve truthful origins and select eligible records
+before applying each query's limit, retaining configured ordering. Final
+consumers validate origin and query membership and cap the global entry count;
+they preserve the retriever's selection order, including overlapping queries.
+An unbound custom result is excluded even when a query declares legacy business
+memory: only the store-backed reader applies that declaration. Final admission
+cannot recover eligible candidates omitted by a custom retriever. Read/write
+and Provider errors propagate under existing exception contracts rather than
+being converted to empty context or new Gate routes.
 
 ### What's NOT in memory's scope
 

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from hydramind.memory.base import MemoryEntry, MemoryScope, MemoryStore
+from hydramind.memory.base import (
+    MemoryEntry,
+    MemoryOrigin,
+    MemoryOriginKind,
+    MemoryScope,
+    MemoryStore,
+)
 
 
 class AgentMemory:
@@ -34,6 +40,7 @@ class AgentMemory:
                 key=key,
                 value=value,
                 metadata=metadata or {},
+                origin=MemoryOrigin(kind=MemoryOriginKind.BUSINESS),
             )
         )
 
@@ -53,6 +60,7 @@ class AgentMemory:
             key,
             value,
             metadata=metadata,
+            origin=MemoryOrigin(kind=MemoryOriginKind.BUSINESS),
         )
 
     async def scan(self, *, key_prefix: str | None = None) -> list[MemoryEntry]:
@@ -82,6 +90,7 @@ class EpisodicMemory:
                 key=key,
                 value=value,
                 metadata=metadata or {},
+                origin=MemoryOrigin(kind=MemoryOriginKind.BUSINESS),
             )
         )
 
@@ -102,6 +111,7 @@ class EpisodicMemory:
             f"episode.{session_id}",
             summary,
             metadata=metadata,
+            origin=MemoryOrigin(kind=MemoryOriginKind.BUSINESS),
         )
 
     async def recent_episodes(self, *, limit: int | None = None) -> list[MemoryEntry]:

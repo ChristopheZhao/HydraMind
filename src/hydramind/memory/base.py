@@ -18,6 +18,24 @@ class MemoryScope(StrEnum):
     GLOBAL = "global"      # visible across all workflows (use sparingly)
 
 
+class MemoryOriginKind(StrEnum):
+    """Producer-declared content category, independent of storage and scope."""
+
+    BUSINESS = "business"
+    EPISODE_STATISTICS = "episode_statistics"
+    OBSERVATION_MESSAGE = "observation_message"
+    COMMUNICATION = "communication"
+
+
+class MemoryOrigin(BaseModel):
+    """Source binding supplied by a trusted writer, not inferred from payload."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: MemoryOriginKind
+    source_ref: str | None = None
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -36,6 +54,7 @@ class MemoryEntry(BaseModel):
     value: Any
     created_at: datetime = Field(default_factory=_utc_now)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    origin: MemoryOrigin | None = None
 
 
 @runtime_checkable
@@ -56,6 +75,7 @@ class MemoryStore(Protocol):
         value: Any,
         *,
         metadata: dict[str, Any] | None = None,
+        origin: MemoryOrigin | None = None,
     ) -> MemoryEntry:
         """Store ``value`` under an auto-suffixed key so multiple ``append``
         calls with the same ``key`` preserve order (e.g. ``key.0`` ``key.1``)."""

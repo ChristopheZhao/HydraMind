@@ -459,6 +459,7 @@ async def test_goal_driven_executor_receives_opted_in_memory_context() -> None:
                         scope=MemoryScope.WORKFLOW,
                         scope_id="goal-memory-workflow",
                         key_prefix="episode.",
+                        unattributed="business",
                     ),
                 ),
             ),

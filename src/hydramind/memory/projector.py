@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from hydramind.memory.base import MemoryScope
+from hydramind.memory.base import MemoryOrigin, MemoryOriginKind, MemoryScope
 from hydramind.memory.ownership import MemoryWriteAuthority, MemoryWriteClass
 from hydramind.observability.event_details import (
     AgentMessageSentDetail,
@@ -27,21 +27,10 @@ _AGENT_TURN_KINDS = {
 
 
 class AgentTurnMemoryObserver:
-    """Observer that records each agent's turn output to ``MemoryScope.AGENT``.
-
-    The PRODUCTION write path for ``MemoryScope.AGENT`` (DEV-14): on an
-    ``AGENT_MESSAGE_SENT`` event (the agent's produced turn output) it appends
-    a per-agent record keyed by the event ``actor`` (the team member id), so an
-    agent's own turn history is recoverable independently of the flat session
-    trajectory.
-
-    This write is PROMPT_AFFECTING (S4a/F6): the record is read back into later
-    prompts via ``StoreMemoryContextRetriever`` → ``AgentPromptContextBuilder``.
-    It therefore goes through the control-owned ``MemoryWriteAuthority``
-    (versioned, durable append, raises on failure) and is marked ``critical``
-    so the emitter surfaces a write failure instead of swallowing it. It still
-    never touches ``RuntimeSession`` or the control plane — it owns memory state
-    only.
+    """Record per-agent observation previews with an explicit source binding.
+    The existing critical/PROMPT_AFFECTING write contract preserves durable
+    history and visible failures. It grants no prompt-input eligibility:
+    observation messages are excluded by orchestration's context admission.
     """
 
     #: Critical-observer marker read by the emitter; a failure surfaces.
@@ -83,6 +72,10 @@ class AgentTurnMemoryObserver:
                 "source": "observability_agent_turn_projection",
             },
             idempotency_key=idempotency_key,
+            origin=MemoryOrigin(
+                kind=MemoryOriginKind.OBSERVATION_MESSAGE,
+                source_ref=f"observation://{event.session_id}/{event.event_id}",
+            ),
         )
 
 
@@ -128,6 +121,10 @@ class EpisodeProjectorObserver:
                     "source": "observability_trace_projection",
                 },
                 idempotency_key=idempotency_key,
+                origin=MemoryOrigin(
+                    kind=MemoryOriginKind.EPISODE_STATISTICS,
+                    source_ref=f"observation://{event.session_id}/{event.event_id}",
+                ),
             )
             self._events_by_session.pop(event.session_id, None)
 

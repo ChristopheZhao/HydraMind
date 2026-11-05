@@ -212,6 +212,7 @@ class _RaisingMemoryStore(InMemoryMemoryStore):
         value: Any,
         *,
         metadata: dict[str, Any] | None = None,
+        origin=None,
     ):
         raise OSError("disk full")
 

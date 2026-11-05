@@ -12,6 +12,7 @@ from hydramind.orchestration.memory_context import (
     MemoryContextPolicy,
     MemoryContextRequest,
     MemoryContextRetriever,
+    admit_memory_context,
 )
 from hydramind.orchestration.prompts import PromptLibrary
 
@@ -83,18 +84,17 @@ class AgentPromptContextBuilder:
         if self._memory_retriever is None:
             return None
         policy = session_memory_context_policy(session)
-        if policy is None or not policy.enabled:
+        if policy is None or not policy.enabled or not policy.queries:
             return None
-        return await self._memory_retriever.retrieve(
-            MemoryContextRequest(
-                policy=policy,
-                purpose="executor.node_prompt",
-                workflow_name=session.workflow_name,
-                session_id=session.id,
-                node_key=node_key,
-                goal_objective=goal_objective(session),
-            )
+        request = MemoryContextRequest(
+            policy=policy,
+            purpose="executor.node_prompt",
+            workflow_name=session.workflow_name,
+            session_id=session.id,
+            node_key=node_key,
+            goal_objective=goal_objective(session),
         )
+        return admit_memory_context(await self._memory_retriever.retrieve(request), request)
 
 
 def upstream_context_json(

@@ -5,6 +5,8 @@ See ``docs/architecture/50-memory-and-observability.md`` §1.
 
 from hydramind.memory.base import (
     MemoryEntry,
+    MemoryOrigin,
+    MemoryOriginKind,
     MemoryScope,
     MemoryStore,
 )
@@ -29,6 +31,8 @@ __all__ = [
     "EpisodicMemory",
     "InMemoryMemoryStore",
     "MemoryEntry",
+    "MemoryOrigin",
+    "MemoryOriginKind",
     "MemoryScope",
     "MemoryStore",
     "MemoryWriteAuthority",

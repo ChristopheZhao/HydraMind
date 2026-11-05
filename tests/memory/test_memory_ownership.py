@@ -25,6 +25,7 @@ from hydramind.memory import (
     EpisodicMemory,
     InMemoryMemoryStore,
     MemoryEntry,
+    MemoryOrigin,
     MemoryScope,
     MemoryWriteAuthority,
     MemoryWriteClass,
@@ -76,6 +77,7 @@ class _RaisingMemoryStore(InMemoryMemoryStore):
         value: Any,
         *,
         metadata: dict[str, Any] | None = None,
+        origin: MemoryOrigin | None = None,
     ) -> MemoryEntry:
         raise OSError("disk full")
 
@@ -130,7 +132,7 @@ async def test_authority_rejects_telemetry_class() -> None:
 @pytest.mark.asyncio
 async def test_authority_raises_on_store_failure() -> None:
     authority = MemoryWriteAuthority(_RaisingMemoryStore())
-    with pytest.raises(MemoryWriteError):
+    with pytest.raises(MemoryWriteError) as raised:
         await authority.append(
             MemoryScope.AGENT,
             "writer",
@@ -138,6 +140,8 @@ async def test_authority_raises_on_store_failure() -> None:
             {},
             write_class=MemoryWriteClass.PROMPT_AFFECTING,
         )
+    assert isinstance(raised.value.__cause__, OSError)
+    assert str(raised.value.__cause__) == "disk full"
 
 
 def test_prompt_affecting_observers_are_marked_critical() -> None:
@@ -164,6 +168,7 @@ async def test_failing_prompt_affecting_memory_write_is_surfaced() -> None:
         await emitter.emit(_message_event())
 
     assert any(isinstance(f, MemoryWriteError) for f in excinfo.value.failures)
+    assert all(isinstance(f.__cause__, OSError) for f in excinfo.value.failures)
 
 
 @pytest.mark.asyncio

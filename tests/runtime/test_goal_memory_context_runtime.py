@@ -46,6 +46,7 @@ def _memory_goal() -> GoalSpec:
                     scope=MemoryScope.WORKFLOW,
                     scope_id="runtime-memory-goal",
                     key_prefix="episode.",
+                    unattributed="business",
                     limit=1,
                 ),
             ),

@@ -22,6 +22,7 @@ from hydramind.orchestration.memory_context import (
     MemoryContext,
     MemoryContextRequest,
     MemoryContextRetriever,
+    admit_memory_context,
 )
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
@@ -204,17 +205,17 @@ class ModelGoalPlanner:
             self._memory_retriever is None
             or policy is None
             or not policy.enabled
+            or not policy.queries
         ):
             return None
-        return await self._memory_retriever.retrieve(
-            MemoryContextRequest(
-                policy=policy,
-                purpose=purpose,
-                workflow_name=current_plan.name if current_plan is not None else None,
-                goal_objective=goal.objective,
-                current_plan_name=(
-                    current_plan.name if current_plan is not None else None
-                ),
-                feedback_refs=feedback,
-            )
+        request = MemoryContextRequest(
+            policy=policy,
+            purpose=purpose,
+            workflow_name=current_plan.name if current_plan is not None else None,
+            goal_objective=goal.objective,
+            current_plan_name=(
+                current_plan.name if current_plan is not None else None
+            ),
+            feedback_refs=feedback,
         )
+        return admit_memory_context(await self._memory_retriever.retrieve(request), request)

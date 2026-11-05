@@ -486,6 +486,7 @@ async def test_executor_prompt_receives_opted_in_memory_context() -> None:
                 scope=MemoryScope.WORKFLOW,
                 scope_id="linear",
                 key_prefix="episode.",
+                unattributed="business",
                 limit=1,
             ),
         ),

@@ -34,6 +34,7 @@ from hydramind.orchestration.graph import GraphCycleError, WorkflowGraph
 from hydramind.orchestration.memory_context import (
     MemoryContext,
     MemoryContextEntry,
+    MemoryContextExclusion,
     MemoryContextPolicy,
     MemoryContextQuery,
     MemoryContextRequest,
@@ -74,6 +75,7 @@ __all__ = [
     "GraphCycleError",
     "MemoryContext",
     "MemoryContextEntry",
+    "MemoryContextExclusion",
     "MemoryContextPolicy",
     "MemoryContextQuery",
     "MemoryContextRequest",

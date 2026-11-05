@@ -164,6 +164,7 @@ async def test_model_goal_planner_injects_opted_in_memory_context() -> None:
                     scope=MemoryScope.WORKFLOW,
                     scope_id="goal-research-report",
                     key_prefix="episode.",
+                    unattributed="business",
                     limit=1,
                 ),
             ),
