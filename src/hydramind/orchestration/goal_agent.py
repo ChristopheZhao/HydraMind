@@ -135,6 +135,9 @@ class GoalDrivenOrchestratorAgent:
         input_payload: dict[str, object] | None = None,
         metadata: dict[str, object] | None = None,
     ) -> RuntimeSession:
+        from hydramind.orchestration.recipe_planning import validate_recipe_sources
+
+        validate_recipe_sources(goal)
         if goal.quality_contract is not None:
             # A user declaration error is refused before any model call.
             validate_quality_proof_capability(goal.quality_contract)

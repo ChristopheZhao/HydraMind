@@ -26,24 +26,18 @@ class WorkflowRevisionSummary:
     requeued_node_keys: tuple[str, ...]
 
 
-def apply_workflow_revision(
-    session: RuntimeSession,
-    revision: WorkflowRevision,
-    *,
-    now: datetime,
-    transition_node: NodeTransition,
-    invalid_transition: InvalidTransition,
+def analyze_workflow_revision(
+    authoritative_blueprint: WorkflowBlueprint, revised_blueprint: WorkflowBlueprint,
 ) -> WorkflowRevisionSummary:
-    """Apply a workflow graph revision while preserving node history."""
+    """Compute the exact input invalidation set without mutating session state."""
 
-    authoritative_blueprint = session.workflow_blueprint
     current_keys = blueprint_keys(authoritative_blueprint)
-    revised_keys = blueprint_keys(revision.revised_blueprint)
+    revised_keys = blueprint_keys(revised_blueprint)
     changed_keys = {
         key
         for key in current_keys & revised_keys
         if authoritative_blueprint.node_spec(key)
-        != revision.revised_blueprint.node_spec(key)
+        != revised_blueprint.node_spec(key)
     }
     removed_keys = current_keys - revised_keys
     added_keys = revised_keys - current_keys
@@ -51,6 +45,29 @@ def apply_workflow_revision(
         changed_keys
         | descendant_keys(authoritative_blueprint, changed_keys | removed_keys)
     ) - removed_keys
+
+    return WorkflowRevisionSummary(
+        added_node_keys=tuple(sorted(added_keys)), removed_node_keys=tuple(sorted(removed_keys)),
+        changed_node_keys=tuple(sorted(changed_keys)), requeued_node_keys=tuple(sorted(requeue_keys)),
+    )
+
+
+def apply_workflow_revision(
+    session: RuntimeSession,
+    revision: WorkflowRevision,
+    *,
+    now: datetime,
+    transition_node: NodeTransition,
+    invalid_transition: InvalidTransition,
+    analysis: WorkflowRevisionSummary | None = None,
+) -> WorkflowRevisionSummary:
+    """Apply a workflow graph revision while preserving node history."""
+
+    summary = analysis or analyze_workflow_revision(session.workflow_blueprint, revision.revised_blueprint)
+    added_keys = set(summary.added_node_keys)
+    removed_keys = set(summary.removed_node_keys)
+    changed_keys = set(summary.changed_node_keys)
+    requeue_keys = set(summary.requeued_node_keys)
 
     for key in sorted(added_keys):
         if key in session.nodes:

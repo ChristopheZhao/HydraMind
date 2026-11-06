@@ -68,6 +68,11 @@ PLANNER_SYSTEM = (
     "and every team must state protocol.orchestration, mode, topology, aggregation "
     "and arbitration explicitly; omitted fields are not defaulted and make the plan "
     "unexecutable. "
+    "Use recipe_instances to instantiate a recipe supplied in goal.recipes by recipe_name "
+    "and explicit instance_id; entry_requires maps local entry keys to external dependencies. "
+    "Expanded member keys are instance_id/local_key. Recipe members and internal edges "
+    "cannot be revised or restarted; add only entry inputs or exit outputs. To cancel a "
+    "whole instance use cancel_recipe_instances, never remove its members individually. "
     "When revising, an empty delta means no change and never completes the session; "
     "set complete=true only when every task is completed and nothing else is needed, "
     "and list in result_nodes the key of every task whose output is the session result. "
@@ -84,6 +89,8 @@ PLANNER_SYSTEM = (
 _INITIAL_PLAN_RESPONSE_SHAPE: dict[str, Any] = {
     "name": "string",
     "rationale": "string",
+    "recipe_instances": [{"recipe_name": "user recipe name", "instance_id": "namespace without slash",
+                          "entry_requires": {"local_entry_key": ["external_task_key"]}}],
     "tasks": [
         {
             "key": "string",
@@ -127,6 +134,8 @@ _PLAN_DELTA_RESPONSE_SHAPE: dict[str, Any] = {
     "rationale": "string",
     "feedback_refs": ["feedback item or evidence ref"],
     "add_tasks": [],
+    "add_recipe_instances": [],
+    "cancel_recipe_instances": [],
     "update_tasks": [],
     "remove_task_keys": [],
     "complete": "boolean; true only when every task is done and no plan change is made",

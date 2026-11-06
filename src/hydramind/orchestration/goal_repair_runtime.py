@@ -225,6 +225,7 @@ class GoalDecisionRuntime:
                 delta.model_dump(mode="json", exclude={"metadata"})
             ),
             revision=revision,
+            cancel_recipe_instances=delta.cancel_recipe_instances,
             complete=complete,
             gate_id=gate.id if gate is not None else None,
             resolution=delta.resolution,

@@ -417,3 +417,30 @@ reasons are not fed back to the next round.
 | Hard-coded role-prompt strings | `PromptLibrary` config | External, versioned |
 | `agents/<role>.py` per role | `WorkflowNodeSpec.role` string lookup | Data-driven |
 | Decision graph in code | `WorkflowGraph` topological from blueprint | Declarative |
+
+### User recipe expansion (M2 prerequisite)
+
+`GoalSpec.recipes` contains user-declared `WorkflowBlueprint` values keyed by
+blueprint name. Main selects them using `PlanRecipeInstance(recipe_name,
+instance_id, entry_requires)`. Initial JSON uses `recipe_instances`; revision JSON
+uses `add_recipe_instances` and `cancel_recipe_instances`. `entry_requires` maps
+local entry keys to explicit external task keys. Expanded keys use
+`instance_id/local_key`; instance ids contain no slash.
+
+`ExecutionPlan.tasks` contains the expanded leaf tasks and `recipe_instances`
+contains their typed Control bindings. The expander changes only node keys,
+internal dependency keys and explicitly supplied entry inputs. It preserves node
+order, leaf TaskContract, tools, execution mode and gate policy. Recipe nodes are
+DIRECT or SUBAGENT leaves with the normal canonical task encoding; nested teams
+are refused. Goal-level artifact/quality ownership must already be explicit in
+its leaf contract. A recipe marker is never inserted into node config, so the
+expanded blueprint digest equals equivalent manually declared nodes.
+
+The planner still uses the existing main Agent Harness and admitted decision
+rounds. Control checks source fidelity, old bindings and real invalidation at the
+commit boundary, including direct API submissions. A refused main rewrite
+consumes its reserved round and creates no business revision. Expanded workers
+retain their ordinary model/tool/observation loops, effect/lease bindings,
+source visibility and authoritative feedback, including after SQLite rebuild.
+This prerequisite does not retire the existing autonomous TEAM hub, close O6 or
+complete the broader M2 coordination migration or M3 substrate work.

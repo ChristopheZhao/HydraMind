@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -10,6 +11,7 @@ from hydramind.control import (
     GoalArtifactQualityContract,
     GoalWorkflowProposal,
     NodeResolution,
+    RecipeInstanceBinding,
     RuntimeSession,
     TaskContract,
     WorkflowBlueprint,
@@ -197,6 +199,16 @@ class PlanTaskSpec(BaseModel):
         )
 
 
+class PlanRecipeInstance(BaseModel):
+    """An explicit main choice to instantiate one user recipe."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    recipe_name: str = Field(min_length=1)
+    instance_id: str = Field(min_length=1, pattern=r"^[^/]+$")
+    entry_requires: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+
+
 class GoalSpec(BaseModel):
     """User-facing goal input for dynamic MAS execution."""
 
@@ -211,6 +223,7 @@ class GoalSpec(BaseModel):
     agents: tuple[AgentSpec, ...] = ()
     teams: tuple[TeamSpec, ...] = ()
     suggested_tasks: tuple[PlanTaskSpec, ...] = ()
+    recipes: tuple[WorkflowBlueprint, ...] = ()
     memory_context: MemoryContextPolicy | None = None
     quality_contract: GoalArtifactQualityContract | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -236,6 +249,7 @@ class ExecutionPlan(BaseModel):
     name: str
     goal: GoalSpec
     tasks: tuple[PlanTaskSpec, ...]
+    recipe_instances: tuple[RecipeInstanceBinding, ...] = ()
     version: str = "1"
     rationale: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -252,6 +266,7 @@ class ExecutionPlan(BaseModel):
         return GoalWorkflowProposal(
             goal=admitted.goal.model_dump(mode="json"),
             blueprint=admitted.to_blueprint(),
+            recipe_instances=admitted.recipe_instances,
             plan_annotations={
                 "rationale": admitted.rationale,
                 "metadata": admitted.metadata,
@@ -265,6 +280,7 @@ class ExecutionPlan(BaseModel):
         goal: GoalSpec,
         blueprint: WorkflowBlueprint,
         plan_annotations: dict[str, Any],
+        recipe_instances: tuple[RecipeInstanceBinding, ...] = (),
     ) -> ExecutionPlan:
         unknown = sorted(set(plan_annotations).difference({"rationale", "metadata"}))
         if unknown:
@@ -283,6 +299,7 @@ class ExecutionPlan(BaseModel):
                     PlanTaskSpec.from_workflow_node(node)
                     for node in blueprint.nodes
                 ),
+                recipe_instances=recipe_instances,
                 version=blueprint.version,
                 rationale=rationale,
                 metadata=metadata,
@@ -290,7 +307,15 @@ class ExecutionPlan(BaseModel):
         )
 
     def apply_delta(self, delta: PlanDelta) -> ExecutionPlan:
-        tasks_by_key = {task.key: task for task in self.tasks}
+        from hydramind.orchestration.recipe_planning import expand_recipe_instances
+
+        cancelled = set(delta.cancel_recipe_instances)
+        known = {binding.instance_id for binding in self.recipe_instances}
+        if len(cancelled) != len(delta.cancel_recipe_instances) or cancelled - known:
+            raise PlannerOutputError("cancel_recipe_instances must name distinct existing instances")
+        removed_members = {key for binding in self.recipe_instances
+                           if binding.instance_id in cancelled for key in binding.node_keys}
+        tasks_by_key = {task.key: task for task in self.tasks if task.key not in removed_members}
         for key in delta.remove_task_keys:
             if key not in tasks_by_key:
                 raise PlannerOutputError(f"cannot remove unknown task {key!r}")
@@ -303,8 +328,19 @@ class ExecutionPlan(BaseModel):
             if task.key in tasks_by_key:
                 raise PlannerOutputError(f"cannot add duplicate task {task.key!r}")
             tasks_by_key[task.key] = task
+        try:
+            recipe_tasks, new_bindings = expand_recipe_instances(self.goal, delta.add_recipe_instances)
+        except WorkflowAdmissionError as exc:
+            raise PlannerOutputError(str(exc)) from exc
+        for task in recipe_tasks:
+            if task.key in tasks_by_key:
+                raise PlannerOutputError(f"cannot add duplicate task {task.key!r}")
+            tasks_by_key[task.key] = task
+        bindings = tuple(binding for binding in self.recipe_instances
+                         if binding.instance_id not in cancelled) + new_bindings
         ordered_keys = [task.key for task in self.tasks if task.key in tasks_by_key]
         ordered_keys.extend(task.key for task in delta.add_tasks)
+        ordered_keys.extend(task.key for task in recipe_tasks)
         updated_tasks = tuple(tasks_by_key[key] for key in ordered_keys)
         metadata = dict(self.metadata)
         if delta.rationale:
@@ -317,7 +353,7 @@ class ExecutionPlan(BaseModel):
             # is malformed output, not a defect.
             validate_requires(updated_tasks)
             return admit_goal_plan(
-                self.model_copy(update={"tasks": updated_tasks, "metadata": metadata})
+                self.model_copy(update={"tasks": updated_tasks, "metadata": metadata, "recipe_instances": bindings})
             )
         except WorkflowAdmissionError as exc:
             raise PlannerOutputError(str(exc)) from exc
@@ -333,9 +369,10 @@ def recover_goal_execution_plan(session: RuntimeSession) -> ExecutionPlan:
             f"session {session.id} authoritative workflow digest is invalid"
         )
     return ExecutionPlan.from_goal_workflow(
-        goal=GoalSpec.model_validate(session.goal),
+        goal=GoalSpec.model_validate_json(json.dumps(session.goal)),
         blueprint=session.workflow_blueprint,
         plan_annotations=session.goal_plan_annotations,
+        recipe_instances=session.recipe_instances,
     )
 
 
@@ -343,7 +380,7 @@ def validate_goal_workflow_proposal(proposal: GoalWorkflowProposal) -> None:
     """Canonically admit the opaque goal/workflow unit received by Control."""
 
     try:
-        goal = GoalSpec.model_validate(proposal.goal)
+        goal = GoalSpec.model_validate_json(json.dumps(proposal.goal))
     except ValidationError as exc:
         raise WorkflowAdmissionError(f"goal is invalid: {exc}") from exc
     if goal.required_tools:
@@ -356,6 +393,7 @@ def validate_goal_workflow_proposal(proposal: GoalWorkflowProposal) -> None:
             goal=goal,
             blueprint=proposal.blueprint,
             plan_annotations=proposal.plan_annotations,
+            recipe_instances=proposal.recipe_instances,
         )
     except ValidationError as exc:
         raise WorkflowAdmissionError(f"goal workflow is invalid: {exc}") from exc
@@ -373,6 +411,8 @@ class PlanDelta(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     add_tasks: tuple[PlanTaskSpec, ...] = ()
+    add_recipe_instances: tuple[PlanRecipeInstance, ...] = ()
+    cancel_recipe_instances: tuple[str, ...] = ()
     remove_task_keys: tuple[str, ...] = ()
     update_tasks: tuple[PlanTaskSpec, ...] = ()
     rationale: str = ""
@@ -385,7 +425,8 @@ class PlanDelta(BaseModel):
 
     @property
     def has_changes(self) -> bool:
-        return bool(self.add_tasks or self.update_tasks or self.remove_task_keys)
+        return bool(self.add_tasks or self.update_tasks or self.remove_task_keys
+                    or self.add_recipe_instances or self.cancel_recipe_instances)
 
 
 class PlannerProvider(Protocol):
@@ -411,6 +452,13 @@ def admit_goal_plan(
 ) -> ExecutionPlan:
     """Canonically admit one untrusted goal plan before factory or Control use."""
 
+    from hydramind.orchestration.recipe_planning import (
+        validate_recipe_expansion,
+        validate_recipe_sources,
+    )
+
+    validate_recipe_sources(plan.goal)
+    validate_recipe_expansion(plan.goal, plan.to_blueprint(), plan.recipe_instances)
     if expected_goal is not None and plan.goal != expected_goal:
         raise WorkflowAdmissionError("planner plan goal does not match the submitted goal")
     keys = [task.key for task in plan.tasks]
@@ -425,6 +473,7 @@ def admit_goal_plan(
                 f"task {task.key!r} uses undeclared tool(s): {unknown}"
             )
     admitted = with_goal_quality_contract(with_goal_expected_artifacts(plan))
+    validate_recipe_expansion(admitted.goal, admitted.to_blueprint(), admitted.recipe_instances)
     validate_workflow_blueprint(admitted.to_blueprint())
     return admitted
 

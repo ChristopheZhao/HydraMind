@@ -320,3 +320,29 @@ These are checked by tests and enforced by code review:
 | `WorkflowSession` ORM model | `RuntimeSession` Pydantic model | Faithful field translation |
 | `DEFAULT_NODE_BLUEPRINT` constant | `WorkflowBlueprint` external config | Required parameter |
 | `AudioDeliveryGateEvaluator` | (lives in `examples/short_video/` after S6) | Out of framework |
+
+### Admitted recipe instances
+
+A goal may supply named `WorkflowBlueprint` recipes. Main chooses an explicit
+instance; pure expansion preserves each leaf's declared contract and tools.
+`RecipeInstanceBinding` records its namespace, members, entries and exits alongside
+the blueprint in the existing `GoalWorkflowProposal` / `RuntimeSession` commit.
+It is separate from both task `assignment_id` and execution identity and is not
+part of the blueprint digest.
+
+Control validates old bindings before any decision mutation. A new proposal
+cannot remove a binding, rewrite internal nodes, or restart an executed member.
+Entry inputs may be added and consumers may depend on exits. Shared revision
+analysis also detects indirect invalidation through external ancestors. A wholly
+unstarted instance can receive legal dependencies without fictitious internal
+requeue records or renewed task identities; a started instance cannot be replayed
+by a main revision. Ordinary same-task crash/lease recovery and human route
+permissions keep their existing semantics.
+
+Main cancels a whole instance with `cancel_recipe_instances`; Control commits its
+removal and the named cancellation fact atomically while retaining node, attempt
+and effect history. An already-admitted REPLACE may cancel its current stopped
+member's whole instance; other active members cannot be interrupted. Admitted and
+cancelled namespaces cannot be reused as new instances or ordinary replacement
+tasks. Storage errors propagate; no automatic cancellation, retry or new instance
+is synthesized.

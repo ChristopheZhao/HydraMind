@@ -11,6 +11,7 @@ import hydramind.control.session_execution as execution_bookkeeping
 from hydramind.control.models import (
     EffectiveExecutionProfile,
     NodeState,
+    RecipeInstanceBinding,
     RuntimeSession,
     WorkflowBlueprint,
 )
@@ -40,6 +41,7 @@ def create_runtime_session(
     effective_execution_profile: EffectiveExecutionProfile | None = None,
     goal: dict[str, Any] | None = None,
     goal_plan_annotations: dict[str, Any] | None = None,
+    recipe_instances: tuple[RecipeInstanceBinding, ...] = (),
 ) -> RuntimeSession:
     nodes = {node.key: NodeState(key=node.key, assignment_id=assignment_id)
              for node in blueprint.nodes}
@@ -52,6 +54,7 @@ def create_runtime_session(
         effective_execution_profile=effective_execution_profile,
         goal=goal,
         goal_plan_annotations=goal_plan_annotations or {},
+        recipe_instances=recipe_instances,
         nodes=nodes,
         input_payload=input_payload or {},
         metadata=metadata or {},

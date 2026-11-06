@@ -17,6 +17,7 @@ from hydramind.orchestration.planning_contracts import (
     GoalSpec,
     PlanDelta,
     PlannerOutputError,
+    PlanRecipeInstance,
     PlanTaskSpec,
     admit_goal_plan,
 )
@@ -63,9 +64,18 @@ def execution_plan_from_payload(
     goal: GoalSpec,
 ) -> ExecutionPlan:
     raw_tasks = payload.get("tasks")
-    if not isinstance(raw_tasks, list) or not raw_tasks:
+    if not isinstance(raw_tasks, list):
         raise PlannerOutputError("planner response must include a non-empty tasks list")
     tasks = tuple(task_from_payload(item, goal=goal) for item in raw_tasks)
+    try:
+        from hydramind.orchestration.recipe_planning import expand_recipe_instances
+
+        recipe_tasks, bindings = expand_recipe_instances(goal, _recipe_requests(payload.get("recipe_instances")))
+        tasks += recipe_tasks
+    except (ValidationError, WorkflowAdmissionError) as exc:
+        raise PlannerOutputError(str(exc)) from exc
+    if not tasks:
+        raise PlannerOutputError("planner response must include non-empty tasks or recipe_instances")
     name = _optional_string(payload.get("name"), owner="planner plan name")
     rationale = _optional_string(
         payload.get("rationale"), owner="planner plan rationale"
@@ -76,6 +86,7 @@ def execution_plan_from_payload(
                 name=name or plan_name(goal.objective),
                 goal=goal,
                 tasks=tasks,
+                recipe_instances=bindings,
                 rationale=rationale or "model planner",
                 metadata={"planner": "model"},
             ),
@@ -107,6 +118,8 @@ def plan_delta_from_payload(
     try:
         return PlanDelta(
             add_tasks=add_tasks,
+            add_recipe_instances=_recipe_requests(payload.get("add_recipe_instances")),
+            cancel_recipe_instances=string_tuple(payload.get("cancel_recipe_instances")),
             update_tasks=update_tasks,
             remove_task_keys=remove_task_keys,
             rationale=rationale,
@@ -118,6 +131,17 @@ def plan_delta_from_payload(
         )
     except ValidationError as exc:
         raise PlannerOutputError(f"planner delta is invalid: {exc}") from exc
+
+
+def _recipe_requests(raw: Any) -> tuple[PlanRecipeInstance, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise PlannerOutputError("recipe_instances must be an array")
+    try:
+        return tuple(PlanRecipeInstance.model_validate(item) for item in raw)
+    except ValidationError as exc:
+        raise PlannerOutputError(f"invalid recipe instance: {exc}") from exc
 
 
 def _optional_bool(raw: Any, *, owner: str) -> bool:

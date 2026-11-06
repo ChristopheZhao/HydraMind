@@ -498,6 +498,18 @@ class IdempotencyRecord(BaseModel):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
+class RecipeInstanceBinding(BaseModel):
+    """Control-persisted membership of one explicitly instantiated recipe."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    recipe_name: str = Field(min_length=1)
+    instance_id: str = Field(min_length=1)
+    node_keys: tuple[str, ...]
+    entry_keys: tuple[str, ...]
+    exit_keys: tuple[str, ...]
+
+
 class DecisionFact(BaseModel):
     """Durable session-level record of one applied decision (ADR-0015 D3).
 
@@ -526,6 +538,7 @@ class DecisionFact(BaseModel):
     node_key: str | None = None
     resolution: NodeResolution | None = None
     accepted_checks: tuple[str, ...] = ()
+    cancel_recipe_instances: tuple[str, ...] = ()
     reason: str = ""
     decided_at: datetime = Field(default_factory=_utc_now)
 
@@ -564,6 +577,7 @@ class RuntimeSession(BaseModel):
     effective_execution_profile: EffectiveExecutionProfile | None = None
     goal: dict[str, Any] | None = None
     goal_plan_annotations: dict[str, Any] = Field(default_factory=dict)
+    recipe_instances: tuple[RecipeInstanceBinding, ...] = ()
     version: int = 0
     status: SessionStatus = SessionStatus.QUEUED
     nodes: dict[str, NodeState] = Field(default_factory=dict)
@@ -667,6 +681,7 @@ class GoalWorkflowProposal(BaseModel):
     goal: dict[str, Any]
     blueprint: WorkflowBlueprint
     plan_annotations: dict[str, Any] = Field(default_factory=dict)
+    recipe_instances: tuple[RecipeInstanceBinding, ...] = ()
 
 
 class OrchestratorDecision(BaseModel):
@@ -683,6 +698,7 @@ class OrchestratorDecision(BaseModel):
     expected_base_digest: str
     delta_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     revision: GoalWorkflowProposal | None = None
+    cancel_recipe_instances: tuple[str, ...] = ()
     complete: SessionTransitionProposal | None = None
     gate_id: str | None = None
     resolution: NodeResolution | None = None

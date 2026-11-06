@@ -4,6 +4,7 @@ See ``docs/architecture/20-control-plane.md``. Public surface:
 
     Data models:
         RuntimeSession, NodeState, NodeExecution, NodeAttempt, Gate, DecisionFact,
+        RecipeInstanceBinding,
         ToolExecution, AgentReport, TransitionAuthorization, TaskContract,
         VerifierResult, FeedbackRecord,
         GoalArtifactQualityContract, InteractionLogEventKind, InteractionLogRecord,
@@ -92,6 +93,7 @@ from hydramind.control.models import (
     NodeExecution,
     NodeState,
     OrchestratorDecision,
+    RecipeInstanceBinding,
     RuntimeSession,
     TaskContract,
     ToolExecution,
@@ -193,6 +195,7 @@ __all__ = [
     "OrchestratorDecisionTrigger",
     "ProposedStateTransition",
     "ProposedTransitionKind",
+    "RecipeInstanceBinding",
     "RecoveredDurableTurn",
     "RecoverySignal",
     "RecoverySignalKind",

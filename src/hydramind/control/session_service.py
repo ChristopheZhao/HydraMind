@@ -75,6 +75,7 @@ from hydramind.control.models import (
     NodeAttempt,
     NodeState,
     OrchestratorDecision,
+    RecipeInstanceBinding,
     RuntimeSession,
     SessionTransitionCommit,
     TransitionAuthorization,
@@ -84,6 +85,7 @@ from hydramind.control.models import (
     WorkflowRevision,
     new_decision_id,
 )
+from hydramind.control.recipe_instances import admit_recipe_revision, validate_recipe_bindings
 from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.session_gates import GateNotFoundError
 from hydramind.control.states import (
@@ -255,6 +257,7 @@ class SessionService:
             effective_execution_profile=effective_execution_profile,
             goal=proposal.goal,
             goal_plan_annotations=proposal.plan_annotations,
+            recipe_instances=proposal.recipe_instances,
             initial_plan=proposal,
         )
 
@@ -269,8 +272,10 @@ class SessionService:
         goal: dict[str, Any] | None = None,
         goal_plan_annotations: dict[str, Any] | None = None,
         initial_plan: GoalWorkflowProposal | None = None,
+        recipe_instances: tuple[RecipeInstanceBinding, ...] = (),
     ) -> RuntimeSession:
         validate_workflow_blueprint(blueprint)
+        validate_recipe_bindings(blueprint, recipe_instances)
         initial_decision_id = new_decision_id() if initial_plan is not None else None
         session = session_lifecycle.create_runtime_session(
             blueprint,
@@ -281,6 +286,7 @@ class SessionService:
             effective_execution_profile=effective_execution_profile,
             goal=goal,
             goal_plan_annotations=goal_plan_annotations,
+            recipe_instances=recipe_instances,
         )
         if initial_plan is not None:
             assert initial_decision_id is not None
@@ -396,6 +402,7 @@ class SessionService:
         revision: WorkflowRevision,
         *,
         goal_plan_annotations: dict[str, Any] | None = None,
+        analysis: workflow_bookkeeping.WorkflowRevisionSummary | None = None,
     ) -> workflow_bookkeeping.WorkflowRevisionSummary:
         self._validate_revision_base(session, revision.expected_base_digest)
         summary = workflow_bookkeeping.apply_workflow_revision(
@@ -404,6 +411,7 @@ class SessionService:
             now=_now(),
             transition_node=self._node_transition,
             invalid_transition=self._raise_invalid_transition,
+            analysis=analysis,
         )
         session.workflow_blueprint = revision.revised_blueprint
         session.workflow_digest = workflow_blueprint_digest(revision.revised_blueprint)
@@ -1545,6 +1553,20 @@ class SessionService:
             )
         now = _now()
         applied = decision_bookkeeping.admit_decision(session, decision)
+        if decision.revision is not None:
+            admission = self._goal_workflow_admission
+            if admission is None:
+                raise ValueError("goal workflow admission is not configured")
+            try:
+                admission(decision.revision)
+                validate_workflow_blueprint(decision.revision.blueprint)
+            except WorkflowAdmissionError as exc:
+                raise DecisionRefusedError(str(exc)) from exc
+            if decision.revision.goal != session.goal:
+                raise DecisionRefusedError(
+                    "orchestrator revision cannot change the session goal"
+                )
+        recipe_analysis = admit_recipe_revision(session, decision)
         decision_id = new_decision_id()
         renewed_keys: set[str] = set()
         gate_node: NodeState | None = None
@@ -1568,18 +1590,6 @@ class SessionService:
             if decision.resolution in {NodeResolution.REDO, NodeResolution.REPLACE}:
                 renewed_keys.add(gate_node.key)
         if decision.revision is not None:
-            admission = self._goal_workflow_admission
-            if admission is None:
-                raise ValueError("goal workflow admission is not configured")
-            try:
-                admission(decision.revision)
-                validate_workflow_blueprint(decision.revision.blueprint)
-            except WorkflowAdmissionError as exc:
-                raise DecisionRefusedError(str(exc)) from exc
-            if decision.revision.goal != session.goal:
-                raise DecisionRefusedError(
-                    "orchestrator revision cannot change the session goal"
-                )
             revision_summary = self._apply_workflow_revision(
                 session,
                 WorkflowRevision(
@@ -1589,7 +1599,9 @@ class SessionService:
                     feedback_refs=decision.feedback_refs,
                 ),
                 goal_plan_annotations=decision.revision.plan_annotations,
+                analysis=recipe_analysis,
             )
+            session.recipe_instances = decision.revision.recipe_instances
             renewed_keys.update(revision_summary.added_node_keys)
             renewed_keys.update(revision_summary.requeued_node_keys)
         decision_bookkeeping.check_resolution_effect(session, decision)

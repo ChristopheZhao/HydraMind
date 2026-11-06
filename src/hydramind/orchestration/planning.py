@@ -31,6 +31,7 @@ from hydramind.orchestration.planning_contracts import (
     PlanDelta,
     PlannerOutputError,
     PlannerProvider,
+    PlanRecipeInstance,
     PlanTaskSpec,
 )
 from hydramind.orchestration.planning_payloads import (
@@ -61,6 +62,7 @@ __all__ = [
     "ModelGoalPlanner",
     "NodeExecutionMode",
     "PlanDelta",
+    "PlanRecipeInstance",
     "PlanTaskSpec",
     "PlannerProvider",
 ]

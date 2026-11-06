@@ -48,6 +48,7 @@ from hydramind.orchestration.planning import (
     NodeExecutionMode,
     PlanDelta,
     PlannerProvider,
+    PlanRecipeInstance,
     PlanTaskSpec,
 )
 from hydramind.orchestration.prompts import (
@@ -84,6 +85,7 @@ __all__ = [
     "NodeExecutionMode",
     "OrchestratorAgent",
     "PlanDelta",
+    "PlanRecipeInstance",
     "PlanTaskSpec",
     "PlannerProvider",
     "PromptLibrary",

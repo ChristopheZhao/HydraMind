@@ -190,7 +190,7 @@ def admit_decision(
     if decision.expected_base_digest != session.workflow_digest:
         raise DecisionRefusedError("decision base workflow is stale")
     if decision.complete is not None:
-        if decision.revision is not None:
+        if decision.revision is not None or decision.cancel_recipe_instances:
             raise DecisionRefusedError("complete cannot carry a plan change")
         if decision.trigger not in _COMPLETION_TRIGGERS:
             raise DecisionRefusedError(
@@ -343,6 +343,7 @@ def record_fact(
         node_key=node_key,
         resolution=decision.resolution,
         accepted_checks=decision.accepted_checks,
+        cancel_recipe_instances=decision.cancel_recipe_instances,
         reason=decision.reason,
         decided_at=now,
     )
