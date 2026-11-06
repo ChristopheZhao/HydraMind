@@ -41,12 +41,7 @@ from hydramind.testing import MockProvider, ScriptedTurn
 from tests.gate_facts import FixedFactEvaluator
 from tests.orchestration.plan001_wp0r_support import (
     NODE_KEY,
-    TEAM_AUTONOMOUS,
     WORKER_A,
-    assignment,
-    blueprint,
-    hub_team,
-    open_hub_session,
 )
 from tests.orchestration.test_goal_repair_runtime import (
     _DIGEST,
@@ -285,16 +280,27 @@ async def test_r5a_admits_no_human_decision(resolution: NodeResolution) -> None:
 @pytest.mark.asyncio
 async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_refused_child_adapter(monkeypatch)
-    hub = await open_hub_session(
-        hub_team(TEAM_AUTONOMOUS), orchestration=SessionOrchestration.AUTONOMOUS
+    from hydramind.control import (
+        BUILTIN_NO_GATE_POLICY,
+        GoalWorkflowProposal,
+        WorkflowBlueprint,
+        WorkflowNodeSpec,
     )
-    agent = OrchestratorAgent(
-        MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
-        hub.control,
-        blueprint(hub.team),
+    from tests.goal_control import goal_execution_profile
+    from tests.orchestration.plan001_wp0r_support import gate_fn
+    workflow = WorkflowBlueprint(name="single-child-r5a", nodes=(WorkflowNodeSpec(
+        key=NODE_KEY, role=WORKER_A, gate_policy=BUILTIN_NO_GATE_POLICY, config={"execution_mode": "subagent"},
+    ),))
+    service = SessionService(InMemorySessionStore(), goal_workflow_admission=lambda _: None)
+    control = ControlPlane(service, gate_fn=gate_fn())
+    session = await service.create_goal_session(
+        GoalWorkflowProposal(goal={"objective": "single child failure"}, blueprint=workflow),
+        orchestration=SessionOrchestration.AUTONOMOUS,
+        effective_execution_profile=goal_execution_profile(),
     )
+    agent = OrchestratorAgent(MockProvider(scripted=[ScriptedTurn(content="child attempted")]), control, workflow)
     queue = InMemoryQueueAdapter(max_delivery_attempts=3)
-    await queue.enqueue(hub.session_id)
+    await queue.enqueue(session.id)
     host = QueueExecutionHost(queue=queue, orchestrator=agent, worker_id="worker-1")
 
     first = await host.run_once(timeout=0)
@@ -302,7 +308,7 @@ async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a(monk
     assert first.delivery_action is WorkerDeliveryAction.ACK
     assert first.decision_kind == RuntimeDecisionKind.AWAIT_GATE.value
     assert await queue.dead_letters() == ()
-    stored = await hub.service.get_session(hub.session_id)
+    stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.WAITING_GATE
     node = stored.nodes[NODE_KEY]
     assert node.status is NodeStatus.PENDING_GATE

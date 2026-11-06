@@ -21,7 +21,6 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
-from hydramind.control.interaction_state import durable_interaction_id, durable_message_id
 from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import (
@@ -46,7 +45,8 @@ from hydramind.memory import (
     MemoryScope,
     MemoryWriteAuthority,
 )
-from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind
+from hydramind.observability import Emitter, ListObserver, ObservationEvent, ObservationEventKind
+from hydramind.orchestration import GoalSpec
 from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
@@ -54,7 +54,8 @@ from hydramind.orchestration.collaboration import (
 )
 from hydramind.orchestration.collaboration_logging import NativeTeamInteractionLogger
 from hydramind.orchestration.collaboration_team import NativeTeamExecutor
-from tests.orchestration.plan001_wp0r_support import assignment, conclude
+from tests.main_assignment_support import add, conclude_main, main_agent, model_roles, plan, visible
+from tests.orchestration.plan001_wp0r_support import assignment
 
 
 class _RecordingHarness(ModelProvider):
@@ -150,6 +151,7 @@ class _SeedRecordingHarness(ModelProvider):
     def context_limit(self, role: str | None = None) -> int:
         del role
         return 10_000
+
 
 
 def _parsed(content: str) -> Any:
@@ -451,29 +453,19 @@ async def test_interaction_log_records_bounded_message_preview() -> None:
 
 @pytest.mark.asyncio
 async def test_autonomous_orchestration_emits_handoff_to_the_orchestrator() -> None:
-    # Autonomous orchestration (ADR-0013): control returns to the orchestrator's
-    # own turn -> AGENT_HANDOFF, attributed to the reserved orchestrator actor.
-    # The orchestrator acts first and again after the assigned sub-agent
-    # returns, so a handoff is emitted for each orchestrator turn. Its scripted
-    # lines are keyed by the node role ("coordinator" in the wired request).
-    events = await _collect_team_events(
-        "autonomous",
-        members=(
-            AgentSpec(id="writer", role="writer"),
-            AgentSpec(id="helper", role="helper"),
-        ),
-        protocol={
-            "orchestration": "autonomous",
-            "topology": "broadcast",
-            "aggregation": "coordinator_summary",
-        },
-        script={"coordinator": [assignment("writer"), conclude("done")]},
-    )
-    handoffs = [e for e in events if e.kind is ObservationEventKind.AGENT_HANDOFF]
-    assert [e.actor for e in handoffs] == [ORCHESTRATOR_ACTOR_ID, ORCHESTRATOR_ACTOR_ID]
-    assert [e.detail["handoff"] for e in handoffs] == ["orchestrator", "orchestrator"]
-    turns = [e for e in events if e.kind is ObservationEventKind.AGENT_TURN_STARTED]
-    assert [e.actor for e in turns] == [ORCHESTRATOR_ACTOR_ID, "writer", ORCHESTRATOR_ACTOR_ID]
+    observer = ListObserver()
+    run = main_agent([plan("writer"), "worker return", conclude_main("first")], emitter=Emitter([observer]))
+    session = await run.agent.start_goal(GoalSpec(objective="Main is the only coordinator"))
+    await run.agent.run_session(session.id)
+    assert model_roles(run) == ("planner", "writer", "planner")
+    assert not any(event.kind is ObservationEventKind.AGENT_HANDOFF for event in observer.events)
+    started = [event for event in observer.events if event.kind is ObservationEventKind.AGENT_TURN_STARTED]
+    assert [event.actor for event in started] == ["writer"]
+    assert all("team_id" not in event.detail for event in started)
+    planning = [event for event in observer.events if event.kind is ObservationEventKind.ORCHESTRATOR_PLANNING_COMPLETED]
+    assert len(planning) == 2
+    assert all(event.actor == ORCHESTRATOR_ACTOR_ID for event in planning)
+
 
 
 @pytest.mark.asyncio
@@ -552,80 +544,22 @@ async def test_broadcast_members_stay_independent() -> None:
 
 @pytest.mark.asyncio
 async def test_orchestrator_routes_sub_agents_and_summary_aggregation_reduces() -> None:
-    # Autonomous orchestration (PLAN-20260809-001 WP2a/WP4b, ADR-0013): the
-    # orchestrator's own turn acts first and its recorded assign selects ONE
-    # sub-agent at a time; every return goes back to the orchestrator, which
-    # reads all committed messages; its conclude ends the interaction and
-    # COORDINATOR_SUMMARY is that conclude's summary (distinct from COLLECT's
-    # all-member list). Declared roster order is (writer, reviewer); the
-    # orchestrator deliberately picks reviewer first. Its model effects run
-    # under the node's role ("coordinator"), its messages under the reserved
-    # actor id.
-    hub = ORCHESTRATOR_ACTOR_ID
-    backend = _SeedRecordingHarness(
-        {"coordinator": [assignment("reviewer"), assignment("writer"), conclude("lead verdict")]}
-    )
+    run = main_agent([plan("reviewer"), "reviewer return", add("writer"), "writer return", conclude_main("second")])
+    session = await run.agent.start_goal(GoalSpec(objective="Select members and final result explicitly"))
+    await run.agent.run_session(session.id)
+    stored = await run.service.get_session(session.id)
+    assert model_roles(run) == ("planner", "reviewer", "planner", "writer", "planner")
+    assert "reviewer return" not in visible(run.provider.invocations[3])
+    first_feedback = json.loads(run.provider.invocations[2]["messages"][0].content)["node_facts"]
+    last_feedback = json.loads(run.provider.invocations[-1]["messages"][0].content)["node_facts"]
+    assert "reviewer return" in json.dumps(first_feedback)
+    assert "writer return" in json.dumps(last_feedback)
+    assert [fact.kind.value for fact in stored.decisions] == ["plan", "revise", "complete"]
+    assert stored.summary_output == {"second": {"text": "writer return"}}
+    assert {interaction.interaction_kind for interaction in stored.durable_interactions.values()} == {"subagent"}
+    assert all(interaction.decisions == () and interaction.outcome is None for interaction in stored.durable_interactions.values())
+    assert [turn.agent_id for interaction in stored.durable_interactions.values() for turn in interaction.turns] == ["reviewer", "writer"]
 
-    team = TeamSpec(
-        id="autonomous-team",
-        members=(
-            AgentSpec(id="writer", role="writer"),
-            AgentSpec(id="reviewer", role="reviewer"),
-        ),
-        protocol={
-            "orchestration": "autonomous",
-            "topology": "broadcast",
-            "aggregation": "coordinator_summary",
-        },
-    )
-    executor, request = await _wired_team_request(backend=backend, team=team)
-
-    result = await executor.invoke_team(request)
-
-    results = result.invocation.raw["mas_team"]["results"]
-    assert [r["agent_id"] for r in results] == [hub, "reviewer", hub, "writer", hub]
-    assert [r["role"] for r in results if r["agent_id"] == hub] == ["coordinator"] * 3
-    # A sub-agent reads exactly the orchestrator's assign that admitted it (WP2b:
-    # relay-by-reference; nothing else is relayed here), never a peer's return;
-    # the orchestrator reads every committed message so far, including each
-    # sub-agent's return.
-    assert [(m.name, _parsed(m.content)) for m in backend.seed_by_role["reviewer"]] == [
-        (hub, _parsed(assignment("reviewer"))),
-    ]
-    assert [(m.name, _parsed(m.content)) for m in backend.seed_by_role["writer"]] == [
-        (hub, _parsed(assignment("writer"))),
-    ]
-    # Committed orchestrator content is the compact re-serialization of the
-    # JSON it produced (agent_invocation.default_report_builder), so compare parsed.
-    # WP4d R8: the orchestrator reads each committed message under Control's
-    # durable id (a header line it can copy into ``context_refs``).
-    interaction_id = durable_interaction_id(request.session_id, request.node_key, request.assignment_id)
-
-    def _id(turn_index: int, sender: str) -> str:
-        return durable_message_id(interaction_id, turn_index, sender)
-
-    assert [
-        [_hub_seed(m) for m in seed] for seed in backend.seeds_by_role["coordinator"]
-    ] == [
-        [],
-        [
-            (hub, _id(0, hub), _parsed(assignment("reviewer"))),
-            ("reviewer", _id(1, "reviewer"), "done-reviewer"),
-        ],
-        [
-            (hub, _id(0, hub), _parsed(assignment("reviewer"))),
-            ("reviewer", _id(1, "reviewer"), "done-reviewer"),
-            (hub, _id(2, hub), _parsed(assignment("writer"))),
-            ("writer", _id(3, "writer"), "done-writer"),
-        ],
-    ]
-
-    # COORDINATOR_SUMMARY reduces the team result to the orchestrator's conclude.
-    aggregation = result.invocation.raw["mas_team"]["aggregation"]
-    assert aggregation["strategy"] == "coordinator_summary"
-    assert aggregation["summary"] == "lead verdict"
-    assert "coordinator_id" not in aggregation
-    assert result.invocation.raw["mas_team"]["orchestrator_role"] == "coordinator"
 
 
 @pytest.mark.asyncio

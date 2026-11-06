@@ -346,3 +346,24 @@ member's whole instance; other active members cannot be interrupted. Admitted an
 cancelled namespaces cannot be reused as new instances or ordinary replacement
 tasks. Storage errors propagate; no automatic cancellation, retry or new instance
 is synthesized.
+
+### New coordination authority and historical facts
+
+`control.execution_authority` owns the one execution-permission rule. Autonomous
+sessions admit only single-agent assignments or expanded recipe leaves; declared
+sessions may retain declared mechanical TEAM nodes. An autonomous TEAM cannot
+acquire new work in either session mode. Initial admission and revision use this
+same predicate, with execution/claim/lease/effect backstops for persisted state or
+direct API calls. Opening an invalid old execution refuses before even marking
+the session or node running. Main refusal consumes its pre-reserved round and
+writes no admitted business change.
+
+Historical interpretation remains separate. An exact completed child read or
+duplicate commit retains all original source checks. An already DISPATCHED effect
+may record its original completion; a PREPARED request, pending old turn or old
+assign fact cannot authorize new work after retirement. Existing outcome reports,
+heartbeat/release/recovery bookkeeping and durable records are retained, but do
+not reopen permission to execute an unfinished old hub. No automatic conversion,
+new recovery route or replacement decision is synthesized. New single-member and
+declared mechanical paths retain their existing crash/lease recovery guarantees;
+M3 alone owns retirement of their durable substrate.

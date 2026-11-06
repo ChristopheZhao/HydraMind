@@ -51,6 +51,7 @@ from hydramind.harness import (
     ProviderInvocationError,
 )
 from hydramind.harness.base import InvocationResult
+from hydramind.mas import AgentSpec, CollaborationProtocol, TeamSpec
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import OrchestratorAgent
 from hydramind.queue import InMemoryQueueAdapter
@@ -58,13 +59,8 @@ from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.orchestration.plan001_wp0r_support import (
     NODE_KEY,
-    ORCHESTRATOR,
-    TEAM_AUTONOMOUS,
     WORKER_A,
-    assignment,
     blueprint,
-    conclude,
-    hub_team,
     open_hub_session,
     run_attempt,
 )
@@ -348,11 +344,11 @@ def _explode(_messages: list[Message]) -> str:
 async def test_team_member_runtime_error_resumes_on_the_next_attempt(
     owners: tuple[str | None, str | None],
 ) -> None:
-    hub = await open_hub_session(hub_team(TEAM_AUTONOMOUS))
+    hub = await open_hub_session(TeamSpec(id="mechanical-recovery", members=(AgentSpec(id=WORKER_A, role=WORKER_A), AgentSpec(id="worker_b", role="worker_b")), protocol=CollaborationProtocol(topology="pipeline")))
 
     first = await run_attempt(
         hub,
-        script={ORCHESTRATOR: [assignment(WORKER_A)], WORKER_A: [_explode]},
+        script={WORKER_A: [_explode]},
         owner=owners[0],
     )
 
@@ -363,18 +359,18 @@ async def test_team_member_runtime_error_resumes_on_the_next_attempt(
     assert interaction is not None
     assert interaction.status is InteractionStatus.RUNNING
     assert interaction.error is None
-    worker_turn = interaction.turn_by_index(1)
+    worker_turn = interaction.turn_by_index(0)
     assert worker_turn is not None
     assert worker_turn.status is TurnStatus.PENDING
     assert worker_turn.turn_lease_token is None
-    assert interaction.recovered_from_turn_index == 1
+    assert interaction.recovered_from_turn_index == 0
 
-    resumed = await run_attempt(hub, script={ORCHESTRATOR: [conclude()]}, owner=owners[1])
+    resumed = await run_attempt(hub, script={}, owner=owners[1])
 
     assert resumed.error is None and resumed.runtime_error is None
     assert resumed.decision is not None
     assert resumed.decision.kind is RuntimeDecisionKind.COMPLETE
-    assert resumed.log.model_actors() == (WORKER_A, ORCHESTRATOR)
+    assert resumed.log.model_actors() == (WORKER_A, "worker_b")
     completed = await hub.interaction()
     assert completed is not None and completed.status is InteractionStatus.COMPLETED
 
@@ -403,9 +399,9 @@ async def test_recorded_child_refusal_ends_the_node_once_without_retry(monkeypat
     # A recorded child refusal is an execution result: a FAIL proposal the gate
     # authorizes; in this declared session the failed node ends the session.
     # Never an abort that redelivery would turn into a conflict.
-    hub = await open_hub_session(hub_team(TEAM_AUTONOMOUS))
+    hub = await open_hub_session(TeamSpec(id="mechanical-recovery", members=(AgentSpec(id=WORKER_A, role=WORKER_A), AgentSpec(id="worker_b", role="worker_b")), protocol=CollaborationProtocol(topology="pipeline")))
     agent = OrchestratorAgent(
-        MockProvider(scripted=[ScriptedTurn(content=assignment(WORKER_A))]),
+        MockProvider(scripted=[ScriptedTurn(content="worker tried")]),
         hub.control,
         blueprint(hub.team),
     )

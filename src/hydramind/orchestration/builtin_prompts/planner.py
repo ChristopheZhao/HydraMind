@@ -3,51 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
-from enum import StrEnum
-from typing import Any, get_args
+from typing import Any
 
-from hydramind.mas.capability import (
-    EXECUTED_AGGREGATIONS,
-    EXECUTED_ARBITRATIONS,
-    EXECUTED_MODE_TOPOLOGY_PAIRS,
-    EXECUTED_MODES,
-    EXECUTED_TOPOLOGIES,
-)
-from hydramind.mas.contracts import OrchestrationMode
 from hydramind.orchestration.goal_repair import DecisionRequest, ReplanNodeFacts
 from hydramind.orchestration.memory_context import MemoryContext
 from hydramind.orchestration.planning_contracts import (
     ExecutionPlan,
     GoalSpec,
-    NodeExecutionMode,
 )
-
-
-def _advertised(values: Iterable[StrEnum]) -> str:
-    """Render an executed-capability set as a ``a|b`` choice string for the prompt.
-
-    Derives the advertised collaboration envelope from the single
-    ``hydramind.mas.capability.EXECUTED_*`` source of truth so the planner prompt
-    can never advertise a value the runtime does not actually execute (DEV-27).
-    """
-
-    return "|".join(sorted(value.value for value in values))
-
-
-def _advertised_protocol_pairs() -> str:
-    """Render executed mode/topology pairs as ``mode/topology`` choices."""
-
-    return "|".join(
-        sorted(
-            f"{mode.value}/{topology.value}"
-            for mode, topology in EXECUTED_MODE_TOPOLOGY_PAIRS
-        )
-    )
-
-
-_SUPPORTED_PROTOCOL_PAIRS = _advertised_protocol_pairs()
-_ORCHESTRATION_MODES = "|".join(sorted(get_args(OrchestrationMode)))
 
 PLANNER_SYSTEM = (
     "You are the HydraMind session orchestrator. Plan or revise goal execution. "
@@ -60,19 +23,10 @@ PLANNER_SYSTEM = (
     "choose a target by task order. Treat required_tools as mandatory: assign "
     "each required tool to executable task work, and when feedback names a missing "
     "required tool, add or update task work for that tool without repeating completed "
-    "required tools unless feedback asks for a retry. When emitting a team protocol, "
-    "autonomous orchestration requires mode=team, topology=broadcast and aggregation="
-    "coordinator_summary (the session orchestrator assigns one member at a time and "
-    "concludes; members are leaf executors); coordinator_summary requires "
-    "orchestration=autonomous. Every task must state role and execution_mode, "
-    "and every team must state protocol.orchestration, mode, topology, aggregation "
-    "and arbitration explicitly; omitted fields are not defaulted and make the plan "
-    "unexecutable. "
-    "Use recipe_instances to instantiate a recipe supplied in goal.recipes by recipe_name "
-    "and explicit instance_id; entry_requires maps local entry keys to external dependencies. "
-    "Expanded member keys are instance_id/local_key. Recipe members and internal edges "
-    "cannot be revised or restarted; add only entry inputs or exit outputs. To cancel a "
-    "whole instance use cancel_recipe_instances, never remove its members individually. "
+    "required tools unless feedback asks for a retry. Each task is a single-agent "
+    "assignment using execution_mode direct or subagent. To run a user recipe, "
+    "choose an explicit recipe_instances reference; never emit a nested team. "
+    "Every task must state role and execution_mode explicitly. "
     "When revising, an empty delta means no change and never completes the session; "
     "set complete=true only when every task is completed and nothing else is needed, "
     "and list in result_nodes the key of every task whose output is the session result. "
@@ -82,8 +36,6 @@ PLANNER_SYSTEM = (
     "execution_failed, which has no output to accept) or fail_session. An accept must list in "
     "accepted_checks the check_id of every failed delivery check in that task's "
     "node_facts gate_checks, and nothing else. "
-    f"Supported orchestration modes: {_ORCHESTRATION_MODES}. "
-    f"Supported mode/topology pairs: {_SUPPORTED_PROTOCOL_PAIRS}."
 )
 
 _INITIAL_PLAN_RESPONSE_SHAPE: dict[str, Any] = {
@@ -102,27 +54,9 @@ _INITIAL_PLAN_RESPONSE_SHAPE: dict[str, Any] = {
                 "description": "string",
                 "tools": ["tool.name"],
             },
-            "team": {
-                "id": "stable_team_id",
-                "members": [
-                    {
-                        "id": "stable_member_id",
-                        "role": "member_role",
-                        "description": "string",
-                        "tools": ["tool.name"],
-                    }
-                ],
-                "protocol": {
-                    "orchestration": _ORCHESTRATION_MODES,
-                    "mode": _advertised(EXECUTED_MODES),
-                    "topology": _advertised(EXECUTED_TOPOLOGIES),
-                    "aggregation": _advertised(EXECUTED_AGGREGATIONS),
-                    "arbitration": _advertised(EXECUTED_ARBITRATIONS),
-                },
-            },
             "requires": ["prior_task_key"],
             "tools": ["tool.name"],
-            "execution_mode": _advertised(NodeExecutionMode),
+            "execution_mode": "direct|subagent",
             "goal_quality_target": False,
             "expected_artifacts": ["artifact/path"],
             "config": {},

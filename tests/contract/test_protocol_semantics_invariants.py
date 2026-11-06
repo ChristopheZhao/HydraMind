@@ -38,6 +38,7 @@ import pytest
 
 from hydramind.control import session_durable_interactions
 from hydramind.control.interaction_state import InteractionStatus, protocol_facts
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.mas import (
     AgentSpec,
     CollaborationProtocol,
@@ -64,7 +65,7 @@ from tests.control.test_plan001_coordination_decision import (
     admit,
     assign,
     conclude,
-    open_hub,
+    load_historical_hub,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "hydramind"
@@ -374,7 +375,7 @@ def test_runtime_schedules_nobody_when_protocol_semantics_enables_nobody(
 async def test_control_completes_every_recipe_only_on_protocol_semantics_verdict(
     team: TeamSpec, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hub = await open_hub(team=team)
+    hub = await load_historical_hub(team=team)
     members = tuple(member.id for member in team.members)
     if _autonomous(team):
         await act(hub, 0, LEAD, assign(WRITER))
@@ -416,9 +417,14 @@ async def test_control_admits_nobody_under_any_recipe_when_protocol_semantics_en
     # WP4d (G-03): every executed recipe — declared BROADCAST / PIPELINE as
     # much as the autonomous hub — is protocol-gated at admission: with mas
     # enabling nobody, not even the legitimate first actor can claim turn 0.
-    hub = await open_hub(team=team)
+    hub = await load_historical_hub(team=team)
     first = _first_actor(team)
     before = await hub.snapshot()
+    if _autonomous(team):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+            await admit(hub, 0, first)
+        assert await hub.snapshot() == before
+        return
     monkeypatch.setattr(session_durable_interactions, "enabled_slots", lambda *_: frozenset())
     with pytest.raises(RuntimeError, match="child execution admission conflict"):
         await admit(hub, 0, first)
@@ -444,8 +450,15 @@ async def test_control_admission_asks_protocol_semantics_once_for_every_recipe(
         return original(protocol, members, facts)
 
     monkeypatch.setattr(session_durable_interactions, "enabled_slots", recording)
-    hub = await open_hub(team=team)
+    hub = await load_historical_hub(team=team)
     first = _first_actor(team)
+    if _autonomous(team):
+        before = await hub.snapshot()
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+            await admit(hub, 0, first)
+        assert await hub.snapshot() == before
+        assert calls == []
+        return
     await admit(hub, 0, first)
     assert [(protocol, members) for protocol, members, _ in calls] == [(team.protocol, MEMBERS)]
     assert calls[0][2] == ProtocolFacts()

@@ -20,6 +20,7 @@ from hydramind.orchestration import (
     NodeExecutionMode,
     PlanTaskSpec,
 )
+from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.testing import MockProvider, ScriptedTurn
 
 
@@ -86,46 +87,41 @@ def test_execution_plan_blueprint_preserves_native_mas_specs() -> None:
         ),
     )
 
-    proposal = plan.to_goal_workflow_proposal()
-    restored = ExecutionPlan.from_goal_workflow(
-        goal=goal,
-        blueprint=proposal.blueprint,
-        plan_annotations=proposal.plan_annotations,
-    )
-
-    assert restored.tasks[0].team == _team()
-    assert restored.to_blueprint().nodes[0].config["execution_mode"] == "team"
+    # Data projection remains available to declared workflows and old readers.
+    blueprint = plan.to_blueprint()
+    restored = PlanTaskSpec.from_workflow_node(blueprint.nodes[0])
+    assert restored.team == _team()
+    assert restored.to_workflow_node() == blueprint.nodes[0]
+    assert blueprint.nodes[0].config["execution_mode"] == "team"
+    with pytest.raises(WorkflowAdmissionError, match="single-agent tasks or explicit recipe expansions"):
+        plan.to_goal_workflow_proposal()
 
 
 @pytest.mark.asyncio
 async def test_model_planner_accepts_native_team_payload() -> None:
-    payload = {
-        "name": "model-team-plan",
-        "rationale": "model selected native team",
-        "tasks": [
-            {
-                "key": "draft",
-                "role": "coordinator",
-                "description": "Draft and review.",
-                "tools": ["artifact.write_text"],
-                "team": _team().model_dump(mode="json"),
-                "execution_mode": "team",
-            }
-        ],
-    }
-    planner = ModelGoalPlanner(
-        MockProvider(scripted=[ScriptedTurn(content=json.dumps(payload))])
-    )
-
-    plan = await planner.initial_plan(
-        GoalSpec(
-            objective="write with a team",
-            available_tools=("artifact.write_text",),
-        )
-    )
-
-    assert plan.tasks[0].team == _team()
-    assert plan.to_blueprint().nodes[0].config["mas_team"]["id"] == "writing-team"
+    writer = _team().members[0]
+    payload = {"name": "model-leaf-plan", "rationale": "main selected the writer", "tasks": [{
+        "key": "draft", "role": writer.role, "description": "Draft the requested report.",
+        "tools": ["artifact.write_text"], "agent": writer.model_dump(mode="json"),
+        "execution_mode": "subagent",
+    }]}
+    provider = MockProvider(scripted=[ScriptedTurn(content=json.dumps(payload))])
+    goal = GoalSpec(objective="write with explicit members", available_tools=("artifact.write_text",))
+    plan = await ModelGoalPlanner(provider).initial_plan(goal)
+    assert plan.tasks[0].agent == writer and plan.tasks[0].team is None
+    assert plan.tasks[0].tools == writer.tools == ("artifact.write_text",)
+    node = plan.to_goal_workflow_proposal().blueprint.nodes[0]
+    assert node.config["execution_mode"] == "subagent"
+    assert node.config["mas_agent"]["id"] == "writer"
+    assert "mas_team" not in node.config
+    rejected = {"name": "retired-model-team", "tasks": [{
+        "key": "draft", "role": "coordinator", "tools": ["artifact.write_text"],
+        "team": _team().model_dump(mode="json"), "execution_mode": "team",
+    }]}
+    old_provider = MockProvider(scripted=[ScriptedTurn(content=json.dumps(rejected))])
+    with pytest.raises(PlannerOutputError, match="cannot contain a nested TEAM"):
+        await ModelGoalPlanner(old_provider).initial_plan(goal)
+    assert len(old_provider.invocations) == 1
 
 
 def test_team_member_tools_must_be_allowed_by_task_tools() -> None:

@@ -22,6 +22,7 @@ from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
     SessionTransitionProposal,
 )
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.gate_contracts import NodeGatePolicy
 from hydramind.control.gate_routes import gate_route
 from hydramind.control.interaction_state import (
@@ -127,6 +128,7 @@ class ControlPlane:
         """Open the control-owned execution envelope before runtime work starts."""
 
         session = await self._service.get_session(session_id)
+        require_node_execution_authority(session, node_key)
         if session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}:
             if session.status is SessionStatus.QUEUED:
                 await self._service.mark_session_running(session_id)

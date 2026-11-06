@@ -170,7 +170,7 @@ async def _run_team(
         system="system",
         tools=None,
         agent_role="coordinator",
-        node_config={"mas_team": team.model_dump(mode="json")},
+        node_config={"execution_mode": "team", "mas_team": team.model_dump(mode="json")},
         harness_id=agent._execution_harness.name,
         child_harness=agent._execution_harness,
     )
@@ -295,22 +295,22 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
             "aggregation": "coordinator_summary",
         },
     )
-    control, service, session_id = await _make_control(InMemorySessionStore(), team)
-    # PLAN-20260809-001 WP2a/WP4b: the orchestrator's own turn (node role
-    # "coordinator", actor ``ORCHESTRATOR_ACTOR_ID``) drives the interaction;
-    # the durable summary is its conclude, recorded next to its assign decision.
-    harness = _ContentHarness(
-        {
-            "coordinator": [assignment("helper"), conclude("final summary by lead")],
-            "helper": "draft",
-        }
+    from tests.control.test_plan001_coordination_decision import (
+        LEAD,
+        load_historical_hub,
     )
-
-    await _run_team(
-        control=control, session_id=session_id, team=team, provider=harness
+    from tests.control.test_plan001_coordination_decision import (
+        act as late_return,
     )
-
-    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id))
+    from tests.control.test_plan001_coordination_decision import (
+        complete as complete_history,
+    )
+    historical = await load_historical_hub(team=team)
+    await late_return(historical, 0, LEAD, assignment("helper"))
+    await late_return(historical, 1, "helper", "draft")
+    await late_return(historical, 2, LEAD, conclude("final summary by lead"))
+    await complete_history(historical, "final summary by lead")
+    interaction = await historical.control.get_durable_interaction(historical.session_id, historical.interaction_id)
     assert interaction is not None
     assert interaction.outcome is not None
     coordinator = interaction.outcome.coordinator

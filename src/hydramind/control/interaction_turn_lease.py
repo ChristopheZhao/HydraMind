@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.interaction_state import (
     DurableInteraction,
     DurableTurn,
@@ -158,6 +159,7 @@ def grant_durable_turn_lease(
     now: datetime,
 ) -> DurableInteraction:
     interaction = _require(session, interaction_id)
+    require_node_execution_authority(session, interaction.node_key)
     interaction, turn = _ensure_turn(
         interaction,
         turn_index=turn_index,

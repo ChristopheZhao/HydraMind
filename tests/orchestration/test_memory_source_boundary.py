@@ -500,41 +500,34 @@ async def test_honest_custom_retriever_keeps_business_origin_and_filters_communi
 
 @pytest.mark.asyncio
 async def test_parent_memory_does_not_enter_autonomous_leaf_seed() -> None:
-    from tests.orchestration.plan001_wp0r_support import (
-        TEAM_AUTONOMOUS,
-        WORKER_A,
-        assignment,
-        blueprint,
-        conclude,
-        hub_team,
-    )
-
+    from hydramind.orchestration import GoalDrivenOrchestratorAgent
+    from hydramind.orchestration.planning_contracts import validate_goal_workflow_proposal
     store = InMemoryMemoryStore()
     await _seed(store)
+    purposes = []
+    class MainScopedMemory:
+        async def retrieve(self, request):
+            purposes.append(request.purpose)
+            if request.purpose.startswith("orchestrator."):
+                return await StoreMemoryContextRetriever(store).retrieve(request)
+            return MemoryContext(purpose=request.purpose)
     provider = MockProvider(scripted=[
-        ScriptedTurn(content=assignment(WORKER_A)),
+        ScriptedTurn(content=json.dumps({"tasks": [{"key": "work", "role": "worker_a", "execution_mode": "subagent"}]})),
         ScriptedTurn(content="CURRENT-AUTHORIZED-MEMBER-RESULT"),
-        ScriptedTurn(content=conclude()),
+        ScriptedTurn(content=ORCHESTRATOR_COMPLETE_CONTENT),
     ])
-    service = SessionService(InMemorySessionStore())
-    agent = OrchestratorAgent(
-        provider, _no_gate_control(service), blueprint(hub_team(TEAM_AUTONOMOUS)),
-        memory_retriever=StoreMemoryContextRetriever(store),
-    )
-    session = await agent.start_session(
-        metadata={"memory_context": _policy().model_dump(mode="json")},
-        orchestration=SessionOrchestration.DECLARED,
-    )
+    service = SessionService(InMemorySessionStore(), goal_workflow_admission=validate_goal_workflow_proposal)
+    agent = GoalDrivenOrchestratorAgent(provider=provider, control=_no_gate_control(service),
+        memory_retriever=MainScopedMemory(), **GOAL_BUDGET)
+    session = await agent.start_goal(GoalSpec(objective="Isolate main memory from its assignment", memory_context=_policy()))
     await agent.run_session(session.id)
-    first_hub, leaf, last_hub = provider.invocations
-    assert LESSON in json.dumps([m.model_dump(mode="json") for m in first_hub["messages"]])
-    leaf_input = json.dumps({"system": leaf["system"],
-                             "messages": [m.model_dump(mode="json") for m in leaf["messages"]]})
-    assert leaf["role"] == WORKER_A
+    first_main, leaf, last_main = provider.invocations
+    assert LESSON in json.dumps([m.model_dump(mode="json") for m in first_main["messages"]])
+    leaf_input = json.dumps({"system": leaf["system"], "messages": [m.model_dump(mode="json") for m in leaf["messages"]]})
+    assert leaf["role"] == "worker_a"
     assert LESSON not in leaf_input and PREVIEW not in leaf_input
-    assert "CURRENT-AUTHORIZED-MEMBER-RESULT" in json.dumps(
-        [m.model_dump(mode="json") for m in last_hub["messages"]],
-    )
+    assert "CURRENT-AUTHORIZED-MEMBER-RESULT" in json.dumps(json.loads(last_main["messages"][0].content)["node_facts"])
+    assert "executor.node_prompt" in purposes
     assert PREVIEW not in _all_provider_input(provider)
 
 

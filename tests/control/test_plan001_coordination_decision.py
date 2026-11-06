@@ -1,18 +1,4 @@
-"""PLAN-20260809-001 WP2a/WP4b — the single Control-owned coordination fact.
-
-Direct Control-level cases (no scheduler, no orchestration loop): the
-orchestrator's ``DurableCoordinationDecision`` is written in the SAME atomic
-commit as its turn, re-parsed and digest-checked by Control, required by
-sub-agent admission before any effect, derived-consumed (never stored), and the
-only source of completion for autonomous interactions (ADR-0013: the hub is the
-session orchestrator, actor ``ORCHESTRATOR_ACTOR_ID``, never a roster member;
-``LEAD`` below is that actor). Declared recipes keep their all-members
-completion rule and carry no decisions. WP4b adds the leaf rule (a sub-agent
-episode cannot spawn or assign), the roster rule (an assign names only an
-admitted roster member; a new sub-agent enters through an admitted workflow
-revision) and the explicit-mode rule (autonomous orchestration is stated, never
-inferred from an aggregation or a decision-shaped output).
-"""
+"""Historical late-return facts stay strict; declared teams retain real new admission."""
 
 from __future__ import annotations
 
@@ -50,8 +36,10 @@ from hydramind.control.interaction_state import (
     coordination_decision_id,
     durable_message_id,
     parse_coordination_decision,
+    protocol_facts,
 )
 from hydramind.control.states import SessionOrchestration
+from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateRegistry
 from hydramind.mas import (
     ORCHESTRATOR_ACTOR_ID,
@@ -60,12 +48,14 @@ from hydramind.mas import (
     CoordinatorOutcome,
     TeamSpec,
 )
+from hydramind.mas.protocol_semantics import enabled_slots
 from tests.control.test_child_execution_commit import (
     HARNESS_ID,
     NODE_KEY,
     _admission_kwargs,
     _outcome,
 )
+from tests.historical_team_facts import load_historical_parent, load_historical_pending_claim
 
 LEAD = ORCHESTRATOR_ACTOR_ID
 WRITER = "writer"
@@ -141,9 +131,11 @@ def hub_blueprint(team: TeamSpec) -> WorkflowBlueprint:
     )
 
 
-async def open_hub(
+async def load_historical_hub(
     store: Any = None, *, team: TeamSpec | None = None, revise_to: TeamSpec | None = None
 ) -> Hub:
+    """Load retired hub history; declared fixtures still use ordinary admission."""
+
     store = store or InMemorySessionStore()
     service = SessionService(store)
     gate_fn = GateRegistry(
@@ -152,28 +144,27 @@ async def open_hub(
     ).to_gate_fn()
     control = ControlPlane(service, gate_fn=gate_fn)
     team = team or hub_team()
-    session = await service.create_session(hub_blueprint(team), orchestration=SessionOrchestration.DECLARED)
-    if revise_to is not None:
-        # An admitted workflow revision (the orchestrator's ``revise_plan``)
-        # replaces the node's roster before the node runs.
-        await control.apply_workflow_revision(
-            session.id,
-            WorkflowRevision(
-                expected_base_digest=session.workflow_digest,
-                revised_blueprint=hub_blueprint(revise_to),
-                reason="add a sub-agent",
-            ),
+    if team.protocol.orchestration == "autonomous":
+        # A retired workflow is loaded as history, never admitted or executed anew.
+        if revise_to is not None:
+            team = revise_to
+        session, parent = await load_historical_parent(
+            store, hub_blueprint(team), harness_id=HARNESS_ID,
         )
-        team = revise_to
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, NODE_KEY)
-    parent = await service.start_node_execution(
-        session.id,
-        NODE_KEY,
-        harness_id=HARNESS_ID,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-parent",
-    )
+    else:
+        session = await service.create_session(hub_blueprint(team), orchestration=SessionOrchestration.DECLARED)
+        if revise_to is not None:
+            await control.apply_workflow_revision(
+                session.id, WorkflowRevision(expected_base_digest=session.workflow_digest,
+                    revised_blueprint=hub_blueprint(revise_to), reason="add a sub-agent"),
+            )
+            team = revise_to
+        await service.mark_session_running(session.id)
+        await service.start_node(session.id, NODE_KEY)
+        parent = await service.start_node_execution(
+            session.id, NODE_KEY, harness_id=HARNESS_ID,
+            lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-parent",
+        )
     return Hub(
         control=control,
         service=service,
@@ -221,6 +212,38 @@ async def admit(
     return turn
 
 
+async def historical_claim(
+    hub: Hub,
+    turn_index: int,
+    actor: str,
+    *,
+    topology: str | None = None,
+    interaction_kind: DurableInteractionKind = "team",
+    team_labels: bool = True,
+) -> DurableTurn:
+    kwargs = (await _admission_kwargs(hub.service, hub.session_id, hub.parent_id))
+    kwargs.update(
+        turn_index=turn_index,
+        actor_id=actor,
+        trace_id=_trace(turn_index, actor),
+        interaction_kind=interaction_kind,
+        protocol_mode=hub.team.protocol.mode.value if team_labels else None,
+        topology=(
+            (hub.team.protocol.topology.value if topology is None else topology)
+            if team_labels
+            else None
+        ),
+        member_ids=tuple(member.id for member in hub.team.members) if team_labels else (),
+        team_id=hub.team.id if team_labels else None,
+    )
+    kwargs["request_payload"]["role"] = actor
+    kwargs["request_payload"]["parent_context"]["metadata"]["member_id"] = actor
+    interaction = await load_historical_pending_claim(hub.service, hub.session_id, **kwargs)
+    turn = interaction.turn_by_index(turn_index)
+    assert turn is not None and turn.attempt_id is not None
+    return turn
+
+
 def outcome_for(hub: Hub, turn: DurableTurn, content: str) -> ExecutionEpisodeOutcome:
     assert turn.attempt_id is not None
     base = _outcome(session_id=hub.session_id, child_execution_id=turn.attempt_id)
@@ -255,7 +278,8 @@ async def commit(
 
 
 async def act(hub: Hub, turn_index: int, actor: str, content: str) -> DurableTurn:
-    return await commit(hub, await admit(hub, turn_index, actor), content)
+    claim = historical_claim if hub.team.protocol.orchestration == "autonomous" else admit
+    return await commit(hub, await claim(hub, turn_index, actor), content)
 
 
 async def complete(hub: Hub, summary: str | None) -> DurableInteraction:
@@ -327,8 +351,8 @@ def test_digest_covers_the_whole_parsed_decision() -> None:
 
 @pytest.mark.asyncio
 async def test_coordinator_turn_and_decision_are_one_write() -> None:
-    hub = await open_hub()
-    turn = await admit(hub, 0, LEAD)
+    hub = await load_historical_hub()
+    turn = await historical_claim(hub, 0, LEAD)
     before = await hub.interaction()
     assert before.decisions == ()
 
@@ -362,8 +386,8 @@ async def test_coordinator_turn_and_decision_are_one_write() -> None:
 @pytest.mark.asyncio
 async def test_store_failure_leaves_neither_turn_nor_decision() -> None:
     store = InMemorySessionStore()
-    hub = await open_hub(store)
-    turn = await admit(hub, 0, LEAD)
+    hub = await load_historical_hub(store)
+    turn = await historical_claim(hub, 0, LEAD)
     before = await hub.snapshot()
     original_put = store.put
     calls = {"n": 0}
@@ -435,8 +459,8 @@ async def test_store_failure_leaves_neither_turn_nor_decision() -> None:
 async def test_invalid_or_mismatched_decision_is_rejected_with_zero_writes(
     content: str, decision: Any, reason: str
 ) -> None:
-    hub = await open_hub()
-    turn = await admit(hub, 0, LEAD)
+    hub = await load_historical_hub()
+    turn = await historical_claim(hub, 0, LEAD)
     before = await hub.snapshot()
 
     with pytest.raises(RuntimeError, match=reason):
@@ -450,11 +474,11 @@ async def test_invalid_or_mismatched_decision_is_rejected_with_zero_writes(
 
 @pytest.mark.asyncio
 async def test_context_refs_must_name_committed_messages_of_this_interaction() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     await act(hub, 1, WRITER, "writer evidence")
     writer_message = f"msg-{hub.interaction_id}-1-{WRITER}"
-    turn = await admit(hub, 2, LEAD)
+    turn = await historical_claim(hub, 2, LEAD)
     committed = await commit(hub, turn, assign(REVIEWER, context_refs=[writer_message]))
     assert committed.status is TurnStatus.COMPLETED
     assert (await hub.interaction()).decisions[-1].target_agent_id == REVIEWER
@@ -465,57 +489,43 @@ async def test_context_refs_must_name_committed_messages_of_this_interaction() -
 
 @pytest.mark.asyncio
 async def test_worker_admission_under_a_foreign_topology_label_is_rejected_before_any_effect() -> None:
-    """G-01 (PLAN-20260809-001 WP4a): the caller's label never selects the recipe.
-
-    Reviewer probe: on an autonomous node, a worker claims turn 0 while
-    labelling the interaction ``topology="pipeline"``. Before WP4a Control read
-    the recipe from that label, saw a static recipe and admitted the worker
-    with no decision. Now the protocol comes from the admitted ``mas_team`` and
-    the label is cross-checked at the FIRST admission: the claim is rejected
-    with zero writes, and the same worker is still refused under the true label.
-    """
-
-    hub = await open_hub()
+    # Label binding survives on the retained mechanical path; the retired hub
+    # is refused under either label before any new actor is authorized.
+    hub = await load_historical_hub(team=hub_team(topology="pipeline"))
     before = await hub.snapshot()
-
     with pytest.raises(RuntimeError, match="interaction metadata conflicts with the admitted team"):
-        await admit(hub, 0, WRITER, topology="pipeline")
-
+        await admit(hub, 0, WRITER, topology="broadcast")
     assert await hub.snapshot() == before
     assert await hub.control.get_durable_interaction(hub.session_id, hub.interaction_id) is None
-    with pytest.raises(RuntimeError, match="no coordination decision admits"):
-        await admit(hub, 0, WRITER)
-    assert await hub.snapshot() == before
-    lead = await admit(hub, 0, LEAD)
-    assert lead.status is TurnStatus.PENDING and lead.turn_lease_token is not None
+    writer = await admit(hub, 0, WRITER)
+    assert writer.status is TurnStatus.PENDING and writer.turn_lease_token is not None
+    retired = await load_historical_hub()
+    before = await retired.snapshot()
+    for topology in ("pipeline", "broadcast"):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+            await admit(retired, 0, WRITER, topology=topology)
+        assert await retired.snapshot() == before
+
 
 
 @pytest.mark.asyncio
 async def test_interaction_kind_is_derived_from_the_admitted_node_never_from_the_label() -> None:
-    """G-02 (PLAN-20260809-001 WP4d): the caller's ``interaction_kind`` selects nothing.
-
-    Reviewer probe (acceptance v3): on an autonomous team node a worker claimed
-    turn 0 labelled ``subagent`` with no team labels and was ADMITTED with no
-    decision, because the label alone decided whether the team was consulted.
-    Now the kind is derived from the admitted node (``execution_mode="team"``
-    with ``mas_team`` => ``team``) and a disagreeing label is rejected before
-    any effect; under the true label the orchestrator-first rule applies.
-    """
-
-    hub = await open_hub()
+    hub = await load_historical_hub(team=hub_team(topology="pipeline"))
     before = await hub.snapshot()
-
     with pytest.raises(RuntimeError, match="interaction kind label 'subagent' conflicts"):
         await admit(hub, 0, WRITER, interaction_kind="subagent", team_labels=False)
-
     assert await hub.snapshot() == before
     assert await hub.control.get_durable_interaction(hub.session_id, hub.interaction_id) is None
-    with pytest.raises(RuntimeError, match="no coordination decision admits"):
-        await admit(hub, 0, WRITER)
-    assert await hub.snapshot() == before
-    lead = await admit(hub, 0, LEAD)
-    assert lead.status is TurnStatus.PENDING
+    writer = await admit(hub, 0, WRITER)
+    assert writer.status is TurnStatus.PENDING
     assert (await hub.interaction()).interaction_kind == "team"
+    retired = await load_historical_hub()
+    before = await retired.snapshot()
+    for kind in ("subagent", "team"):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+            await admit(retired, 0, WRITER, interaction_kind=kind, team_labels=False)
+        assert await retired.snapshot() == before
+
 
 
 @pytest.mark.asyncio
@@ -577,7 +587,7 @@ async def test_declared_broadcast_rejects_the_reserved_orchestrator_id_before_an
     completion. Now ``enabled_slots`` gates every recipe before any effect.
     """
 
-    hub = await open_hub(team=hub_team(topology="broadcast"))
+    hub = await load_historical_hub(team=hub_team(topology="broadcast"))
     before = await hub.snapshot()
 
     with pytest.raises(
@@ -594,7 +604,7 @@ async def test_declared_broadcast_rejects_the_reserved_orchestrator_id_before_an
 @pytest.mark.asyncio
 async def test_declared_broadcast_rejects_a_member_acting_twice_before_any_effect() -> None:
     # G-03 probe: BROADCAST admitted ``writer`` a second time after its committed turn.
-    hub = await open_hub(team=hub_team(topology="broadcast"))
+    hub = await load_historical_hub(team=hub_team(topology="broadcast"))
     await act(hub, 0, WRITER, "writer says")
     before = await hub.snapshot()
 
@@ -609,7 +619,7 @@ async def test_declared_broadcast_rejects_a_member_acting_twice_before_any_effec
 @pytest.mark.asyncio
 async def test_declared_pipeline_rejects_the_second_member_before_the_first() -> None:
     # G-03 probe: PIPELINE admitted ``reviewer`` before ``writer``.
-    hub = await open_hub(team=hub_team(topology="pipeline"))
+    hub = await load_historical_hub(team=hub_team(topology="pipeline"))
     before = await hub.snapshot()
 
     with pytest.raises(
@@ -631,25 +641,22 @@ async def test_declared_pipeline_rejects_the_second_member_before_the_first() ->
 async def test_worker_admission_without_decision_is_rejected_before_any_effect(
     actor: str,
 ) -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     before = await hub.snapshot()
-
-    with pytest.raises(RuntimeError, match="no coordination decision admits"):
-        await admit(hub, 0, actor)
-
-    assert await hub.snapshot() == before
+    for candidate in (actor, LEAD):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+            await admit(hub, 0, candidate)
+        assert await hub.snapshot() == before
     stored = await hub.control.get_durable_interaction(hub.session_id, hub.interaction_id)
     assert stored is None or stored.turns == ()
-    # The orchestrator is the only admissible first actor.
-    lead = await admit(hub, 0, LEAD)
-    assert lead.status is TurnStatus.PENDING and lead.turn_lease_token is not None
+
 
 
 @pytest.mark.asyncio
 async def test_worker_turn_can_never_carry_a_decision() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
-    writer = await admit(hub, 1, WRITER)
+    writer = await historical_claim(hub, 1, WRITER)
     before = await hub.snapshot()
 
     with pytest.raises(RuntimeError, match="only the orchestrator turn"):
@@ -663,30 +670,28 @@ async def test_worker_turn_can_never_carry_a_decision() -> None:
 
 @pytest.mark.asyncio
 async def test_assign_consumption_is_derived_from_the_target_turn_never_stored() -> None:
-    hub = await open_hub()
+    # The old fact decoder remains exact, but it no longer authorizes new work.
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     facts_before = (await hub.interaction()).decisions
     assert facts_before[0].target_agent_id == WRITER
     assert not hasattr(facts_before[0], "consumed")
-
-    # Unconsumed: only the target at producer + 1.
-    for actor, index in ((REVIEWER, 1), (LEAD, 1), (WRITER, 2)):
-        snapshot = await hub.snapshot()
-        with pytest.raises(RuntimeError, match="admits only 'writer' at turn 1"):
+    assert enabled_slots(hub.team.protocol, MEMBERS, protocol_facts(await hub.interaction())) == frozenset({WRITER})
+    before = await hub.snapshot()
+    for actor, index in ((REVIEWER, 1), (LEAD, 1), (WRITER, 2), (WRITER, 1)):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
             await admit(hub, index, actor)
-        assert await hub.snapshot() == snapshot
+        assert await hub.snapshot() == before
     await act(hub, 1, WRITER, "writer evidence")
-
-    # Consumed: only the orchestrator at producer + 2; the fact itself is unchanged.
     assert (await hub.interaction()).decisions == facts_before
-    for actor, index in ((WRITER, 2), (REVIEWER, 2), (LEAD, 3)):
-        snapshot = await hub.snapshot()
-        with pytest.raises(RuntimeError, match="is consumed; only the orchestrator"):
+    assert enabled_slots(hub.team.protocol, MEMBERS, protocol_facts(await hub.interaction())) == frozenset({LEAD})
+    before = await hub.snapshot()
+    for actor, index in ((WRITER, 2), (REVIEWER, 2), (LEAD, 3), (LEAD, 2)):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
             await admit(hub, index, actor)
-        assert await hub.snapshot() == snapshot
-    lead = await admit(hub, 2, LEAD)
-    assert lead.status is TurnStatus.PENDING
+        assert await hub.snapshot() == before
     assert (await hub.interaction()).decisions == facts_before
+
 
 
 @pytest.mark.asyncio
@@ -695,7 +700,7 @@ async def test_assign_consumption_is_derived_from_the_target_turn_never_stored()
     ["foreign-interaction", "producer-digest", "decision-digest", "target-not-member", "producer-agent"],
 )
 async def test_tampered_stored_fact_is_rejected_before_the_worker_is_admitted(fault: str) -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     session = await hub.service.get_session(hub.session_id)
     interaction = session.durable_interactions[hub.interaction_id]
@@ -712,9 +717,8 @@ async def test_tampered_stored_fact_is_rejected_before_the_worker_is_admitted(fa
     await hub.store.put(session)
     before = await hub.snapshot()
 
-    target = "worker_z" if fault == "target-not-member" else WRITER
     with pytest.raises(RuntimeError, match=r"coordination fact conflict|admits only"):
-        await admit(hub, 1, target)
+        await complete(hub, None)
 
     assert await hub.snapshot() == before
     assert len((await hub.interaction()).turns) == 1
@@ -722,7 +726,7 @@ async def test_tampered_stored_fact_is_rejected_before_the_worker_is_admitted(fa
 
 @pytest.mark.asyncio
 async def test_tampered_producer_message_is_rejected_before_the_worker_is_admitted() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     session = await hub.service.get_session(hub.session_id)
     interaction = session.durable_interactions[hub.interaction_id]
@@ -733,7 +737,7 @@ async def test_tampered_producer_message_is_rejected_before_the_worker_is_admitt
     before = await hub.snapshot()
 
     with pytest.raises(RuntimeError, match="committed child message is incomplete"):
-        await admit(hub, 1, WRITER)
+        await complete(hub, None)
 
     assert await hub.snapshot() == before
 
@@ -743,7 +747,7 @@ async def test_tampered_producer_message_is_rejected_before_the_worker_is_admitt
 
 @pytest.mark.asyncio
 async def test_conclude_completes_and_admits_nobody() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     await act(hub, 1, WRITER, "writer evidence")
     await act(hub, 2, LEAD, conclude("writer evidence accepted"))
@@ -753,7 +757,7 @@ async def test_conclude_completes_and_admits_nobody() -> None:
         ("conclude", None),
     ]
     for actor in (LEAD, *MEMBERS):
-        with pytest.raises(RuntimeError, match="concluded at turn 2"):
+        with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
             await admit(hub, 3, actor)
 
     before = await hub.snapshot()
@@ -774,7 +778,7 @@ async def test_conclude_completes_and_admits_nobody() -> None:
 
 @pytest.mark.asyncio
 async def test_first_round_conclude_completes_with_only_the_coordinator_acted() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, conclude("nothing to delegate"))
     completed = await complete(hub, "nothing to delegate")
     assert completed.status is InteractionStatus.COMPLETED
@@ -803,7 +807,7 @@ async def test_declared_team_never_becomes_autonomous_from_a_decision_shaped_out
     # A declared recipe whose first member happens to emit an assignment: the
     # mode is read from the admitted spec, so no decision is accepted and the
     # roster member's turn commits as plain content.
-    hub = await open_hub(team=hub_team(topology="broadcast"))
+    hub = await load_historical_hub(team=hub_team(topology="broadcast"))
     writer = await admit(hub, 0, WRITER)
     before = await hub.snapshot()
     with pytest.raises(RuntimeError, match="only the orchestrator turn of an autonomous"):
@@ -819,7 +823,7 @@ async def test_sub_agent_episode_cannot_spawn_or_assign() -> None:
     # ADR-0013 leaf rule: only the orchestrator's node execution admits a child.
     # A committed sub-agent turn's own attempt id, used as the requesting parent,
     # is rejected before any write — it can neither spawn nor assign.
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     writer = await act(hub, 1, WRITER, "writer evidence")
     assert writer.attempt_id is not None
@@ -839,7 +843,7 @@ async def test_sub_agent_episode_cannot_spawn_or_assign() -> None:
         await hub.control.admit_child_execution(hub.session_id, **kwargs)
     assert await hub.snapshot() == before
     # The orchestrator's node execution still admits the next turn as usual.
-    lead = await admit(hub, 2, LEAD)
+    lead = await historical_claim(hub, 2, LEAD)
     assert lead.status is TurnStatus.PENDING
 
 
@@ -851,22 +855,32 @@ async def test_new_sub_agent_enters_only_through_an_admitted_workflow_revision()
     # ``mas_team`` — the orchestrator's ``revise_plan`` path, which Control only
     # accepts before the node runs ("active node cannot be requeued") — the same
     # assign is admitted and the reviewer is enabled.
-    narrow = await open_hub(team=hub_team(members=(WRITER,)))
-    lead = await admit(narrow, 0, LEAD)
+    narrow = await load_historical_hub(team=hub_team(members=(WRITER,)))
+    lead = await historical_claim(narrow, 0, LEAD)
     before = await narrow.snapshot()
     with pytest.raises(RuntimeError, match="'reviewer' is not a declared member"):
         await commit(narrow, lead, assign(REVIEWER))
     assert await narrow.snapshot() == before
 
-    widened = await open_hub(team=hub_team(members=(WRITER,)), revise_to=hub_team())
+    before = await narrow.snapshot()
+    with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+        await narrow.service.apply_workflow_revision(narrow.session_id, WorkflowRevision(
+            expected_base_digest=before["workflow_digest"], revised_blueprint=hub_blueprint(hub_team()),
+            reason="a new revision cannot reactivate the old hub",
+        ))
+    assert await narrow.snapshot() == before
+    # A separately loaded pre-retirement post-revision snapshot still decodes.
+    widened = await load_historical_hub(team=hub_team(members=(WRITER,)), revise_to=hub_team())
     session = await widened.service.get_session(widened.session_id)
     assert session.workflow_blueprint.node_spec(NODE_KEY).config["mas_team"]["members"] == [
         member.model_dump(mode="json") for member in hub_team().members
     ]
     await act(widened, 0, LEAD, assign(REVIEWER))
     assert (await widened.interaction()).decisions[-1].target_agent_id == REVIEWER
-    reviewer = await admit(widened, 1, REVIEWER)
-    assert reviewer.status is TurnStatus.PENDING and reviewer.turn_lease_token is not None
+    before = await widened.snapshot()
+    with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+        await admit(widened, 1, REVIEWER)
+    assert await widened.snapshot() == before
 
 
 @pytest.mark.asyncio
@@ -874,7 +888,7 @@ async def test_delegation_label_is_rejected_before_any_admission() -> None:
     # PLAN-001 WP2b (D1-a): DELEGATION left the executed envelope; a workflow
     # declaring it cannot even open a session, so Control never sees a turn.
     with pytest.raises(ValueError, match="mode='delegation' is not executed"):
-        await open_hub(team=hub_team(mode="delegation"))
+        await load_historical_hub(team=hub_team(mode="delegation"))
 
 
 # --- return edge (in_reply_to) ---------------------------------------------------
@@ -886,7 +900,7 @@ def message_id(hub: Hub, turn_index: int, sender: str) -> str:
 
 @pytest.mark.asyncio
 async def test_worker_message_replies_to_the_assign_that_admitted_it() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     await act(hub, 1, WRITER, "writer evidence")
     await act(hub, 2, LEAD, assign(REVIEWER, context_refs=[message_id(hub, 1, WRITER)]))
@@ -912,9 +926,9 @@ async def test_worker_message_replies_to_the_assign_that_admitted_it() -> None:
 
 @pytest.mark.asyncio
 async def test_replayed_worker_commit_reproduces_the_same_return_edge() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
-    writer = await admit(hub, 1, WRITER)
+    writer = await historical_claim(hub, 1, WRITER)
     first = await commit(hub, writer, "writer evidence")
     before = await hub.snapshot()
     replay = await commit(hub, writer, "writer evidence")
@@ -933,7 +947,7 @@ async def test_replayed_worker_commit_reproduces_the_same_return_edge() -> None:
 async def test_tampered_return_edge_is_rejected_before_the_next_effect(
     tampered: str | None,
 ) -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     await act(hub, 1, WRITER, "writer evidence")
     session = await hub.service.get_session(hub.session_id)
@@ -951,17 +965,17 @@ async def test_tampered_return_edge_is_rejected_before_the_next_effect(
     # The next coordinator admission re-binds every committed turn (the
     # consumed assign's target included) before any effect.
     with pytest.raises(RuntimeError, match="committed child message is incomplete"):
-        await admit(hub, 2, LEAD)
+        await complete(hub, None)
     assert await hub.snapshot() == before
 
 
 @pytest.mark.asyncio
 async def test_coordinator_and_static_recipe_messages_reply_to_nothing() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, conclude("nothing to delegate"))
     assert [m.in_reply_to for m in (await hub.interaction()).messages] == [None]
 
-    static = await open_hub(team=hub_team(topology="pipeline"))
+    static = await load_historical_hub(team=hub_team(topology="pipeline"))
     await act(static, 0, WRITER, "writer says")
     await act(static, 1, REVIEWER, "reviewer says")
     stored = await static.interaction()
@@ -972,7 +986,7 @@ async def test_coordinator_and_static_recipe_messages_reply_to_nothing() -> None
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["assign-only", "worker-returned"])
 async def test_completion_requires_a_conclude_from_the_last_turn(stage: str) -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     if stage == "worker-returned":
         await act(hub, 1, WRITER, "writer evidence")
@@ -987,7 +1001,7 @@ async def test_completion_requires_a_conclude_from_the_last_turn(stage: str) -> 
 
 @pytest.mark.asyncio
 async def test_completion_rechecks_every_stored_fact() -> None:
-    hub = await open_hub()
+    hub = await load_historical_hub()
     await act(hub, 0, LEAD, assign(WRITER))
     await act(hub, 1, WRITER, "writer evidence")
     await act(hub, 2, LEAD, conclude("ok"))
@@ -1008,7 +1022,7 @@ async def test_completion_rechecks_every_stored_fact() -> None:
 
 @pytest.mark.asyncio
 async def test_static_recipe_keeps_all_members_rule_and_carries_no_decision() -> None:
-    hub = await open_hub(team=hub_team(topology="pipeline"))
+    hub = await load_historical_hub(team=hub_team(topology="pipeline"))
     # No decision is required and no decision is accepted.
     writer = await admit(hub, 0, WRITER)
     before = await hub.snapshot()
@@ -1029,7 +1043,7 @@ async def test_static_recipe_keeps_all_members_rule_and_carries_no_decision() ->
 @pytest.mark.asyncio
 async def test_decisions_round_trip_sqlite_and_replay_exactly(tmp_path: Path) -> None:
     path = tmp_path / "decisions.sqlite"
-    hub = await open_hub(SqliteSessionStore(path))
+    hub = await load_historical_hub(SqliteSessionStore(path))
     await act(hub, 0, LEAD, assign(WRITER, expected_output="draft"))
     await act(hub, 1, WRITER, "writer evidence")
     await act(hub, 2, LEAD, conclude("accepted"))

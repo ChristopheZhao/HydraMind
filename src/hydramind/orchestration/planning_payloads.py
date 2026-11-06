@@ -177,6 +177,8 @@ def task_list_from_payload(
 
 
 def task_from_payload(raw: Any, *, goal: GoalSpec) -> PlanTaskSpec:
+    if isinstance(raw, dict) and (raw.get("team") is not None or raw.get("execution_mode") == "team"):
+        raise PlannerOutputError("main assignments cannot contain a nested TEAM; use an explicit user recipe")
     if not isinstance(raw, dict):
         raise PlannerOutputError("planner tasks must be JSON objects")
     key = _optional_string(raw.get("key"), owner="planner task key").strip()

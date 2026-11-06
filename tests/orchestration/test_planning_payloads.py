@@ -112,48 +112,23 @@ def test_execution_plan_payload_rejects_undeclared_tools() -> None:
 
 
 def test_execution_plan_payload_preserves_native_team_and_goal_artifacts() -> None:
-    goal = GoalSpec(
-        objective="write report",
-        available_tools=("search.web",),
-        expected_artifacts=("report.md",),
-    )
-    payload = {
-        "name": "goal-report",
-        "tasks": [
-            {
-                "key": "research",
-                "role": "researcher",
-                "tools": ["search.web"],
-                "expected_artifacts": ["report.md"],
-                "execution_mode": "team",
-                "team": {
-                    "id": "research-team",
-                    "tools": ["search.web"],
-                    "members": [
-                        {
-                            "id": "researcher",
-                            "role": "researcher",
-                            "tools": ["search.web"],
-                        }
-                    ],
-                    "protocol": {
-                        "orchestration": "declared",
-                        "mode": "team",
-                        "topology": "broadcast",
-                        "aggregation": "collect",
-                        "arbitration": "none",
-                    },
-                },
-            }
-        ],
-    }
-
+    goal = GoalSpec(objective="write report", available_tools=("search.web",),
+                    expected_artifacts=("report.md",))
+    payload = {"name": "goal-report", "tasks": [{
+        "key": "research", "role": "researcher", "tools": ["search.web"],
+        "expected_artifacts": ["report.md"], "execution_mode": "subagent",
+        "agent": {"id": "researcher", "role": "researcher", "tools": ["search.web"]},
+    }]}
     plan = execution_plan_from_payload(payload, goal)
-
     assert plan.name == "goal-report"
-    assert plan.tasks[0].team is not None
-    assert plan.tasks[0].team.id == "research-team"
+    assert plan.tasks[0].team is None
+    assert plan.tasks[0].agent.id == "researcher"
+    assert plan.tasks[0].agent.tools == plan.tasks[0].tools == ("search.web",)
     assert plan.tasks[0].contract.expected_artifacts == ("report.md",)
+    node = plan.to_goal_workflow_proposal().blueprint.nodes[0]
+    assert node.config["mas_agent"]["id"] == "researcher"
+    assert node.config["task_contract"]["expected_artifacts"] == ["report.md"]
+    assert node.config["execution_mode"] == "subagent" and "mas_team" not in node.config
 
 
 def test_plan_delta_payload_uses_feedback_when_refs_omitted() -> None:

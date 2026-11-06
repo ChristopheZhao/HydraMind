@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.models import (
     NodeAttempt,
     NodeState,
@@ -40,6 +41,7 @@ def record_tool_execution_started(
     """Record that a tool call started inside a node execution envelope."""
 
     attempt, node = find_effect_execution_owner(session, execution_id)
+    require_node_execution_authority(session, node.key)
     tool = find_tool_execution(attempt, effect_request_id)
     redacted_arguments = redact_value(arguments or {})
     if not isinstance(redacted_arguments, dict):
@@ -125,6 +127,7 @@ def grant_execution_lease(
     now: datetime,
 ) -> NodeAttempt:
     attempt, node = find_attempt_by_id(session, execution_id)
+    require_node_execution_authority(session, node.key)
     if attempt.node_key != node_key:
         raise ExecutionLeaseError(
             f"execution {execution_id!r} belongs to node {attempt.node_key!r}"

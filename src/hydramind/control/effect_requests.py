@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 import hydramind.control.session_execution as execution_bookkeeping
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.interaction_state import durable_interaction_id
 from hydramind.control.models import (
     EffectRequest,
@@ -109,6 +110,7 @@ def prepare_effect_request(
         _assert_intent(existing, digest)
         return existing.model_copy(deep=True)
 
+    require_node_execution_authority(session, attempt.node_key)
     opaque_id = f"effect-req-{uuid.uuid4().hex}"
     request = EffectRequest(
         request_id=opaque_id,
@@ -150,6 +152,7 @@ def mark_effect_request_dispatched(
         raise EffectRequestError(
             f"effect request {request_id!r} cannot dispatch from {request.status.value}"
         )
+    require_node_execution_authority(session, request.node_key)
     projection = request.redacted_projection.get("arguments", {})
     if not isinstance(projection, dict):
         raise EffectRequestError("effect request redacted arguments must be an object")

@@ -99,7 +99,7 @@ async def test_unauthorized_batch_is_a_legality_fact(mode, boundary):
         max_tool_rounds=0 if boundary == "zero-budget" else 1,
         report_builder=erase_report if boundary == "custom-report" else None,
     )
-    session = await _start(service, workflow, autonomous=True)
+    session = await _start(service, workflow, autonomous=mode != "team")
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.FAILED
@@ -179,7 +179,7 @@ async def test_child_legality_survives_parent_crash_without_reexecuting(mode, ta
     workflow = _workflow(mode)
     provider = MockProvider(scripted=[_turn(_call("not.allowed"))])
     agent = OrchestratorAgent(provider, control, workflow, tool_provider=tools, tool_runner=tools)
-    session = await _start(service, workflow, autonomous=True)
+    session = await _start(service, workflow, autonomous=mode != "team")
     with pytest.raises(RuntimeError) as raised:
         await agent.run_session(session.id)
     assert raised.value is control.error

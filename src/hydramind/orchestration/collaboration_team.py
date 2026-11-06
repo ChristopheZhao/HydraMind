@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.interaction_state import (
     DurableInteraction,
     TurnStatus,
@@ -11,13 +12,10 @@ from hydramind.control.interaction_state import (
 )
 from hydramind.harness.base import ModelHint
 from hydramind.mas import (
-    ORCHESTRATOR_ACTOR_ID,
-    AgentSpec,
     TeamSpec,
     require_executed_team,
 )
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
-from hydramind.orchestration.builtin_prompts import render_orchestrator_instructions
 from hydramind.orchestration.collaboration_contracts import (
     CollaborationExecutionRequest,
     CollaborationInvocationResult,
@@ -37,9 +35,6 @@ from hydramind.orchestration.collaboration_member import NativeTeamMemberRunner
 from hydramind.orchestration.collaboration_runtime import (
     NativeTeamInteractionRuntime,
 )
-from hydramind.orchestration.coordination_projection import (
-    project_coordination_decision_from_outcome,
-)
 from hydramind.orchestration.execution_harness import ChildExecutionRefusedError
 
 
@@ -55,6 +50,7 @@ class NativeTeamExecutor:
         record_interaction_event: InteractionLogRecorderFn | None = None,
         durable_recorder: DurableInteractionRecorder | None = None,
     ) -> None:
+        self._execution = execution
         self._events = NativeTeamEventEmitter(
             model_hint=model_hint,
             emit_trace=emit_trace,
@@ -73,22 +69,15 @@ class NativeTeamExecutor:
         self,
         request: CollaborationExecutionRequest,
     ) -> CollaborationInvocationResult:
+        session = await self._execution.control.service.get_session(request.session_id)
+        require_node_execution_authority(session, request.node_key)
+        if request.node_config != session.workflow_blueprint.node_spec(request.node_key).config:
+            raise RuntimeError("team configuration differs from the admitted workflow")
         team = _team_spec_from_config(request.node_config)
         require_executed_team(team)
-        orchestrator = _orchestrator_for(team, request)
         await self._events.invocation_started(request=request, team=team)
-        # WHO acts next is the protocol's verdict (``mas.protocol_semantics``,
-        # asked by the runtime once per step, re-checked by Control at admission).
-        # Declared orchestration runs BROADCAST/PIPELINE over the roster.
-        # Autonomous orchestration (ADR-0013): the session orchestrator's OWN
-        # episode (``ORCHESTRATOR_ACTOR_ID``, the node's role + instructions +
-        # the built-in coordination prompt) assigns one sub-agent at a time and
-        # concludes; a sub-agent reads only its assign and the relayed refs and
-        # returns to the orchestrator. No decision -> Control rejects with zero
-        # writes and the error propagates; nothing is defaulted or fabricated.
-        # Resume (S5b): the durable interaction belongs to the assignment, so a fresh
-        # attempt reloads the committed facts and the same functions resolve the
-        # exact pending operation instead of replaying the node.
+        # Only declared mechanical TEAM recipes remain executable. Session main
+        # owns autonomous assignment/revision; old protocol facts remain readable.
         interaction_id = durable_interaction_id(
             request.session_id, request.node_key, request.assignment_id,
         )
@@ -98,14 +87,14 @@ class NativeTeamExecutor:
             runtime = NativeTeamInteractionRuntime.seed_from_durable(
                 team=team,
                 interaction=resume_from,
-                orchestrator=orchestrator,
+                orchestrator=None,
             )
             results = self._prior_results_from_durable(runtime, resume_from)
         else:
             runtime = NativeTeamInteractionRuntime(
                 team=team,
                 interaction_id=interaction_id,
-                orchestrator=orchestrator,
+                orchestrator=None,
             )
         await self._interaction_log.interaction_started(
             request=request,
@@ -129,12 +118,6 @@ class NativeTeamExecutor:
                 # visible at agent granularity instead of a single MODEL_INVOKE. These are
                 # additive ``emit_trace`` calls through the existing seam — no RuntimeSession
                 # mutation (observe-only).
-                if scheduled_turn.is_orchestrator_turn:
-                    await self._events.orchestrator_handoff(
-                        request=request,
-                        actor=member.id,
-                        turn_detail=turn_detail,
-                    )
                 await self._events.turn_started(
                     request=request,
                     actor=member.id,
@@ -157,13 +140,6 @@ class NativeTeamExecutor:
                     turn_index=turn_index,
                     available_tools=request.tools,
                     seed_messages=scheduled_turn.seed_messages,
-                    # Orchestrator turns carry their typed decision into the
-                    # same Control commit as the turn (WP2a, contract §2 B).
-                    decision_projection=(
-                        project_coordination_decision_from_outcome
-                        if scheduled_turn.is_orchestrator_turn
-                        else None
-                    ),
                 )
                 member_result = member_turn.payload
                 results.append(member_result)
@@ -301,20 +277,6 @@ class NativeTeamExecutor:
                 )
             )
         return results
-
-
-def _orchestrator_for(
-    team: TeamSpec, request: CollaborationExecutionRequest
-) -> AgentSpec | None:
-    """The hub's actor spec (ADR-0013): the node's role + instructions + coordination prompt."""
-
-    if team.protocol.orchestration != "autonomous":
-        return None
-    return AgentSpec(
-        id=ORCHESTRATOR_ACTOR_ID,
-        role=request.agent_role,
-        instructions=render_orchestrator_instructions(request.system, team),
-    )
 
 
 def _team_spec_from_config(node_config: dict[str, Any]) -> TeamSpec:

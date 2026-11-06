@@ -6,6 +6,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from hydramind.control.episode_checks import committed_child_legality_checks
 from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.models import RuntimeSession
 from hydramind.harness.base import Message, MessageRole, ToolSpec
 from hydramind.mas import AgentSpec
@@ -84,6 +85,9 @@ class AgentNodeInvoker:
         harness: ExecutionHarness, lease_token: str | None = None,
     ) -> ExecutionEpisodeOutcome:
         authority = await self._execution.control.service.get_session(session.id)
+        require_node_execution_authority(authority, node_key)
+        if node_config != authority.workflow_blueprint.node_spec(node_key).config:
+            raise RuntimeError("node execution configuration differs from the admitted workflow")
         node = authority.nodes[node_key]
         parent = next((item for item in node.attempts if item.id == execution_id), None)
         if (

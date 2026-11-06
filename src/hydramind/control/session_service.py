@@ -36,6 +36,10 @@ from hydramind.control.episode_contracts import (
     ProposedTransitionKind,
     SessionTransitionProposal,
 )
+from hydramind.control.execution_authority import (
+    require_node_execution_authority,
+    validate_workflow_execution_authority,
+)
 from hydramind.control.gate_contracts import (
     BUILTIN_SESSION_TRANSITION_POLICY,
     CheckStatus,
@@ -275,6 +279,7 @@ class SessionService:
         recipe_instances: tuple[RecipeInstanceBinding, ...] = (),
     ) -> RuntimeSession:
         validate_workflow_blueprint(blueprint)
+        validate_workflow_execution_authority(blueprint, orchestration)
         validate_recipe_bindings(blueprint, recipe_instances)
         initial_decision_id = new_decision_id() if initial_plan is not None else None
         session = session_lifecycle.create_runtime_session(
@@ -368,6 +373,7 @@ class SessionService:
         )
         self._validate_revision_base(session, revision.expected_base_digest)
         validate_workflow_blueprint(revision.revised_blueprint)
+        validate_workflow_execution_authority(revision.revised_blueprint, session.orchestration)
         return await self._commit_workflow_revision(session, revision)
 
     @staticmethod
@@ -456,6 +462,7 @@ class SessionService:
     async def start_node(self, session_id: str, node_key: str) -> NodeState:
         session = await self.get_session(session_id)
         node = self._require_node(session, node_key)
+        require_node_execution_authority(session, node_key)
         self._require_assignment(node)
         self._node_transition(node, NodeStatus.RUNNING)
         await self._sessions.put(session)
@@ -475,6 +482,7 @@ class SessionService:
     ) -> NodeAttempt:
         session = await self.get_session(session_id)
         node = self._require_node(session, node_key)
+        require_node_execution_authority(session, node_key)
         assignment_id = self._require_assignment(node)
         attempt = NodeAttempt(
             node_key=node_key,
@@ -812,6 +820,7 @@ class SessionService:
             or node.latest_attempt() is not parent
         ):
             raise InvalidTransitionError("interaction parent is not the current running execution")
+        existed = interaction_id in session.durable_interactions
         interaction = durable_interaction_bookkeeping.start_durable_interaction(
             session,
             interaction_id=interaction_id,
@@ -825,7 +834,8 @@ class SessionService:
             workspace_id=workspace_id,
             now=_now(),
         )
-        await self._sessions.put(session)
+        if not existed:
+            await self._sessions.put(session)
         return interaction
 
     async def admit_child_execution(
@@ -1560,6 +1570,9 @@ class SessionService:
             try:
                 admission(decision.revision)
                 validate_workflow_blueprint(decision.revision.blueprint)
+                validate_workflow_execution_authority(
+                    decision.revision.blueprint, session.orchestration,
+                )
             except WorkflowAdmissionError as exc:
                 raise DecisionRefusedError(str(exc)) from exc
             if decision.revision.goal != session.goal:

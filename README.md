@@ -136,10 +136,12 @@ uv run hydramind worker once examples/short_video/workflow.yaml \
 
 ## Run a native-team example (offline replay regression)
 
-HydraMind can run a **native multi-agent team** as a first-class workflow node.
-Declare a team in a node's `config.mas_team` (members, collaboration protocol,
-topology); the orchestrator drives the members as scheduled agent turns (ADR-0013)
-and a team member can emit tool calls to produce artifacts.
+Declared workflows can run a **native multi-agent team** as a mechanical
+PIPELINE or BROADCAST node. Declare `config.mas_team` with
+`protocol.orchestration: declared`; its scheduled members may use their permitted
+tools to produce artifacts. Autonomous goal execution uses single-agent
+assignments or explicit user-recipe expansion under the session main, rather than
+constructing another team hub.
 
 > This example runs on `--provider mock` + a recorded fixture, so it is a
 > **deterministic replay / plumbing regression**, not live-MAS acceptance. It

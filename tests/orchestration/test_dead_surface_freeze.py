@@ -83,27 +83,33 @@ async def test_executor_backstop_rejects_unexecuted_team(
     # Bypass PlanTaskSpec entirely (hand-authored mas_team config) to prove the
     # executor backstop fails closed before any member is spawned. Shrink the executed
     # envelope so the guard fires (see the projection test for rationale).
+    from hydramind.control import ExecutionLeaseMode
+    from hydramind.control.states import SessionOrchestration
+    team = _team()
+    workflow = WorkflowBlueprint(name="dead-surface-backstop", nodes=(WorkflowNodeSpec(
+        key="collaborate", role="coordinator", config={
+            "execution_mode": "team", "mas_team": team.model_dump(mode="json"),
+        }),))
+    service = SessionService(InMemorySessionStore())
+    control = ControlPlane(service)
+    provider = MockProvider()
+    agent = OrchestratorAgent(provider=provider, control=control, workflow=workflow)
+    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    execution = await control.open_node_execution(session.id, "collaborate",
+        harness_id=agent._execution_harness.name, lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace")
     monkeypatch.setattr("hydramind.mas.capability.EXECUTED_MODES", frozenset())
-
-    agent = OrchestratorAgent(
-        provider=MockProvider(),
-        control=ControlPlane(SessionService(InMemorySessionStore())),
-        workflow=WorkflowBlueprint(
-            name="dead-surface-backstop",
-            nodes=(WorkflowNodeSpec(key="collaborate", role="coordinator"),),
-        ),
-    )
     request = CollaborationExecutionRequest(
-        session_id="sess",
+        session_id=session.id,
         node_key="collaborate",
-        execution_id="exec",
-        assignment_id='assignment-fixture',
+        execution_id=execution.id,
+        assignment_id=execution.assignment_id,
         trace_id="trace",
         messages=[],
         system="system",
         tools=[],
         agent_role="coordinator",
-        node_config={"mas_team": _team().model_dump(mode="json")},
+        node_config=workflow.node_spec("collaborate").config,
         harness_id=agent._execution_harness.name,
         child_harness=agent._execution_harness,
     )

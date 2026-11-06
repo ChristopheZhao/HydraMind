@@ -39,6 +39,7 @@ from tests.control.test_child_execution_commit import (
     _admission_kwargs,
     _outcome,
 )
+from tests.historical_team_facts import load_historical_parent, load_historical_pending_claim
 from tests.orchestration.plan001_wp0r_support import assignment, conclude
 
 # PLAN-20260809-001 WP2a/WP4b: the "coordinator" (COORDINATOR_SUMMARY) fixture
@@ -105,16 +106,17 @@ async def gated_team(
             ),
         ),
     )
-    session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, NODE_KEY)
-    parent = await service.start_node_execution(
-        session.id,
-        NODE_KEY,
-        harness_id=HARNESS_ID,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-parent",
-    )
+    if adaptive and mode != "subagent":
+        # Typed aggregate tests retain pre-retirement original dispatched claims.
+        session, parent = await load_historical_parent(store, blueprint, harness_id=HARNESS_ID)
+    else:
+        session = await service.create_session(blueprint, orchestration=SessionOrchestration.DECLARED)
+        await service.mark_session_running(session.id)
+        await service.start_node(session.id, NODE_KEY)
+        parent = await service.start_node_execution(
+            session.id, NODE_KEY, harness_id=HARNESS_ID,
+            lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-parent",
+        )
     for index, actor in enumerate(members):
         kwargs = (await _admission_kwargs(service, session.id, parent.id))
         trace = f"trace-parent:child:{index}:{actor}"
@@ -133,7 +135,9 @@ async def gated_team(
         )
         kwargs["request_payload"]["role"] = roles.get(actor, actor)
         kwargs["request_payload"]["parent_context"]["metadata"]["member_id"] = actor
-        interaction = await control.admit_child_execution(session.id, **kwargs)
+        interaction = (await load_historical_pending_claim(service, session.id, **kwargs)
+                       if adaptive and mode != "subagent"
+                       else await control.admit_child_execution(session.id, **kwargs))
         turn = interaction.turn_by_index(index)
         assert turn is not None and turn.attempt_id is not None
         content = contents[index]
@@ -302,6 +306,9 @@ async def test_real_team_episode_sqlite_restart_does_not_reinvoke_agents(
     mode: str, tmp_path: Path
 ) -> None:
     path = tmp_path / "team-production.sqlite"
+    declared_team = TeamSpec(id="declared-rebuild",
+        members=(AgentSpec(id="writer", role="writer"), AgentSpec(id="lead", role="lead")),
+        protocol=CollaborationProtocol(topology="pipeline", aggregation="collect"))
     blueprint = WorkflowBlueprint(
         name="p002-team-production",
         nodes=(
@@ -311,12 +318,12 @@ async def test_real_team_episode_sqlite_restart_does_not_reinvoke_agents(
                 gate_policy=BUILTIN_NO_GATE_POLICY,
                 config={
                     "execution_mode": "team",
-                    "mas_team": coordinator_team().model_dump(mode="json"),
+                    "mas_team": declared_team.model_dump(mode="json"),
                 },
             ),
         ),
     )
-    scripted = COORDINATOR_CONTENTS
+    scripted = ("worker evidence", "Agent summary")
     provider = MockProvider(scripted=[ScriptedTurn(content=text) for text in scripted])
     service = SessionService(SqliteSessionStore(path))
     agent = OrchestratorAgent(provider, ControlPlane(service, gate_fn=gate_fn()), blueprint)
@@ -326,8 +333,8 @@ async def test_real_team_episode_sqlite_restart_does_not_reinvoke_agents(
     assert stored.status.value == "completed"
     assert len(provider.invocations) == len(scripted)
     interaction = next(iter(stored.durable_interactions.values()))
-    assert interaction.outcome is not None
-    assert interaction.outcome.coordinator.summary == "Agent summary"
+    assert interaction.outcome is None
+    assert [message.content for message in interaction.messages] == list(scripted)
     before = stored.model_dump(mode="json")
     fresh_service = SessionService(SqliteSessionStore(path))
     fresh_provider = MockProvider()

@@ -149,6 +149,7 @@ async def _run(
     provider: ModelProvider,
     execution_id: str,
     team: TeamSpec | None = None,
+    messages: list[Message] | None = None,
 ) -> InvocationResult:
     agent = OrchestratorAgent(
         provider=provider,
@@ -182,7 +183,7 @@ async def _run(
         execution_id=execution.id,
         assignment_id=execution.assignment_id,
         trace_id=trace_id,
-        messages=[Message(role=MessageRole.USER, content="work")],
+        messages=messages if messages is not None else [Message(role=MessageRole.USER, content="work")],
         system="system",
         tools=None,
         agent_role="coordinator",
@@ -372,6 +373,8 @@ async def test_recovered_turn_rejects_changed_child_request_without_side_effect(
     recovered_turn = recovered.turn_by_index(1)
     assert recovered_turn is not None
 
+    before_config = (await service.get_session(session_id)).workflow_blueprint.node_spec(NODE_KEY).config
+    rejected_seeds = {}
     with pytest.raises(RuntimeError, match="request_digest"):
         await _run(
             control=control,
@@ -380,13 +383,15 @@ async def test_recovered_turn_rejects_changed_child_request_without_side_effect(
                 content_by_id={},
                 side_effects=side_effects,
                 crash_ids=set(),
-                seen_seed_by_id={},
+                seen_seed_by_id=rejected_seeds,
             ),
             execution_id="exec-2",
-            team=_team(m2_instructions="changed after recovery"),
+            messages=[Message(role=MessageRole.USER, content="changed dynamic input after recovery")],
         )
 
     assert side_effects == {"m1": 1}
+    assert rejected_seeds == {}
+    assert (await service.get_session(session_id)).workflow_blueprint.node_spec(NODE_KEY).config == before_config
     rejected = await control.get_durable_interaction(session_id, interaction_id)
     assert rejected is not None
     assert rejected.turn_by_index(1) == recovered_turn

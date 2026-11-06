@@ -169,8 +169,9 @@ new work from a new physical execution of the same work (see `20-control-plane.m
 §2). SUBAGENT and TEAM derive their interaction addresses from the actual parent
 assignment; a legitimate task revision uses a distinct interaction while same-task
 recovery retains committed child sources. Node-spec digests remain content checks,
-not task identities. This prerequisite does not unify the autonomous TEAM hub with
-main or retire the durable substrate.
+not task identities. That identity prerequisite alone did not unify coordination;
+the current session-main authority boundary is described in §7.2. Durable
+substrate retirement remains M3.
 
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
@@ -213,30 +214,28 @@ Native multi-agent collaboration is expressed with public contracts under
 
 - `AgentSpec` describes one role-bearing participant, including its declared
   tool subset.
-- `TeamSpec` is the roster of sub-agents the orchestrator drives; member ids are
-  unique and may not claim the reserved orchestrator id.
-- `CollaborationProtocol` states the orchestration mode (`declared` |
-  `autonomous`), routing and arbitration policy without embedding prompts in code.
+- `TeamSpec` describes a declared mechanical roster or an old committed team;
+  member ids are unique and may not claim the reserved orchestrator id.
+- `CollaborationProtocol` preserves declared mechanics and historical autonomous
+  protocol interpretation. Its field is not permission to run a new hub; session
+  execution authority is checked separately by Control.
 - `SharedWorkspace` is a lightweight scoped identity/metadata marker for a team.
   (Its `artifact_refs`/`memory_refs` fields were removed in S102 — collaboration
   data flows through the interaction's committed messages, not workspace
   references.)
 
-Goal-derived tasks carry these specs as typed fields (`PlanTaskSpec.agent` and
-`PlanTaskSpec.team`). Projection to `WorkflowNodeSpec.config` writes
-`mas_agent`/`mas_team` JSON and selects `execution_mode="team"` for teams. A team
-executes inside `NativeTeamExecutor` in one of two orchestration modes, both
-admitted by the same Control rules and evaluated by the same pure functions in
-`hydramind.mas.protocol_semantics` (ADR-0013). *Declared*: the recipe is fixed
-(TEAM/BROADCAST, TEAM/PIPELINE); the orchestrator executes it and sub-agents
-fill node content. *Autonomous*: the orchestrator's own turns assign one
-sub-agent at a time and conclude (§7.1). Node dispatch is type-directed via
-`NodeExecutionMode` (no magic-string `execution_mode` sniffing). DEBATE,
-DELEGATION and VOTE stay declared in the ontology but are NOT executed: all fail
-closed at `require_executed_team` (PLAN-20260809-001 WP1 / WP2b / WP4c); the
-member-led `coordinator` topology was removed in WP4b. Voting, if ever needed,
-is an aggregation option of the declared BROADCAST recipe (undecided allowed,
-next step decided by the orchestrator), not a mode.
+Goal-derived tasks are single-agent assignments (`DIRECT` or `SUBAGENT`),
+optionally obtained by pure expansion of a user recipe. Main owns their explicit
+initial plan, revisions and completion. A goal task cannot contain `TeamSpec`.
+Declared workflows may retain mechanical TEAM/BROADCAST and TEAM/PIPELINE nodes;
+they have no autonomous hub. Control's session-scoped execution-authority check
+is applied again at execution and effect boundaries, including direct API calls.
+
+The MAS ontology and protocol functions still parse old autonomous TEAM facts.
+Their capability set describes representable historical semantics, not permission
+to execute a new hub. `NativeTeamExecutor` no longer constructs a hub Agent or
+projects new assign/conclude decisions. DEBATE, DELEGATION and VOTE remain outside
+the executed envelope. No per-node label can grant autonomous coordination.
 
 The legacy `config.subagents` / `execution_mode="subagent_group"` path was RETIRED
 (S98) — it is removed from source and fails closed; a node with an out-of-envelope
@@ -278,11 +277,13 @@ exist, and passes only those specs to the harness for the matching node. A
 workflow node that omits both declarations receives `[]`, and undeclared tool
 calls fail before any tool runner executes.
 
-### 7.1 Autonomous orchestration (`orchestration: autonomous`)
+### 7.1 Historical autonomous TEAM facts (new execution retired)
 
-ADR-0013 (PLAN-20260809-001 WP2/WP4b): the session orchestrator is the only hub.
-Its own episode produces every `assign`/`conclude` of a team node; nothing in
-Orchestration or Control invents a decision, and no roster member is a hub.
+The following describes previously committed ADR-0013 TEAM facts. Readers retain
+these source/return-edge/decision checks until M3. They do not authorize a new
+hub or worker turn. Old unfinished autonomous TEAMs are not automatically resumed
+or converted to declared/leaf execution; their recorded facts and original
+in-flight outcome reports remain subject to their existing bindings.
 
 - **Orchestrator-first.** With no decision recorded, only the orchestrator is
   admissible (reserved actor id `ORCHESTRATOR_ACTOR_ID`, run as a child episode
@@ -318,7 +319,7 @@ Orchestration or Control invents a decision, and no roster member is a hub.
 - **Safety budget.** Any round/turn cap can only abort the interaction to FAILED;
   it may never fabricate a conclude (see ADR-0008 addendum).
 
-### 7.2 Shared Agent execution and the remaining coordination split
+### 7.2 Shared Agent execution and session-main coordination
 
 The session main, DIRECT nodes, and SUBAGENT/TEAM members now use the selected
 harness's same initial model invocation and model/tool loop. At **session
@@ -339,11 +340,10 @@ configured factory when rebuilding goal agents from durable state; the worker
 receives this callable as runtime configuration rather than recovering a
 serialized callable from the session. No common Python instance is required.
 
-At **node scope**, autonomous TEAM coordination still uses the interaction's
-task and committed messages (§7.1). Its actor label is also `orchestrator`, but
-the context scope and coordination loop remain separate from the session main.
-Shared execution machinery does not establish a unified assignment/feedback
-loop or retire that autonomous TEAM hub.
+Autonomous assignments and their next decisions now belong to this session main.
+`NativeTeamExecutor` executes only declared mechanical teams. The old node hub's
+separate model-call/context path is not executable; historical protocol readers
+remain for committed facts (§7.1), not as a second coordination authority.
 
 A `revise_plan` triggered at a decision point (an orchestrator
 decision; a human decides R2/R4 stops directly and never invokes it) receives typed, bounded `ReplanNodeFacts`
@@ -359,19 +359,23 @@ EXECUTION_FAILED triggers read Control's route row (`RuntimeDecision.gate_route`
 R5a, ADR-0016) and never re-derive it; an execution failure admits no accept;
 an accept lists the failed delivery `check_id`s in `accepted_checks`.
 
+A real R5a trajectory can use an explicitly configured deterministic child
+delivery check and the existing parent failure proposal. This does not make
+NoGate invent a delivery check or add an automatic retry/route; default main
+permissions and the admitted gate policy remain unchanged.
+
 The target is one main Agent owning planning, delegation, member-feedback
 interpretation, replanning, and completion decisions, supported by the harness's
 execution loop, context handling, permitted tools, evidence, and limits.
 Continuity means reconstructible decision context from authoritative state; it
 does not require one Python instance or an indefinitely resident context window.
-The withdrawn `run_decision_episode` proposal remains withdrawn. M2-AGENT
-changes the running machinery and node binding; node-level acceptance remains
-the prerequisite for M2-COORDINATION to unify assignments/member feedback,
-retire the autonomous TEAM hub, and migrate recipe/mode/decision accounting.
-The full M2 target is subject to their joint behavioral acceptance
-(ADR-0014 D1/D3, amended by ADR-0018). M3 separately retires the duplicate
-durable substrate under its parity conditions (D2). Until coordination
-migration, the node-scope turns of §7.1 do not consume session decision rounds.
+The withdrawn `run_decision_episode` proposal remains withdrawn. Recipe expansion,
+assignment identity and single-member execution are reused by the main-authority
+migration. Main decision rounds still count existing admitted/refused decision
+attempts; worker model/tool rounds do not consume them or create new triggers.
+The M2 coordination contract requires joint behavioral acceptance of authority,
+feedback, event and recovery responsibilities. M3 separately retires the duplicate
+durable substrate under its named parity conditions.
 This execution refactor introduces no tools, budgets, decision triggers, or
 behavior-specific public entry points.
 
@@ -442,5 +446,20 @@ commit boundary, including direct API submissions. A refused main rewrite
 consumes its reserved round and creates no business revision. Expanded workers
 retain their ordinary model/tool/observation loops, effect/lease bindings,
 source visibility and authoritative feedback, including after SQLite rebuild.
-This prerequisite does not retire the existing autonomous TEAM hub, close O6 or
-complete the broader M2 coordination migration or M3 substrate work.
+The recipe prerequisite alone did not retire the old hub. New execution authority
+is now restricted as described above; M3 substrate retirement and live acceptance
+remain separate.
+
+### Single-member Agent observations
+
+The common child episode emits `AGENT_TURN_STARTED` only after a new Control
+claim. It emits completed/message observations only after Control authorizes the
+child outcome. Reusing an already completed child returns before those events,
+so recovery does not fabricate another Agent turn. Declared TEAM keeps its own
+existing event emitter and receives no duplicate emission from this branch.
+
+The actor is the admitted turn's actual `agent_id`; execution/trace ids identify
+the child occurrence, while detail retains parent execution, assignment and
+interaction/turn bindings. No team id, topology or hub handoff is fabricated for
+a single member. Message previews remain observation-origin records excluded by
+F3 context admission; main's authoritative feedback continues to come from Control.

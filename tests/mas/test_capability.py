@@ -236,15 +236,25 @@ def test_pipeline_topology_is_executed() -> None:
 
 
 def test_autonomous_orchestration_and_summary_aggregation_are_executed() -> None:
-    # PLAN-20260809-001 WP4b (ADR-0013): autonomous orchestration with the
-    # COORDINATOR_SUMMARY aggregation is the executed hub recipe; the retired
-    # ``coordinator`` topology is no longer a value at all.
+    # The historical grammar remains interpretable; it no longer grants new
+    # execution authority. New permission is checked separately by Control.
     autonomous = CollaborationProtocol(
         orchestration="autonomous", aggregation=AggregationStrategy.COORDINATOR_SUMMARY
     )
     assert executed_protocol_violations(autonomous) == ()
     require_executed_team(_team(autonomous))
     assert "coordinator" not in {topology.value for topology in CollaborationTopology}
+
+    from hydramind.control import WorkflowNodeSpec
+    from hydramind.control.execution_authority import validate_node_execution_authority
+    from hydramind.control.states import SessionOrchestration
+    from hydramind.control.workflow_contract import WorkflowAdmissionError
+
+    node = WorkflowNodeSpec(key="old-hub", role="coordinator", config={
+        "execution_mode": "team", "mas_team": _team(autonomous).model_dump(mode="json"),
+    })
+    with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+        validate_node_execution_authority(node, SessionOrchestration.DECLARED)
 
 
 def test_workspace_is_a_scope_marker_with_no_executable_refs() -> None:

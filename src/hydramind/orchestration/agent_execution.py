@@ -15,6 +15,7 @@ from hydramind.control.interaction_state import (
     DurableInteractionKind,
     durable_interaction_id,
 )
+from hydramind.control.session_durable_interactions import child_result_content
 from hydramind.harness.base import (
     InvocationResult,
     Message,
@@ -30,7 +31,9 @@ from hydramind.observability import (
     Emitter,
     ObservationEvent,
     ObservationEventKind,
+    compact_text,
 )
+from hydramind.observability.event_details import AgentMessageSentDetail, AgentTurnDetail
 from hydramind.orchestration.agent_tools import AgentToolExecutor, ToolRunner
 from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
@@ -247,6 +250,21 @@ class AgentExecutionRuntime:
                 f"Control admission omitted child occurrence for "
                 f"{interaction_id}:{turn_index}"
             )
+        turn_detail = {
+            **AgentTurnDetail(
+                interaction_id=interaction_id, turn_index=turn_index,
+                role=spawn_request.role,
+            ).model_dump(mode="json", exclude_none=True),
+            "parent_execution_id": parent_execution_id,
+            "assignment_id": admitted.assignment_id,
+        }
+        if interaction_kind == "subagent":
+            await self.emit_trace(
+                ObservationEventKind.AGENT_TURN_STARTED,
+                session_id=session_id, node_key=node_key,
+                execution_id=turn.attempt_id, trace_id=turn.trace_id or child_trace_id,
+                actor=turn.agent_id, detail=turn_detail,
+            )
         spawned = await self.subagent_spawner.spawn(
             spawn_request,
             child_id=turn.attempt_id,
@@ -310,6 +328,24 @@ class AgentExecutionRuntime:
             )
             raise ChildExecutionRefusedError(
                 f"child execution {spawned.id!r} was not authorized: {facts}"
+            )
+        if interaction_kind == "subagent":
+            await self.emit_trace(
+                ObservationEventKind.AGENT_TURN_COMPLETED,
+                session_id=session_id, node_key=node_key,
+                execution_id=turn.attempt_id, trace_id=turn.trace_id or child_trace_id,
+                actor=turn.agent_id,
+                detail={**turn_detail, "tool_call_count": len(outcome.tool_evidence)},
+            )
+            message = AgentMessageSentDetail(
+                **turn_detail,
+                content_preview=compact_text(child_result_content(outcome)),
+            )
+            await self.emit_trace(
+                ObservationEventKind.AGENT_MESSAGE_SENT,
+                session_id=session_id, node_key=node_key,
+                execution_id=turn.attempt_id, trace_id=turn.trace_id or child_trace_id,
+                actor=turn.agent_id, detail=message.model_dump(mode="json", exclude_none=True),
             )
         return outcome
 

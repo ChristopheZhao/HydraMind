@@ -21,17 +21,8 @@ from hydramind.harness.base import InvocationResult
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import OrchestratorAgent
-from hydramind.orchestration.builtin_prompts.orchestrator import MESSAGE_ID_HEADER_TEMPLATE
 from hydramind.orchestration.collaboration_runtime import NativeTeamInteractionRuntime
 from hydramind.testing import MockProvider, ScriptedTurn
-from tests.orchestration.plan001_wp0r_support import (
-    TEAM_AUTONOMOUS,
-    WORKER_A,
-    assignment,
-    blueprint,
-    conclude,
-    hub_team,
-)
 from tests.orchestration.test_turn_limit_ends_loop import _echo_registry, _no_gate_control
 
 PENDING_CALL = ToolCall(id="pending", name="test.echo", arguments={"value": 2})
@@ -182,26 +173,34 @@ async def test_rebuilt_agent_reuses_committed_member_feedback(content, pending, 
 
 @pytest.mark.asyncio
 async def test_autonomous_hub_receives_committed_feedback_with_durable_id_header() -> None:
-    team = hub_team(TEAM_AUTONOMOUS)
+    from hydramind.orchestration import GoalDrivenOrchestratorAgent, GoalSpec
+    from hydramind.orchestration.planning_contracts import validate_goal_workflow_proposal
     executed = []
     tools = _echo_registry(executed)
     provider = MockProvider(scripted=[
-        ScriptedTurn(content=assignment(WORKER_A)),
+        ScriptedTurn(content=json.dumps({"tasks": [{"key": "work", "role": "worker_a",
+            "execution_mode": "subagent", "tools": ["test.echo"]}]})),
         *_first_script("partial", True),
-        ScriptedTurn(content=conclude()),
+        ScriptedTurn(content='{"complete": true, "result_nodes": ["work"]}'),
     ])
-    service = SessionService(InMemorySessionStore())
-    agent = _agent(provider, service, blueprint(team), tools)
-    session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    service = SessionService(InMemorySessionStore(), goal_workflow_admission=validate_goal_workflow_proposal)
+    agent = GoalDrivenOrchestratorAgent(provider=provider, control=_no_gate_control(service),
+        tool_provider=tools, tool_runner=tools, max_tool_rounds=1,
+        max_decision_rounds=4, decision_rounds_threshold=0)
+    session = await agent.start_goal(GoalSpec(objective="Read canonical Control feedback", available_tools=("test.echo",)))
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.COMPLETED
-    interaction = next(iter(stored.durable_interactions.values()))
-    message = next(message for message in interaction.messages if message.sender == WORKER_A)
-    actual = next(message.content for message in provider.invocations[-1]["messages"]
-                  if message.name == WORKER_A)
-    assert actual == MESSAGE_ID_HEADER_TEMPLATE.format(message_id=message.id) + "\n" + message.content
+    [interaction] = stored.durable_interactions.values()
+    [message] = interaction.messages
+    [fact] = json.loads(provider.invocations[-1]["messages"][0].content)["node_facts"]
     assert message.content == "partial"
+    parent = stored.nodes["work"].latest_attempt()
+    assert json.loads(fact["output_summary"]) == parent.admitted_outcome.report.output
+    assert fact["gate_id"] == parent.committed_gate_result.id
+    assert parent.admitted_outcome.report.output["text"] == "partial"
+    assert fact["assignment_id"] == interaction.assignment_id
+    assert fact["turn_facts"][0]["agent_id"] == "worker_a"
     assert len(provider.invocations) == 4 and executed == [1]
-    child = interaction.turns[1].admitted_outcome
+    child = interaction.turns[0].admitted_outcome
     assert child is not None and child.report.output["unexecuted_tool_calls"] == [PENDING_CALL.model_dump()]

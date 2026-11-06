@@ -17,6 +17,8 @@ from hydramind.control import (
     WorkflowBlueprint,
     WorkflowNodeSpec,
 )
+from hydramind.control.execution_authority import validate_workflow_execution_authority
+from hydramind.control.states import SessionOrchestration
 from hydramind.control.verifier_contracts import gate_policy_for_task_contract
 from hydramind.control.workflow_contract import (
     RESERVED_NODE_CONFIG_FIELDS,
@@ -475,6 +477,7 @@ def admit_goal_plan(
     admitted = with_goal_quality_contract(with_goal_expected_artifacts(plan))
     validate_recipe_expansion(admitted.goal, admitted.to_blueprint(), admitted.recipe_instances)
     validate_workflow_blueprint(admitted.to_blueprint())
+    validate_workflow_execution_authority(admitted.to_blueprint(), SessionOrchestration.AUTONOMOUS)
     return admitted
 
 

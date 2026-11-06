@@ -201,7 +201,7 @@ async def _run_team(
             system="system",
             tools=None,
             agent_role="coordinator",
-            node_config={"mas_team": resolved_team.model_dump(mode="json")},
+            node_config={"execution_mode": "team", "mas_team": resolved_team.model_dump(mode="json")},
             harness_id="HydraMindExecutionHarness",
             child_harness=harness,
         )
@@ -377,7 +377,7 @@ async def test_admission_conflict_at_the_first_claim_propagates_unmasked() -> No
 
     control, service, session_id = await _make_control()  # plain node, no mas_team
 
-    with pytest.raises(RuntimeError, match="interaction kind label 'team' conflicts") as raised:
+    with pytest.raises(RuntimeError, match="team configuration differs from the admitted workflow") as raised:
         await _run_team(control=control, session_id=session_id, provider=_CallbackProvider())
 
     assert not isinstance(raised.value, KeyError)

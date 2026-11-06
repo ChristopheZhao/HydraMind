@@ -39,6 +39,7 @@ from hydramind.control.episode_contracts import (
     FailureCategory,
     ProposedTransitionKind,
 )
+from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.gate_contracts import (
     GateDisposition,
     GateResult,
@@ -151,6 +152,7 @@ def start_durable_interaction(
             conflict_prefix="durable interaction conflict",
         )
         return existing
+    require_node_execution_authority(session, node_key)
     # G-01 (WP4a): the caller's labels must restate the admitted team at the
     # FIRST admission; a label never selects the rule set (that is read from
     # ``admitted_team_spec`` on every admission and commit). G-02 (WP4d): the
@@ -676,6 +678,9 @@ def admit_durable_child_execution(
     if interaction_id != durable_interaction_id(session.id, node_key, assignment_id):
         raise DurableInteractionConflictError("child execution assignment address conflicts")
     interaction = session.durable_interactions.get(interaction_id)
+    existing_turn = interaction.turn_by_index(turn_index) if interaction is not None else None
+    if existing_turn is None or existing_turn.status is not TurnStatus.COMPLETED:
+        require_node_execution_authority(session, node_key)
     if interaction is None:
         interaction = start_durable_interaction(
             session,
