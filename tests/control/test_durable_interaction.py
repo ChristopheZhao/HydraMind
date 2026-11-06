@@ -164,6 +164,7 @@ async def _run_team(
         session_id=session_id,
         node_key=NODE_KEY,
         execution_id=execution.id,
+        assignment_id=execution.assignment_id,
         trace_id="trace",
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
@@ -210,7 +211,7 @@ async def test_durable_authoritative_state_recorded_with_full_content() -> None:
         control=control, session_id=session_id, team=team, provider=harness
     )
 
-    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
+    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id))
     assert isinstance(interaction, DurableInteraction)
     # Interaction completed and is the authoritative aggregate.
     assert interaction.status is InteractionStatus.COMPLETED
@@ -263,7 +264,7 @@ async def test_version_increments_per_durable_append() -> None:
         ),
         protocol={"topology": "pipeline"},
     )
-    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
+    control, service, session_id = await _make_control(InMemorySessionStore(), team)
     await _run_team(
         control=control,
         session_id=session_id,
@@ -271,7 +272,7 @@ async def test_version_increments_per_durable_append() -> None:
         provider=_ContentHarness({}),
     )
 
-    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
+    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id))
     assert interaction is not None
     # version 1 = interaction start; +2 per pre-effect child admission (turn +
     # lease); +1 per atomic outcome/GateResult/message commit; +1 complete.
@@ -294,7 +295,7 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
             "aggregation": "coordinator_summary",
         },
     )
-    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
+    control, service, session_id = await _make_control(InMemorySessionStore(), team)
     # PLAN-20260809-001 WP2a/WP4b: the orchestrator's own turn (node role
     # "coordinator", actor ``ORCHESTRATOR_ACTOR_ID``) drives the interaction;
     # the durable summary is its conclude, recorded next to its assign decision.
@@ -309,7 +310,7 @@ async def test_coordinator_outcome_recorded_typed_and_durable() -> None:
         control=control, session_id=session_id, team=team, provider=harness
     )
 
-    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
+    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id))
     assert interaction is not None
     assert interaction.outcome is not None
     coordinator = interaction.outcome.coordinator
@@ -335,7 +336,7 @@ async def test_durable_state_survives_fresh_session_service(tmp_path: Path) -> N
         ),
         protocol={"topology": "pipeline"},
     )
-    control, _service, session_id = await _make_control(SqliteSessionStore(store_path), team)
+    control, service, session_id = await _make_control(SqliteSessionStore(store_path), team)
     await _run_team(
         control=control,
         session_id=session_id,
@@ -345,7 +346,7 @@ async def test_durable_state_survives_fresh_session_service(tmp_path: Path) -> N
 
     # Fresh SessionService over the SAME on-disk store == restart.
     reopened = SessionService(SqliteSessionStore(store_path))
-    interaction = await reopened.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
+    interaction = await reopened.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id))
     assert interaction is not None
     assert interaction.status is InteractionStatus.COMPLETED
     assert [t.status for t in interaction.turns] == [
@@ -363,14 +364,14 @@ async def test_duplicate_team_result_commit_is_idempotent() -> None:
         members=(AgentSpec(id="writer", role="writer"),),
         protocol={"topology": "pipeline"},
     )
-    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
+    control, service, session_id = await _make_control(InMemorySessionStore(), team)
     await _run_team(
         control=control,
         session_id=session_id,
         team=team,
         provider=_ContentHarness({"writer": LONG_BODY}),
     )
-    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    interaction_id = durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
     before = await control.get_durable_interaction(session_id, interaction_id)
     assert before is not None
 
@@ -396,7 +397,7 @@ async def test_team_result_cannot_complete_without_gated_child_facts() -> None:
         protocol={"topology": "pipeline"},
     )
     session = await service.create_session(_blueprint(team), orchestration=SessionOrchestration.DECLARED)
-    interaction_id = durable_interaction_id(session.id, NODE_KEY)
+    interaction_id = durable_interaction_id(session.id, NODE_KEY, session.nodes[NODE_KEY].assignment_id)
     parent = await control.open_node_execution(
         session.id,
         NODE_KEY,
@@ -442,7 +443,7 @@ async def test_member_runtime_error_leaves_the_interaction_running() -> None:
         ),
         protocol={"topology": "pipeline"},
     )
-    control, _service, session_id = await _make_control(InMemorySessionStore(), team)
+    control, service, session_id = await _make_control(InMemorySessionStore(), team)
 
     class _BoomProvider(_ContentHarness):
         async def complete(
@@ -466,7 +467,7 @@ async def test_member_runtime_error_leaves_the_interaction_running() -> None:
             provider=_BoomProvider({}),
         )
 
-    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY))
+    interaction = await control.get_durable_interaction(session_id, durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id))
     assert interaction is not None
     assert interaction.status is InteractionStatus.RUNNING
     assert interaction.error is None
@@ -494,7 +495,7 @@ async def test_recorded_child_refusal_records_durable_failed_status() -> None:
             provider=_ContentHarness({"writer": "draft"}),
         )
 
-    interaction = await control.get_durable_interaction(session.id, durable_interaction_id(session.id, NODE_KEY))
+    interaction = await control.get_durable_interaction(session.id, durable_interaction_id(session.id, NODE_KEY, session.nodes[NODE_KEY].assignment_id))
     assert interaction is not None
     assert interaction.status is InteractionStatus.FAILED
     assert interaction.turns[0].committed_gate_result is not None
@@ -537,7 +538,7 @@ async def test_kernel_interaction_stays_ephemeral_and_log_is_projection() -> Non
     # aggregate is a DurableInteraction (control type), and RuntimeSession holds
     # it under durable_interactions, separate from the preview log.
     session = await service.get_session(session_id)
-    assert durable_interaction_id(session_id, NODE_KEY) in session.durable_interactions
-    durable = session.durable_interactions[durable_interaction_id(session_id, NODE_KEY)]
+    assert durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id) in session.durable_interactions
+    durable = session.durable_interactions[durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)]
     assert isinstance(durable, DurableInteraction)
     assert "interaction_log" in session.metadata  # projection coexists

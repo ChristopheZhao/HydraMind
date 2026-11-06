@@ -195,6 +195,7 @@ async def _run_team(
             session_id=session_id,
             node_key=NODE_KEY,
             execution_id=parent.id,
+            assignment_id=parent.assignment_id,
             trace_id="trace-s4-red",
             messages=[Message(role="user", content="work")],
             system="system",
@@ -246,12 +247,12 @@ def test_s4_team_member_uses_child_harness_without_private_model_loop() -> None:
 async def test_s4_red_team_child_has_control_claim_before_provider_effect() -> None:
     """Delegation/attempt/turn/lease must exist before the first child model call."""
 
-    control, _service, session_id = await _make_control(team=_team())
+    control, service, session_id = await _make_control(team=_team())
 
     async def assert_pre_effect_claim(_role: str) -> None:
         interaction = await control.get_durable_interaction(
             session_id,
-            durable_interaction_id(session_id, NODE_KEY),
+            durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id),
         )
         assert interaction is not None
         turn = interaction.turn_by_index(0)
@@ -272,12 +273,12 @@ async def test_s4_red_team_child_has_control_claim_before_provider_effect() -> N
 async def test_s4_red_subagent_child_has_control_claim_before_provider_effect() -> None:
     """The SUBAGENT entry must admit the same child facts before spawn/effect."""
 
-    control, _service, session_id = await _make_control()
+    control, service, session_id = await _make_control()
 
     async def assert_pre_effect_claim(_role: str) -> None:
         interaction = await control.get_durable_interaction(
             session_id,
-            durable_interaction_id(session_id, NODE_KEY),
+            durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id),
         )
         assert interaction is not None
         assert interaction.interaction_kind == "subagent"
@@ -312,6 +313,7 @@ async def test_s4_red_subagent_child_has_control_claim_before_provider_effect() 
         session_id=session_id,
         node_key=NODE_KEY,
         execution_id=parent.id,
+        assignment_id=parent.assignment_id,
         trace_id="trace-s4-subagent-red",
         messages=[Message(role="user", content="work")],
         system="system",
@@ -329,12 +331,16 @@ async def test_s4_red_conflicting_interaction_identity_is_zero_pollution() -> No
 
     # WP4d (G-02): the "team" interaction needs a team node its labels restate.
     control, service, session_id = await _make_control(team=_team(team_id="team-a"))
-    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    parent = await control.open_node_execution(
+        session_id, NODE_KEY, harness_id="HydraMindExecutionHarness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-binding-conflict",
+    )
+    interaction_id = durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
     await control.start_interaction(
         session_id,
         interaction_id=interaction_id,
         node_key=NODE_KEY,
-        execution_id="exec-a",
+        execution_id=parent.id,
         team_id="team-a",
         protocol_mode="team",
         topology="pipeline",
@@ -347,7 +353,7 @@ async def test_s4_red_conflicting_interaction_identity_is_zero_pollution() -> No
             session_id,
             interaction_id=interaction_id,
             node_key=NODE_KEY,
-            execution_id="exec-b",
+            execution_id=parent.id,
             team_id="team-b",
             protocol_mode="team",
             topology="broadcast",
@@ -394,7 +400,7 @@ async def test_s4_red_completed_turn_cannot_split_from_authoritative_message(
     async def fail_message_put(session: RuntimeSession) -> None:
         nonlocal failed
         interaction = session.durable_interactions.get(
-            durable_interaction_id(session_id, NODE_KEY)
+            durable_interaction_id(session_id, NODE_KEY, session.nodes[NODE_KEY].assignment_id)
         )
         if not failed and interaction is not None and interaction.messages:
             failed = True
@@ -411,7 +417,7 @@ async def test_s4_red_completed_turn_cannot_split_from_authoritative_message(
 
     stored = await service.get_session(session_id)
     interaction = stored.durable_interactions[
-        durable_interaction_id(session_id, NODE_KEY)
+        durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
     ]
     completed_without_message = any(
         turn.status is TurnStatus.COMPLETED
@@ -440,7 +446,7 @@ async def test_s4_red_cancel_rejects_late_child_success() -> None:
 
     stored = await service.get_session(session_id)
     interaction = stored.durable_interactions[
-        durable_interaction_id(session_id, NODE_KEY)
+        durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
     ]
     assert interaction.status is not InteractionStatus.COMPLETED
     assert all(turn.status is not TurnStatus.COMPLETED for turn in interaction.turns)
@@ -453,7 +459,7 @@ async def test_s4_red_cancel_rejects_late_child_success() -> None:
 async def test_s4_child_episode_heartbeats_the_same_control_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    control, _service, session_id = await _make_control()
+    control, service, session_id = await _make_control()
     heartbeats: list[tuple[str, int, str]] = []
     original = control.heartbeat_turn_lease
 
@@ -504,6 +510,7 @@ async def test_s4_child_episode_heartbeats_the_same_control_claim(
         session_id=session_id,
         node_key=NODE_KEY,
         execution_id=parent.id,
+        assignment_id=parent.assignment_id,
         trace_id="trace-heartbeat",
         messages=[Message(role="user", content="work")],
         system="system",
@@ -516,7 +523,7 @@ async def test_s4_child_episode_heartbeats_the_same_control_claim(
 
     assert len(heartbeats) >= 2
     assert {item[:2] for item in heartbeats} == {
-        (durable_interaction_id(session_id, NODE_KEY), 0)
+        (durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id), 0)
     }
 
 
@@ -537,7 +544,7 @@ def test_s4_raw_interaction_success_mutators_are_not_public_authority() -> None:
 async def test_s4_child_heartbeat_failure_cancels_local_episode_before_more_effects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    control, _service, session_id = await _make_control()
+    control, service, session_id = await _make_control()
     provider = _CallbackProvider()
     runtime = AgentExecutionRuntime(
         provider=provider,
@@ -570,7 +577,7 @@ async def test_s4_child_heartbeat_failure_cancels_local_episode_before_more_effe
             node_key=NODE_KEY,
             parent_execution_id=parent.id,
             node_config={"execution_mode": "subagent"},
-            interaction_id=durable_interaction_id(session_id, NODE_KEY),
+            interaction_id=durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id),
             interaction_kind="subagent",
             turn_index=0,
             actor_id="writer",

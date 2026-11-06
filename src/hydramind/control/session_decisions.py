@@ -122,12 +122,14 @@ def record_initial_plan(
     proposal: GoalWorkflowProposal,
     *,
     now: datetime,
+    decision_id: str,
 ) -> None:
     """The initial plan is decision round 1, recorded with the session itself."""
 
     session.decision_rounds_used = 1
     session.decisions.append(
         DecisionFact(
+            id=decision_id,
             actor_kind=DecisionActorKind.ORCHESTRATOR,
             actor=ORCHESTRATOR_ACTOR,
             kind=OrchestratorDecisionKind.PLAN,

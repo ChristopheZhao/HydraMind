@@ -24,7 +24,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from hydramind.control.interaction_state import DurableInteraction, DurableTurn, TurnStatus
+from hydramind.control.interaction_state import (
+    DurableInteraction,
+    DurableTurn,
+    TurnStatus,
+    durable_interaction_id,
+)
 from hydramind.control.models import RuntimeSession
 
 
@@ -61,6 +66,14 @@ def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction
             f"durable interaction {interaction_id!r} not started for "
             f"session {session.id!r}"
         )
+    if (
+        interaction.assignment_id is None or interaction.id != interaction_id
+        or interaction.session_id != session.id or interaction.node_key not in session.nodes
+        or interaction.id != durable_interaction_id(
+            session.id, interaction.node_key, interaction.assignment_id,
+        )
+    ):
+        raise TurnLeaseError("stored interaction assignment scope conflicts")
     return interaction
 
 

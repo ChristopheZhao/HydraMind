@@ -101,6 +101,15 @@ def _bumped(
     )
 
 
+def _execution_assignment(session: RuntimeSession, node_key: str, execution_id: str) -> str:
+    parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+    if parent.node_key != node_key or node.key != node_key:
+        raise DurableInteractionConflictError("child assignment belongs to a different node")
+    if parent.assignment_id is None:
+        raise DurableInteractionConflictError("parent execution assignment binding is missing")
+    return parent.assignment_id
+
+
 def start_durable_interaction(
     session: RuntimeSession,
     *,
@@ -121,10 +130,14 @@ def start_durable_interaction(
     duplicate/replayed start does not reset version or recorded turns.
     """
 
+    assignment_id = _execution_assignment(session, node_key, execution_id)
+    if interaction_id != durable_interaction_id(session.id, node_key, assignment_id):
+        raise DurableInteractionConflictError("durable interaction assignment address conflicts")
     existing = session.durable_interactions.get(interaction_id)
     if existing is not None:
         _assert_interaction_binding(
             existing,
+            assignment_id=assignment_id,
             session_id=session.id,
             node_key=node_key,
             execution_id=execution_id,
@@ -170,6 +183,7 @@ def start_durable_interaction(
         session_id=session.id,
         node_key=node_key,
         execution_id=execution_id,
+        assignment_id=assignment_id,
         interaction_kind=interaction_kind,
         team_id=team_id,
         protocol_mode=protocol_mode,
@@ -189,6 +203,7 @@ def start_durable_interaction(
 def _assert_interaction_binding(
     interaction: DurableInteraction,
     *,
+    assignment_id: str,
     session_id: str,
     node_key: str,
     execution_id: str,
@@ -202,6 +217,8 @@ def _assert_interaction_binding(
     conflict_prefix: str,
 ) -> None:
     expected: dict[str, object] = {
+        "id": durable_interaction_id(session_id, node_key, assignment_id),
+        "assignment_id": assignment_id,
         "session_id": session_id,
         "node_key": node_key,
         "interaction_kind": interaction_kind,
@@ -373,6 +390,14 @@ def _assert_committed_turn_reusable(
         raise DurableInteractionConflictError(
             "child execution admission conflict: prior parent execution is missing"
         ) from exc
+    current_assignment = _execution_assignment(session, interaction.node_key, execution_id)
+    if (
+        interaction.assignment_id is None
+        or old_parent.assignment_id is None
+        or old_parent.assignment_id != interaction.assignment_id
+        or old_parent.assignment_id != current_assignment
+    ):
+        raise DurableInteractionConflictError("committed child assignment binding conflicts")
     if old_node.key != interaction.node_key or (
         turn.parent_execution_id != execution_id and old_parent.status is not AttemptStatus.ABORTED
     ):
@@ -647,6 +672,9 @@ def admit_durable_child_execution(
 ) -> tuple[DurableInteraction, bool]:
     """Atomically prepare one child occurrence and its pre-effect lease."""
 
+    assignment_id = _execution_assignment(session, node_key, execution_id)
+    if interaction_id != durable_interaction_id(session.id, node_key, assignment_id):
+        raise DurableInteractionConflictError("child execution assignment address conflicts")
     interaction = session.durable_interactions.get(interaction_id)
     if interaction is None:
         interaction = start_durable_interaction(
@@ -665,6 +693,7 @@ def admit_durable_child_execution(
     else:
         _assert_interaction_binding(
             interaction,
+            assignment_id=assignment_id,
             session_id=session.id,
             node_key=node_key,
             execution_id=execution_id,
@@ -959,6 +988,14 @@ def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction
         raise KeyError(
             f"durable interaction {interaction_id!r} not started for session {session.id!r}"
         )
+    if (
+        interaction.assignment_id is None or interaction.id != interaction_id
+        or interaction.session_id != session.id or interaction.node_key not in session.nodes
+        or interaction.id != durable_interaction_id(
+            session.id, interaction.node_key, interaction.assignment_id,
+        )
+    ):
+        raise DurableInteractionConflictError("stored interaction assignment scope conflicts")
     return interaction
 
 
@@ -998,7 +1035,10 @@ def commit_durable_interaction_result(
     if (
         interaction.session_id != session.id
         or interaction.id != interaction_id
-        or interaction.id != durable_interaction_id(session.id, interaction.node_key)
+        or interaction.assignment_id is None
+        or interaction.id != durable_interaction_id(
+            session.id, interaction.node_key, interaction.assignment_id,
+        )
     ):
         raise DurableInteractionConflictError("durable interaction result identity conflicts")
     requested_outcome = _validated_protocol_outcome(coordinator=coordinator, now=now)

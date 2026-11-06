@@ -97,6 +97,7 @@ async def test_executor_backstop_rejects_unexecuted_team(
         session_id="sess",
         node_key="collaborate",
         execution_id="exec",
+        assignment_id='assignment-fixture',
         trace_id="trace",
         messages=[],
         system="system",

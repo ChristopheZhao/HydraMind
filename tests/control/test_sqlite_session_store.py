@@ -77,12 +77,16 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
     created = await service.create_session(_team_blueprint(), input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
     await service.mark_session_running(created.id)
     plane = ControlPlane(service)
-    interaction_id = durable_interaction_id(created.id, "plan")
+    parent = await plane.open_node_execution(
+        created.id, "plan", harness_id="HydraMindExecutionHarness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-before-cancel",
+    )
+    interaction_id = durable_interaction_id(created.id, "plan", created.nodes["plan"].assignment_id)
     await plane.start_interaction(
         created.id,
         interaction_id=interaction_id,
         node_key="plan",
-        execution_id="exec-before-cancel",
+        execution_id=parent.id,
         team_id="team-before-cancel",
         protocol_mode="team",
         topology="pipeline",

@@ -64,6 +64,7 @@ class ReplanNodeFacts(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     node_key: str
+    assignment_id: str | None = None
     gate_id: str
     gate_name: str
     gate_checks: tuple[ReplanCheckFact, ...]
@@ -162,9 +163,18 @@ def _node_facts(
     coordinator_truncated = False
     turn_facts: tuple[ReplanTurnFact, ...] = ()
     omitted = 0
-    interaction = session.durable_interactions.get(
-        durable_interaction_id(session.id, node_key)
-    )
+    interaction = None
+    if attempt is not None:
+        if attempt.assignment_id is None or attempt.node_key != node_key:
+            raise RuntimeError("feedback execution assignment binding is missing or inconsistent")
+        interaction_id = durable_interaction_id(session.id, node_key, attempt.assignment_id)
+        interaction = session.durable_interactions.get(interaction_id)
+        if interaction is not None and (
+            interaction.id != interaction_id or interaction.session_id != session.id
+            or interaction.node_key != node_key
+            or interaction.assignment_id != attempt.assignment_id
+        ):
+            raise RuntimeError("feedback interaction assignment binding conflicts")
     if interaction is not None:
         outcome = interaction.outcome
         if outcome is not None and outcome.coordinator is not None:
@@ -189,6 +199,7 @@ def _node_facts(
         )
     return ReplanNodeFacts(
         node_key=node_key,
+        assignment_id=attempt.assignment_id if attempt is not None else None,
         gate_id=result.id,
         gate_name=_result_name(result),
         gate_checks=_check_facts(result),

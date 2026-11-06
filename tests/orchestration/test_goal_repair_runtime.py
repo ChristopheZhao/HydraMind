@@ -1709,7 +1709,7 @@ def _seed_team_interaction(
     """Seed committed team facts as Control would hold them durably."""
 
     session = store._sessions[session_id]
-    interaction_id = durable_interaction_id(session_id, "work")
+    interaction_id = durable_interaction_id(session_id, "work", session.nodes["work"].attempts[-1].assignment_id)
     turns = tuple(
         DurableTurn(
             id=f"turn-{index}",
@@ -1725,6 +1725,7 @@ def _seed_team_interaction(
         session_id=session_id,
         node_key="work",
         execution_id=session.nodes["work"].attempts[-1].id,
+        assignment_id=session.nodes["work"].attempts[-1].assignment_id,
         turns=turns,
         outcome=DurableProtocolOutcome(coordinator=CoordinatorOutcome(summary=summary)),
     )

@@ -59,12 +59,16 @@ async def _control(
     return control, service, session.id, parent.id
 
 
-def _admission_kwargs(
+async def _admission_kwargs(
+    service: SessionService,
     session_id: str,
     parent_execution_id: str,
 ) -> dict[str, Any]:
+    session = await service.get_session(session_id)
+    assignment_id = session.nodes[NODE_KEY].assignment_id
+    assert assignment_id is not None
     return {
-        "interaction_id": durable_interaction_id(session_id, NODE_KEY),
+        "interaction_id": durable_interaction_id(session_id, NODE_KEY, assignment_id),
         "node_key": NODE_KEY,
         "execution_id": parent_execution_id,
         "interaction_kind": INTERACTION_KIND,
@@ -97,7 +101,7 @@ async def test_child_admission_persists_interaction_turn_attempt_and_lease_once(
 
     admitted = await control.admit_child_execution(
         session_id,
-        **_admission_kwargs(session_id, parent_execution_id),
+        **(await _admission_kwargs(service, session_id, parent_execution_id)),
     )
 
     assert admitted.interaction_kind == INTERACTION_KIND
@@ -121,7 +125,7 @@ async def test_child_admission_persists_interaction_turn_attempt_and_lease_once(
 @pytest.mark.asyncio
 async def test_same_child_admission_is_idempotent_without_version_bump() -> None:
     control, service, session_id, parent_execution_id = await _control()
-    kwargs = _admission_kwargs(session_id, parent_execution_id)
+    kwargs = (await _admission_kwargs(service, session_id, parent_execution_id))
 
     first = await control.admit_child_execution(session_id, **kwargs)
     session_after_first = await service.get_session(session_id)
@@ -162,7 +166,7 @@ async def test_conflicting_child_admission_is_zero_pollution(
     expected_error: str,
 ) -> None:
     control, service, session_id, parent_execution_id = await _control()
-    kwargs = _admission_kwargs(session_id, parent_execution_id)
+    kwargs = (await _admission_kwargs(service, session_id, parent_execution_id))
     await control.admit_child_execution(session_id, **kwargs)
     before = (await service.get_session(session_id)).model_dump(mode="json")
     conflicting = {**kwargs, changed_field: changed_value}
@@ -188,7 +192,7 @@ async def test_failed_child_admission_store_write_has_zero_pollution(
     with pytest.raises(RuntimeError, match="injected admission failure"):
         await control.admit_child_execution(
             session_id,
-            **_admission_kwargs(session_id, parent_execution_id),
+            **(await _admission_kwargs(service, session_id, parent_execution_id)),
         )
 
     stored = await service.get_session(session_id)
@@ -203,7 +207,7 @@ async def test_cancelled_session_rejects_new_child_admission() -> None:
     with pytest.raises(RuntimeError, match="cannot admit child execution"):
         await control.admit_child_execution(
             session_id,
-            **_admission_kwargs(session_id, parent_execution_id),
+            **(await _admission_kwargs(service, session_id, parent_execution_id)),
         )
 
     stored = await service.get_session(session_id)

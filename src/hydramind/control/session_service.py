@@ -5,6 +5,7 @@ See ``docs/architecture/20-control-plane.md`` §3.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -270,9 +271,11 @@ class SessionService:
         initial_plan: GoalWorkflowProposal | None = None,
     ) -> RuntimeSession:
         validate_workflow_blueprint(blueprint)
+        initial_decision_id = new_decision_id() if initial_plan is not None else None
         session = session_lifecycle.create_runtime_session(
             blueprint,
             orchestration=orchestration,
+            assignment_id=initial_decision_id or f"assignment-{uuid.uuid4().hex}",
             input_payload=input_payload or {},
             metadata=metadata or {},
             effective_execution_profile=effective_execution_profile,
@@ -280,7 +283,10 @@ class SessionService:
             goal_plan_annotations=goal_plan_annotations,
         )
         if initial_plan is not None:
-            decision_bookkeeping.record_initial_plan(session, initial_plan, now=_now())
+            assert initial_decision_id is not None
+            decision_bookkeeping.record_initial_plan(
+                session, initial_plan, now=_now(), decision_id=initial_decision_id,
+            )
         await self._sessions.put(session)
         await self._events.session_created(
             session.id,
@@ -376,7 +382,11 @@ class SessionService:
         session: RuntimeSession,
         revision: WorkflowRevision,
     ) -> RuntimeSession:
-        self._apply_workflow_revision(session, revision)
+        summary = self._apply_workflow_revision(session, revision)
+        self._renew_assignments(
+            session, {*summary.added_node_keys, *summary.requeued_node_keys},
+            f"assignment-{uuid.uuid4().hex}",
+        )
         await self._sessions.put(session)
         return session
 
@@ -386,9 +396,9 @@ class SessionService:
         revision: WorkflowRevision,
         *,
         goal_plan_annotations: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> workflow_bookkeeping.WorkflowRevisionSummary:
         self._validate_revision_base(session, revision.expected_base_digest)
-        workflow_bookkeeping.apply_workflow_revision(
+        summary = workflow_bookkeeping.apply_workflow_revision(
             session,
             revision,
             now=_now(),
@@ -401,6 +411,19 @@ class SessionService:
         session.workflow_version = revision.revised_blueprint.version
         if goal_plan_annotations is not None:
             session.goal_plan_annotations = dict(goal_plan_annotations)
+        return summary
+
+    @staticmethod
+    def _renew_assignments(session: RuntimeSession, keys: set[str], source_id: str) -> None:
+        admitted_keys = {node.key for node in session.workflow_blueprint.nodes}
+        for key in sorted(keys & admitted_keys):
+            session.nodes[key].assignment_id = source_id
+
+    @staticmethod
+    def _require_assignment(node: NodeState) -> str:
+        if node.assignment_id is None:
+            raise InvalidTransitionError(f"node {node.key!r} assignment binding is missing")
+        return node.assignment_id
 
     @staticmethod
     def _reject_reserved_metadata(
@@ -425,6 +448,7 @@ class SessionService:
     async def start_node(self, session_id: str, node_key: str) -> NodeState:
         session = await self.get_session(session_id)
         node = self._require_node(session, node_key)
+        self._require_assignment(node)
         self._node_transition(node, NodeStatus.RUNNING)
         await self._sessions.put(session)
         await self._events.node_started(session_id, node_key=node_key)
@@ -443,8 +467,10 @@ class SessionService:
     ) -> NodeAttempt:
         session = await self.get_session(session_id)
         node = self._require_node(session, node_key)
+        assignment_id = self._require_assignment(node)
         attempt = NodeAttempt(
             node_key=node_key,
+            assignment_id=assignment_id,
             node_spec_digest=node_spec_digest(session.workflow_blueprint.node_spec(node_key)),
             harness_id=harness_id,
             lease_mode=lease_mode,
@@ -766,6 +792,18 @@ class SessionService:
         """
 
         session = await self.get_session(session_id)
+        parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if (
+            node.key != node_key or parent.node_key != node_key or parent.assignment_id is None
+            or parent.assignment_id != self._require_assignment(node)
+        ):
+            raise InvalidTransitionError("interaction parent assignment binding conflicts")
+        if interaction_id not in session.durable_interactions and (
+            parent.status is not AttemptStatus.RUNNING
+            or node.status is not NodeStatus.RUNNING
+            or node.latest_attempt() is not parent
+        ):
+            raise InvalidTransitionError("interaction parent is not the current running execution")
         interaction = durable_interaction_bookkeeping.start_durable_interaction(
             session,
             interaction_id=interaction_id,
@@ -861,6 +899,11 @@ class SessionService:
                 "child execution admission conflict: selected Harness differs "
                 "from the parent execution"
             )
+        if (
+            parent_attempt.assignment_id is None
+            or parent_attempt.assignment_id != self._require_assignment(parent_node)
+        ):
+            raise InvalidTransitionError("child parent assignment binding is missing or stale")
         request_digest = canonical_child_request_digest(request_payload)
         interaction, changed = (
             durable_interaction_bookkeeping.admit_durable_child_execution(
@@ -905,6 +948,15 @@ class SessionService:
             raise InvalidTransitionError(
                 f"durable interaction {interaction_id!r} is missing"
             )
+        parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if (
+            interaction.id != interaction_id or interaction.session_id != session.id
+            or parent.node_key != interaction.node_key
+            or parent.assignment_id is None
+            or interaction.assignment_id != parent.assignment_id
+            or parent.assignment_id != self._require_assignment(node)
+        ):
+            raise InvalidTransitionError("interaction parent assignment binding conflicts")
         if interaction.status is InteractionStatus.COMPLETED:
             return durable_interaction_bookkeeping.commit_durable_interaction_result(
                 session,
@@ -987,12 +1039,12 @@ class SessionService:
         return tuple(session.durable_interactions.values())
 
     async def find_resumable_interaction(
-        self, session_id: str, node_key: str
+        self, session_id: str, node_key: str, *, execution_id: str
     ) -> DurableInteraction | None:
         """Find an in-progress durable interaction for ``(session, node)`` (S5b).
 
-        The durable interaction belongs to the NODE, not to a single attempt:
-        ``interaction_id`` is keyed by ``(session_id, node_key)``
+        The durable interaction belongs to the admitted assignment:
+        ``interaction_id`` is keyed by ``(session_id, node_key, assignment_id)``
         (see ``durable_interaction_id``), so a fresh node attempt (new
         ``execution_id``, after the prior attempt's node lease expired and the
         node requeued) can locate the prior interaction and CONTINUE it. Returns
@@ -1002,10 +1054,22 @@ class SessionService:
         """
 
         session = await self.get_session(session_id)
-        interaction_id = durable_interaction_id(session_id, node_key)
+        parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if (
+            node.key != node_key or parent.node_key != node_key or parent.assignment_id is None
+            or parent.assignment_id != self._require_assignment(node)
+        ):
+            raise InvalidTransitionError("resumable interaction assignment binding conflicts")
+        interaction_id = durable_interaction_id(session_id, node_key, parent.assignment_id)
         interaction = session.durable_interactions.get(interaction_id)
         if interaction is None:
             return None
+        if (
+            interaction.id != interaction_id or interaction.session_id != session_id
+            or interaction.node_key != node_key
+            or interaction.assignment_id != parent.assignment_id
+        ):
+            raise InvalidTransitionError("stored interaction assignment binding conflicts")
         if interaction.status is not InteractionStatus.RUNNING:
             return None
         has_completed = any(
@@ -1293,6 +1357,8 @@ class SessionService:
             decision_id=decision.decision_id,
             now=now,
         )
+        if decision.resolution in {NodeResolution.REDO, NodeResolution.REPLACE}:
+            self._renew_assignments(session, {node.key}, decision.decision_id)
         fact = decision_bookkeeping.record_human_fact(
             session,
             decision,
@@ -1480,6 +1546,7 @@ class SessionService:
         now = _now()
         applied = decision_bookkeeping.admit_decision(session, decision)
         decision_id = new_decision_id()
+        renewed_keys: set[str] = set()
         gate_node: NodeState | None = None
         gate_attempt: NodeAttempt | None = None
         gate: Gate | None = None
@@ -1498,6 +1565,8 @@ class SessionService:
                 decision_id=decision_id,
                 now=now,
             )
+            if decision.resolution in {NodeResolution.REDO, NodeResolution.REPLACE}:
+                renewed_keys.add(gate_node.key)
         if decision.revision is not None:
             admission = self._goal_workflow_admission
             if admission is None:
@@ -1511,7 +1580,7 @@ class SessionService:
                 raise DecisionRefusedError(
                     "orchestrator revision cannot change the session goal"
                 )
-            self._apply_workflow_revision(
+            revision_summary = self._apply_workflow_revision(
                 session,
                 WorkflowRevision(
                     expected_base_digest=decision.expected_base_digest,
@@ -1521,6 +1590,8 @@ class SessionService:
                 ),
                 goal_plan_annotations=decision.revision.plan_annotations,
             )
+            renewed_keys.update(revision_summary.added_node_keys)
+            renewed_keys.update(revision_summary.requeued_node_keys)
         decision_bookkeeping.check_resolution_effect(session, decision)
         if decision.complete is not None:
             if completion_gate_result is None:
@@ -1528,6 +1599,7 @@ class SessionService:
             self._apply_session_completion(
                 session, decision.complete, completion_gate_result, now=now
             )
+        self._renew_assignments(session, renewed_keys, decision_id)
         fact = decision_bookkeeping.record_fact(
             session,
             decision,

@@ -15,6 +15,7 @@ import pytest
 
 from hydramind.control import (
     ControlPlane,
+    ExecutionLeaseMode,
     SessionService,
     TurnLeaseError,
     WorkflowBlueprint,
@@ -56,12 +57,16 @@ async def _control() -> tuple[ControlPlane, SessionService, str, str]:
     service = SessionService(InMemorySessionStore())
     control = ControlPlane(service)
     session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
-    interaction_id = durable_interaction_id(session.id, NODE_KEY)
+    parent = await control.open_node_execution(
+        session.id, NODE_KEY, harness_id="HydraMindExecutionHarness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-turn-lease",
+    )
+    interaction_id = durable_interaction_id(session.id, NODE_KEY, parent.assignment_id)
     await control.start_interaction(
         session.id,
         interaction_id=interaction_id,
         node_key=NODE_KEY,
-        execution_id="exec-1",
+        execution_id=parent.id,
         team_id="team",
         protocol_mode="team",
         topology="pipeline",

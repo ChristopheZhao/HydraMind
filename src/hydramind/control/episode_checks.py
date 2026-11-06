@@ -65,10 +65,18 @@ def committed_child_legality_checks(
     current = next((item for item in node.attempts if item.id == execution_id), None)
     if current is None:
         return ()  # A child episode does not inherit its siblings' checks.
-    interaction_id = durable_interaction_id(session.id, node_key)
+    if current.assignment_id is None:
+        raise RuntimeError("execution assignment binding is missing")
+    interaction_id = durable_interaction_id(session.id, node_key, current.assignment_id)
     interaction = session.durable_interactions.get(interaction_id)
     if interaction is None:
         return ()
+    if (
+        interaction.id != interaction_id or interaction.session_id != session.id
+        or interaction.node_key != node_key
+        or interaction.assignment_id != current.assignment_id
+    ):
+        raise RuntimeError("child interaction assignment binding conflicts")
     digest = node_spec_digest(session.workflow_blueprint.node_spec(node_key))
     facts: list[GateEvaluatorResult] = []
     for turn in interaction.turns:
@@ -79,10 +87,9 @@ def committed_child_legality_checks(
         ):
             continue
         parent = next((item for item in node.attempts if item.id == turn.parent_execution_id), None)
-        if parent is not None and parent.node_spec_digest is not None and parent.node_spec_digest != digest:
-            continue  # A legitimately revised task does not inherit this refusal.
         valid = (
             parent is not None and parent.node_key == node_key
+            and parent.assignment_id == current.assignment_id
             and parent.node_spec_digest == current.node_spec_digest == digest
             and interaction.id == interaction_id and interaction.session_id == session.id
             and interaction.node_key == node_key

@@ -345,7 +345,7 @@ async def test_negative_d_crash_resumes_from_durable_state() -> None:
         ).to_gate_fn(),
     )
     session = await service.create_session(_team_node_workflow(), orchestration=SessionOrchestration.DECLARED)
-    interaction_id = durable_interaction_id(session.id, "work")
+    interaction_id = durable_interaction_id(session.id, "work", session.nodes["work"].assignment_id)
     await service.mark_session_running(session.id)
     await service.start_node(session.id, "work")
     parent = await service.start_node_execution(
@@ -416,7 +416,7 @@ async def test_negative_d_crash_resumes_from_durable_state() -> None:
     )
 
     restarted = SessionService(store)
-    resumed = await restarted.find_resumable_interaction(session.id, "work")
+    resumed = await restarted.find_resumable_interaction(session.id, "work", execution_id=parent.id)
     assert resumed is not None
     assert resumed.id == interaction.id
     completed_turns = [t for t in resumed.turns if t.status is TurnStatus.COMPLETED]

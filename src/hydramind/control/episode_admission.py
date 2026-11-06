@@ -14,7 +14,7 @@ from hydramind.control.episode_contracts import (
     ProposedTransitionKind,
     VerifierProofStatus,
 )
-from hydramind.control.interaction_state import TurnStatus
+from hydramind.control.interaction_state import TurnStatus, durable_interaction_id
 from hydramind.control.models import NodeAttempt, RuntimeSession
 from hydramind.control.states import (
     AttemptStatus,
@@ -82,6 +82,8 @@ def validate_episode_outcome(
     except execution_bookkeeping.ExecutionLeaseError as exc:
         raise EpisodeAdmissionError(str(exc)) from exc
 
+    if attempt.assignment_id is None:
+        raise EpisodeAdmissionError("node execution assignment binding is missing")
     digest = snapshot.canonical_digest()
     if attempt.admitted_outcome_digest is not None:
         if attempt.admitted_outcome_digest != digest:
@@ -106,6 +108,8 @@ def validate_episode_outcome(
             digest=digest,
         )
 
+    if node.assignment_id is None or node.assignment_id != attempt.assignment_id:
+        raise EpisodeAdmissionError("node execution assignment binding is stale")
     _validate_occurrence_identity(session, node.key, attempt, snapshot)
     _validate_proposal(snapshot)
     _validate_lease(attempt, snapshot, as_of=as_of)
@@ -140,6 +144,21 @@ def validate_child_episode_outcome(
         raise EpisodeAdmissionError(
             f"child turn {interaction_id!r}:{turn_index} has no admitted occurrence"
         )
+    try:
+        parent_attempt, node = execution_bookkeeping.find_attempt_by_id(
+            session, turn.parent_execution_id,
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise EpisodeAdmissionError(str(exc)) from exc
+    if (
+        interaction.assignment_id is None or parent_attempt.assignment_id is None
+        or interaction.assignment_id != parent_attempt.assignment_id
+        or interaction.id != interaction_id or interaction.node_key != node.key
+        or interaction.id != durable_interaction_id(
+            session.id, node.key, parent_attempt.assignment_id,
+        )
+    ):
+        raise EpisodeAdmissionError("child interaction assignment binding conflicts")
     digest = snapshot.canonical_digest()
     if turn.admitted_outcome_digest is not None:
         if turn.admitted_outcome_digest != digest or turn.admitted_outcome is None:
@@ -190,6 +209,8 @@ def validate_child_episode_outcome(
         raise EpisodeAdmissionError(str(exc)) from exc
     if node.key != interaction.node_key or parent_attempt.node_key != snapshot.node_key:
         raise EpisodeAdmissionError("child parent execution belongs to a different node")
+    if node.assignment_id is None or parent_attempt.assignment_id != node.assignment_id:
+        raise EpisodeAdmissionError("child parent assignment binding is stale")
     if node.status is not NodeStatus.RUNNING:
         raise EpisodeAdmissionError("child parent node is not running")
     if parent_attempt.status is not AttemptStatus.RUNNING:

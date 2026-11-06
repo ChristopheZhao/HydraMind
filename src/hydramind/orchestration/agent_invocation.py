@@ -83,9 +83,18 @@ class AgentNodeInvoker:
         node_config: dict[str, Any], execution_id: str, trace_id: str,
         harness: ExecutionHarness, lease_token: str | None = None,
     ) -> ExecutionEpisodeOutcome:
+        authority = await self._execution.control.service.get_session(session.id)
+        node = authority.nodes[node_key]
+        parent = next((item for item in node.attempts if item.id == execution_id), None)
+        if (
+            parent is None or parent.assignment_id is None
+            or parent.assignment_id != node.assignment_id
+        ):
+            raise RuntimeError("node execution assignment binding is missing or stale")
         system, user = await self._context_builder.compose_messages(session, node_key, agent_role)
         request = CollaborationExecutionRequest(
             session_id=session.id, node_key=node_key, execution_id=execution_id,
+            assignment_id=parent.assignment_id,
             trace_id=trace_id, messages=[Message(role=MessageRole.USER, content=user)],
             system=system, tools=self._tools.tools_for(node_key) or None,
             agent_role=agent_role, node_config=node_config, harness_id=harness.name,
@@ -96,7 +105,6 @@ class AgentNodeInvoker:
             execution_id=execution_id, trace_id=trace_id, lease_token=lease_token,
             node_config=node_config,
         )
-        authority = await self._execution.control.service.get_session(session.id)
         if committed_child_legality_checks(authority, node_key, execution_id):
             return child_refused_outcome(
                 binding, harness_id=harness.name, lease_token=lease_token,
@@ -141,6 +149,7 @@ class AgentNodeInvoker:
         return await self._execution.invoke_subagent(
             session_id=request.session_id, node_key=request.node_key,
             execution_id=request.execution_id, trace_id=request.trace_id,
+            assignment_id=request.assignment_id,
             messages=request.messages, system=request.system, tools=request.tools,
             role=request.agent_role, harness_id=request.harness_id,
             node_config=request.node_config, child_harness=request.child_harness,

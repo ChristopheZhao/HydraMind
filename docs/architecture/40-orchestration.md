@@ -164,10 +164,13 @@ Control outcome, independently of report formatting. Task proof records the
 producer's actual occurrence identity; binding a report does not rebind old proof.
 For a parent interrupted after a committed child legality failure, Orchestration
 can reuse that authoritative refusal for the same admitted task and submit the
-current parent outcome to Gate/Control. Control-created node-spec digests prevent
-old task facts from contaminating a legally revised task. The existing interaction
-identity limitation when revising back into another child-mode task remains part
-of the coordination/substrate migration; no new interaction ledger is introduced.
+current parent outcome to Gate/Control. Control-owned assignment bindings separate
+new work from a new physical execution of the same work (see `20-control-plane.md`
+§2). SUBAGENT and TEAM derive their interaction addresses from the actual parent
+assignment; a legitimate task revision uses a distinct interaction while same-task
+recovery retains committed child sources. Node-spec digests remain content checks,
+not task identities. This prerequisite does not unify the autonomous TEAM hub with
+main or retire the durable substrate.
 
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
@@ -347,7 +350,11 @@ decision; a human decides R2/R4 stops directly and never invokes it) receives ty
 (`orchestration/goal_repair.py`) read only from Control durable state: the gate's
 check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
 node-output summary that excludes the team wire payload, the durable
-`CoordinatorOutcome.summary`, and child-turn check facts. The ACCEPTANCE_FAILED and
+`CoordinatorOutcome.summary`, and child-turn check facts. The projection carries
+the selected attempt's assignment and reads an interaction only within that full
+scope, including when the selected attempt predates the current node assignment.
+A mismatched stored scope raises a state error; no current-node or old canonical
+fallback supplies missing authority. The ACCEPTANCE_FAILED and
 EXECUTION_FAILED triggers read Control's route row (`RuntimeDecision.gate_route`, R3 and
 R5a, ADR-0016) and never re-derive it; an execution failure admits no accept;
 an accept lists the failed delivery `check_id`s in `accepted_checks`.

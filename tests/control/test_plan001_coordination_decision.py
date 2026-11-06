@@ -180,7 +180,7 @@ async def open_hub(
         store=store,
         session_id=session.id,
         parent_id=parent.id,
-        interaction_id=durable_interaction_id(session.id, NODE_KEY),
+        interaction_id=durable_interaction_id(session.id, NODE_KEY, parent.assignment_id),
         team=team,
     )
 
@@ -198,7 +198,7 @@ async def admit(
     interaction_kind: DurableInteractionKind = "team",
     team_labels: bool = True,
 ) -> DurableTurn:
-    kwargs = _admission_kwargs(hub.session_id, hub.parent_id)
+    kwargs = (await _admission_kwargs(hub.service, hub.session_id, hub.parent_id))
     kwargs.update(
         turn_index=turn_index,
         actor_id=actor,
@@ -553,7 +553,7 @@ async def test_team_label_on_a_subagent_node_is_rejected_before_any_effect() -> 
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-parent",
     )
-    kwargs = _admission_kwargs(session.id, parent.id)  # labels a pipeline team "team-a"
+    kwargs = (await _admission_kwargs(service, session.id, parent.id))  # labels a pipeline team "team-a"
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
     with pytest.raises(RuntimeError, match="interaction kind label 'team' conflicts"):
@@ -824,7 +824,7 @@ async def test_sub_agent_episode_cannot_spawn_or_assign() -> None:
     writer = await act(hub, 1, WRITER, "writer evidence")
     assert writer.attempt_id is not None
     before = await hub.snapshot()
-    kwargs = _admission_kwargs(hub.session_id, writer.attempt_id)
+    kwargs = (await _admission_kwargs(hub.service, hub.session_id, writer.attempt_id))
     kwargs.update(
         turn_index=2,
         actor_id=REVIEWER,

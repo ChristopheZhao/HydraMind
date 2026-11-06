@@ -1293,7 +1293,7 @@ async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
         InteractionLogEventKind.INTERACTION_COMPLETED.value,
     ]
     assert {entry["interaction_id"] for entry in interaction_log} == {
-        f"interaction-{stored.id}-collaborate"
+        interaction.id
     }
     assert {entry["team_id"] for entry in interaction_log} == {"review-team"}
     assert {entry["workspace_id"] for entry in interaction_log} == {"shared-draft"}
@@ -1414,7 +1414,11 @@ async def test_expired_turn_lease_becomes_resumable_through_run_session() -> Non
     agent = OrchestratorAgent(provider=backend, control=plane, workflow=_linear_blueprint())
 
     session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
-    interaction_id = durable_interaction_id(session.id, "plan")
+    interaction_id = durable_interaction_id(session.id, "plan", session.nodes["plan"].assignment_id)
+    parent = await plane.open_node_execution(
+        session.id, "plan", harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-prior-attempt",
+    )
     # WP4d (G-02): the interaction kind is the admitted node's — ``plan`` is a
     # plain node, so the prior attempt's interaction is a sub-agent one; lease
     # recovery is the same for either kind.
@@ -1422,7 +1426,7 @@ async def test_expired_turn_lease_becomes_resumable_through_run_session() -> Non
         session.id,
         interaction_id=interaction_id,
         node_key="plan",
-        execution_id="exec-pre",
+        execution_id=parent.id,
         interaction_kind="subagent",
         team_id=None,
         protocol_mode=None,
@@ -1440,6 +1444,9 @@ async def test_expired_turn_lease_becomes_resumable_through_run_session() -> Non
     )
     leased = granted.turn_by_index(0)
     assert leased is not None and leased.turn_lease_expires_at is not None
+    await plane.abort_node_execution(
+        session.id, parent.id, lease_token=None, reason="prior worker crashed",
+    )
 
     # Rewind the stored lease expiry into the past (simulating a crashed worker
     # whose lease has since expired) via the store, so the loop's as_of=now()

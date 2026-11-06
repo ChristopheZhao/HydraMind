@@ -180,6 +180,7 @@ async def _run(
         session_id=session_id,
         node_key=NODE_KEY,
         execution_id=execution.id,
+        assignment_id=execution.assignment_id,
         trace_id=trace_id,
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
@@ -226,6 +227,7 @@ async def _run_subagent(
         session_id=session_id,
         node_key=NODE_KEY,
         execution_id=execution.id,
+        assignment_id=execution.assignment_id,
         trace_id=trace_id,
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
@@ -250,7 +252,7 @@ async def test_team_resumes_from_durable_state_without_replaying_node() -> None:
     )
     session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     session_id = session.id
-    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    interaction_id = durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
 
     side_effects: dict[str, int] = {}
     seen_seed: dict[str, tuple[str, ...]] = {}
@@ -346,7 +348,7 @@ async def test_recovered_turn_rejects_changed_child_request_without_side_effect(
     )
     session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     session_id = session.id
-    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    interaction_id = durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
     side_effects: dict[str, int] = {}
 
     with pytest.raises(_Crash):
@@ -403,7 +405,7 @@ async def test_no_resumable_interaction_starts_fresh() -> None:
     )
     session = await service.create_session(_blueprint(), orchestration=SessionOrchestration.DECLARED)
     session_id = session.id
-    interaction_id = durable_interaction_id(session_id, NODE_KEY)
+    interaction_id = durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id)
 
     side_effects: dict[str, int] = {}
     harness = _Harness(

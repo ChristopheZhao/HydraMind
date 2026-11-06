@@ -189,6 +189,7 @@ class EffectRequest(BaseModel):
     session_id: str
     node_key: str
     execution_id: str
+    assignment_id: str | None = Field(default=None, min_length=1)
     tool_call_id: str
     tool_name: str
     round_no: int = Field(default=0, ge=0)
@@ -269,6 +270,7 @@ class NodeAttempt(BaseModel):
 
     id: str = Field(default_factory=lambda: _new_id("att"))
     node_key: str
+    assignment_id: str | None = Field(default=None, min_length=1)
     node_spec_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     harness_id: str = Field(min_length=1)
     lease_mode: ExecutionLeaseMode
@@ -465,6 +467,7 @@ class NodeState(BaseModel):
     """Runtime state of one workflow node."""
 
     key: str
+    assignment_id: str | None = Field(default=None, min_length=1)
     status: NodeStatus = NodeStatus.QUEUED
     attempts: list[NodeAttempt] = Field(default_factory=list)
     gates: list[Gate] = Field(default_factory=list)

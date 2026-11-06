@@ -427,12 +427,12 @@ class ControlPlane:
         )
 
     async def find_resumable_interaction(
-        self, session_id: str, node_key: str
+        self, session_id: str, node_key: str, *, execution_id: str
     ) -> DurableInteraction | None:
         """Find an in-progress durable interaction for ``(session, node)`` (S5b)."""
 
         return await self._service.find_resumable_interaction(
-            session_id, node_key
+            session_id, node_key, execution_id=execution_id,
         )
 
     async def mark_interaction_resumed(

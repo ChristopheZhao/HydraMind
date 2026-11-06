@@ -26,6 +26,7 @@ def team_request() -> CollaborationExecutionRequest:
         session_id="sess",
         node_key="collaborate",
         execution_id="exec",
+        assignment_id='assignment-fixture',
         trace_id="trace",
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",

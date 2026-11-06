@@ -82,6 +82,67 @@ class ToolExecutionStatus(StrEnum):
 
 Valid transitions are enforced by `states.is_valid_transition(from_, to_)`. The transition matrix is the single source of truth; service methods consult it before any write.
 
+### Assignment identity and execution identity
+
+`NodeExecution` is the `NodeAttempt` model; its `id` identifies one physical
+execution. `NodeState.assignment_id` identifies the currently admitted task
+occurrence within `(session_id, node_key)`. Control copies that binding into
+`NodeAttempt`, `DurableInteraction`, and `EffectRequest`; historical records keep
+their original binding. A spec digest identifies content, and `ABORTED` records
+an execution state. Neither determines whether two executions serve the same task.
+
+| Control operation | Assignment binding |
+|---|---|
+| Initial goal plan | The actual initial `DecisionFact.id`, created and recorded with the session |
+| Initial declared workflow | An opaque ID explicitly created by Control at workflow admission |
+| Admitted main/human `REDO` or `REPLACE` | The admitted decision ID; final surviving targets only |
+| Goal revision | Added and requeued/invalidation nodes use the same admitted decision ID in the same put |
+| Declared workflow revision | Added and requeued/invalidation nodes use that Control operation's new ID |
+| Runtime abort, expired execution/turn recovery | Preserve the task; a fresh physical execution copies its binding |
+| Authorized ordinary `REQUEUE`, or human `ACCEPT` of its original proposal | Preserve the task; acceptance executes the existing proposal |
+| Removed node history, old attempts/interactions/effects | Retain the old binding; readding the node creates a new occurrence |
+| Metadata updates, persistence, reads | Never create, rotate, or repair assignment authority |
+
+Revision targets and explicit redo/replace targets are merged before one update
+of nodes present in the final blueprint. A replaced and removed target does not
+receive an invented next task. Unrelated nodes retain their recovery identity;
+downstream input invalidation creates new work even when the downstream spec is
+unchanged. Missing stored bindings remain `None` when decoded and fail as state
+errors before new work. They never grant recovery through `None == None` or an
+old two-part address.
+
+The interaction address is a deterministic hash of the canonical JSON tuple
+`[session_id, node_key, assignment_id]`. Producers pass the bound value from the
+actual parent execution; Control still checks all stored scope fields, parent,
+request digest, Harness, contract and lease. Committed child recovery retains the
+original parent, child, message and GateResult; only an unfinished reclaimed turn
+gets a new physical claim. `ReplanNodeFacts.assignment_id` comes from its selected
+attempt, including a historical attempt after the node's current task changes.
+
+Effect requests freeze their assignment and original execution independently of
+the mutable child claim. `prepare_effect_request` checks the current task before
+allocating or reading a redelivery; an explicit old terminal request cannot
+become a result for a different task. Same-task terminal redelivery remains a
+read and does not run the handler. `PREPARED` still requires its original
+execution, and `UNKNOWN` remains unknown. Dispatch checks current assignment in
+addition to exact execution and intent. Completion preserves the original
+request/owner assignment, exact execution, intent, dispatched status and tool
+call checks, allowing an otherwise valid historical result without completing
+the current task. The tool-ledger mutation helpers are internal to those two
+effect writers; no public service method writes a tool result around them.
+
+Legacy lease/heartbeat/resume management may retain or update a historical
+interaction without changing `NodeState.assignment_id`. These operations check
+stored scope integrity and preserve their existing lease rules; they do not
+supply the parent/request/Harness source needed to execute a child. Real child
+admission, effect preparation and dispatch still validate the current task. A
+removed node retains its historical binding but is no longer a current blueprint
+task and cannot prepare or dispatch a new effect.
+
+These bindings support the M2 coordination migration. They add no decision
+route, budget, ledger, Agent loop or new execution entrance, and do not retire
+the existing DurableInteraction substrate before M3.
+
 ## 3. SessionService
 
 `SessionService` is the only public API for mutating `RuntimeSession`. Categories:
@@ -187,9 +248,11 @@ class ControlPlane:
         self, session_id: str, *, actor: str | None = None
     ) -> tuple[NodeExecution, ...]: ...
 
-    async def record_tool_execution_started(...) -> ToolExecution: ...
+    async def prepare_effect_request(...) -> EffectRequest: ...
 
-    async def record_tool_execution_completed(...) -> ToolExecution: ...
+    async def mark_effect_request_dispatched(...) -> EffectRequest: ...
+
+    async def complete_effect_request(...) -> EffectRequest: ...
 ```
 
 `TransitionAuthorization` is an audit binding, not a second state machine.

@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 import hydramind.control.session_execution as execution_bookkeeping
+from hydramind.control.interaction_state import durable_interaction_id
 from hydramind.control.models import (
     EffectRequest,
     EffectRequestScope,
@@ -81,6 +82,12 @@ def prepare_effect_request(
     """Create a new Control id or validate an explicit existing request."""
 
     attempt = _require_execution(session, execution_id)
+    node = session.nodes[attempt.node_key]
+    if (
+        attempt.assignment_id is None or node.assignment_id != attempt.assignment_id
+        or not any(spec.key == attempt.node_key for spec in session.workflow_blueprint.nodes)
+    ):
+        raise EffectRequestError("effect execution assignment binding is missing or stale")
     digest = effect_intent_digest(tool_name, arguments, effect_scope)
     if request_id is not None:
         existing = _find_request(session, request_id)
@@ -89,6 +96,8 @@ def prepare_effect_request(
                 f"effect request {request_id!r} belongs to node "
                 f"{existing.node_key!r}, not {attempt.node_key!r}"
             )
+        if existing.assignment_id is None or existing.assignment_id != attempt.assignment_id:
+            raise EffectRequestError("effect request belongs to a different or unbound assignment")
         if (
             existing.status is EffectRequestStatus.PREPARED
             and existing.execution_id != execution_id
@@ -106,6 +115,7 @@ def prepare_effect_request(
         session_id=session.id,
         node_key=attempt.node_key,
         execution_id=execution_id,
+        assignment_id=attempt.assignment_id,
         tool_call_id=tool_call_id,
         tool_name=tool_name.strip(),
         round_no=round_no,
@@ -135,6 +145,7 @@ def mark_effect_request_dispatched(
     request = _find_request(session, request_id)
     _assert_intent(request, intent_digest)
     _assert_request_execution(request, execution_id)
+    _assert_request_assignment(session, request, execution_id, require_current=True)
     if request.status is not EffectRequestStatus.PREPARED:
         raise EffectRequestError(
             f"effect request {request_id!r} cannot dispatch from {request.status.value}"
@@ -179,6 +190,7 @@ def complete_effect_request(
     request = _find_request(session, request_id)
     _assert_intent(request, intent_digest)
     _assert_request_execution(request, execution_id)
+    _assert_request_assignment(session, request, execution_id, require_current=False)
     if request.status is not EffectRequestStatus.DISPATCHED:
         raise EffectRequestError(
             f"effect request {request_id!r} cannot complete from {request.status.value}"
@@ -250,7 +262,7 @@ def mark_dispatched_requests_unknown(
 
 def _find_request(session: RuntimeSession, request_id: str) -> EffectRequest:
     request = session.effect_requests.get(request_id)
-    if request is None or request.session_id != session.id:
+    if request is None or request.request_id != request_id or request.session_id != session.id:
         raise EffectRequestError(
             f"effect request {request_id!r} not found in session {session.id!r}"
         )
@@ -265,7 +277,38 @@ def _require_execution(session: RuntimeSession, execution_id: str) -> NodeAttemp
         )
     except execution_bookkeeping.ExecutionLeaseError as exc:
         raise EffectRequestError(str(exc)) from exc
+    if execution_id != attempt.id:
+        interaction = next(
+            item for item in session.durable_interactions.values()
+            if any(turn.attempt_id == execution_id for turn in item.turns)
+        )
+        if (
+            attempt.assignment_id is None or interaction.assignment_id != attempt.assignment_id
+            or interaction.session_id != session.id or interaction.node_key != attempt.node_key
+            or interaction.id != durable_interaction_id(
+                session.id, attempt.node_key, attempt.assignment_id,
+            )
+            or session.durable_interactions.get(interaction.id) is not interaction
+        ):
+            raise EffectRequestError("effect child assignment scope conflicts")
     return attempt
+
+
+def _assert_request_assignment(
+    session: RuntimeSession, request: EffectRequest, execution_id: str, *, require_current: bool,
+) -> None:
+    owner = _require_execution(session, execution_id)
+    node = session.nodes[owner.node_key]
+    if (
+        request.assignment_id is None or owner.assignment_id is None
+        or request.node_key != owner.node_key
+        or request.assignment_id != owner.assignment_id
+        or (require_current and (
+            node.assignment_id != owner.assignment_id
+            or not any(spec.key == owner.node_key for spec in session.workflow_blueprint.nodes)
+        ))
+    ):
+        raise EffectRequestError("effect request assignment binding is missing or stale")
 
 
 def _assert_intent(request: EffectRequest, intent_digest: str) -> None:

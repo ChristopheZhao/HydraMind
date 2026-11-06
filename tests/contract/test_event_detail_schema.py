@@ -141,6 +141,7 @@ async def test_emitted_agent_turn_events_carry_schema_version() -> None:
         session_id="sess",
         node_key="plan",
         execution_id="exec",
+        assignment_id='assignment-fixture',
         trace_id="trace",
         messages=[],
         system="",

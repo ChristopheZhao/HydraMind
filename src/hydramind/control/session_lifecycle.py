@@ -34,13 +34,15 @@ def create_runtime_session(
     blueprint: WorkflowBlueprint,
     *,
     orchestration: SessionOrchestration,
+    assignment_id: str,
     input_payload: dict[str, Any] | None,
     metadata: dict[str, Any] | None,
     effective_execution_profile: EffectiveExecutionProfile | None = None,
     goal: dict[str, Any] | None = None,
     goal_plan_annotations: dict[str, Any] | None = None,
 ) -> RuntimeSession:
-    nodes = {node.key: NodeState(key=node.key) for node in blueprint.nodes}
+    nodes = {node.key: NodeState(key=node.key, assignment_id=assignment_id)
+             for node in blueprint.nodes}
     return RuntimeSession(
         orchestration=orchestration,
         workflow_name=blueprint.name,

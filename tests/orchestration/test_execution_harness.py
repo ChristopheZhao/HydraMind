@@ -300,6 +300,14 @@ async def test_node_adapter_wraps_report_and_does_not_mutate_session() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"outline": "ok"}')])
     agent, service = _wire(backend)
     session = await agent.start_session(input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
+    parent = await agent._control.open_node_execution(
+        session.id,
+        "plan",
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-adapter-report",
+    )
+    assert parent.trace_id is not None
     session = await service.get_session(session.id)
 
     before = session.model_dump()
@@ -308,8 +316,8 @@ async def test_node_adapter_wraps_report_and_does_not_mutate_session() -> None:
         node_key="plan",
         agent_role="planner",
         node_config={},
-        execution_id="exec-1",
-        trace_id="trace-1",
+        execution_id=parent.id,
+        trace_id=parent.trace_id,
     )
 
     assert isinstance(outcome, ExecutionEpisodeOutcome)
@@ -343,14 +351,23 @@ async def test_s3_red_orchestrator_preserves_complete_episode_outcome() -> None:
     )
 
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    parent = await control.open_node_execution(
+        session.id,
+        "work",
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-s3-red",
+    )
+    assert parent.trace_id is not None
+    session = await service.get_session(session.id)
 
     candidate = await agent._invoke_for_node(
         session=session,
         node_key="work",
         agent_role="worker",
         node_config={},
-        execution_id="exec-s3-red",
-        trace_id="trace-s3-red",
+        execution_id=parent.id,
+        trace_id=parent.trace_id,
     )
 
     assert isinstance(candidate, ExecutionEpisodeOutcome)
@@ -382,6 +399,14 @@ async def test_node_adapter_populates_broad_typed_outputs_additively() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content='{"text": "draft body"}')])
     agent, service = _wire(backend)
     session = await agent.start_session(input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
+    parent = await agent._control.open_node_execution(
+        session.id,
+        "plan",
+        harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.NO_LEASE,
+        trace_id="trace-adapter-typed-outputs",
+    )
+    assert parent.trace_id is not None
     session = await service.get_session(session.id)
 
     before = session.model_dump()
@@ -390,8 +415,8 @@ async def test_node_adapter_populates_broad_typed_outputs_additively() -> None:
         node_key="plan",
         agent_role="planner",
         node_config={},
-        execution_id="exec-1",
-        trace_id="trace-1",
+        execution_id=parent.id,
+        trace_id=parent.trace_id,
     )
 
     # Typed broad outputs derived from already-available report data.

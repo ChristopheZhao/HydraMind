@@ -455,7 +455,7 @@ async def open_hub_session(
         service=service,
         control=control,
         session_id=session.id,
-        interaction_id=durable_interaction_id(session.id, NODE_KEY),
+        interaction_id=durable_interaction_id(session.id, NODE_KEY, session.nodes[NODE_KEY].assignment_id),
         team=team,
     )
     _install_admission_spy(hub)

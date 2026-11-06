@@ -86,10 +86,12 @@ class NativeTeamExecutor:
         # concludes; a sub-agent reads only its assign and the relayed refs and
         # returns to the orchestrator. No decision -> Control rejects with zero
         # writes and the error propagates; nothing is defaulted or fabricated.
-        # Resume (S5b): the durable interaction belongs to the NODE, so a fresh
+        # Resume (S5b): the durable interaction belongs to the assignment, so a fresh
         # attempt reloads the committed facts and the same functions resolve the
         # exact pending operation instead of replaying the node.
-        interaction_id = durable_interaction_id(request.session_id, request.node_key)
+        interaction_id = durable_interaction_id(
+            request.session_id, request.node_key, request.assignment_id,
+        )
         resume_from = await self._resumable_interaction(request)
         results: list[dict[str, Any]] = []
         if resume_from is not None:
@@ -269,7 +271,7 @@ class NativeTeamExecutor:
         if self._durable is None:
             return None
         return await self._durable.find_resumable_interaction(
-            request.session_id, request.node_key
+            request.session_id, request.node_key, execution_id=request.execution_id,
         )
 
     @staticmethod

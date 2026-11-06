@@ -205,6 +205,7 @@ class DurableInteraction(BaseModel):
     session_id: str
     node_key: str
     execution_id: str
+    assignment_id: str | None = Field(default=None, min_length=1)
     interaction_kind: DurableInteractionKind = "team"
     team_id: str | None = None
     protocol_mode: str | None = None
@@ -295,16 +296,14 @@ def durable_message_id(interaction_id: str, turn_index: int, sender: str) -> str
     return f"msg-{interaction_id}-{turn_index}-{sender}"
 
 
-def durable_interaction_id(session_id: str, node_key: str) -> str:
-    """Stable durable-interaction id keyed by ``(session_id, node_key)``.
+def durable_interaction_id(session_id: str, node_key: str, assignment_id: str) -> str:
+    """Address one admitted assignment independently of its execution attempts."""
 
-    The durable interaction belongs to the NODE, not to a single node attempt.
-    Attempts of the same node (each with its own ``execution_id``) share/continue
-    one durable interaction, so a fresh attempt after a crash/requeue can locate
-    and resume the prior in-progress interaction instead of starting a new one.
-    """
-
-    return f"interaction-{session_id}-{node_key}"
+    if not assignment_id:
+        raise ValueError("interaction address requires an assignment binding")
+    encoded = json.dumps([session_id, node_key, assignment_id], ensure_ascii=False,
+                         separators=(",", ":"))
+    return f"interaction-{hashlib.sha256(encoded.encode('utf-8')).hexdigest()}"
 
 
 __all__ = [

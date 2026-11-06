@@ -233,6 +233,7 @@ async def _wired_team_request(
         session_id=session.id,
         node_key="collaborate",
         execution_id=execution.id,
+        assignment_id=execution.assignment_id,
         trace_id=trace_id,
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
@@ -420,6 +421,7 @@ async def test_interaction_log_records_bounded_message_preview() -> None:
         session_id="sess",
         node_key="collaborate",
         execution_id="exec",
+        assignment_id='assignment-fixture',
         trace_id="trace",
         messages=[Message(role=MessageRole.USER, content="work")],
         system="system",
@@ -597,7 +599,7 @@ async def test_orchestrator_routes_sub_agents_and_summary_aggregation_reduces() 
     # JSON it produced (agent_invocation.default_report_builder), so compare parsed.
     # WP4d R8: the orchestrator reads each committed message under Control's
     # durable id (a header line it can copy into ``context_refs``).
-    interaction_id = durable_interaction_id(request.session_id, request.node_key)
+    interaction_id = durable_interaction_id(request.session_id, request.node_key, request.assignment_id)
 
     def _id(turn_index: int, sender: str) -> str:
         return durable_message_id(interaction_id, turn_index, sender)

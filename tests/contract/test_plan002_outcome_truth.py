@@ -116,7 +116,7 @@ async def gated_team(
         trace_id="trace-parent",
     )
     for index, actor in enumerate(members):
-        kwargs = _admission_kwargs(session.id, parent.id)
+        kwargs = (await _admission_kwargs(service, session.id, parent.id))
         trace = f"trace-parent:child:{index}:{actor}"
         kwargs.update(
             turn_index=index,

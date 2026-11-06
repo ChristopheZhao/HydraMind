@@ -125,7 +125,7 @@ class DurableInteractionRecorder(Protocol):
     ) -> DurableInteraction: ...
 
     async def find_resumable_interaction(
-        self, session_id: str, node_key: str
+        self, session_id: str, node_key: str, *, execution_id: str
     ) -> DurableInteraction | None: ...
 
     async def mark_interaction_resumed(
@@ -165,6 +165,7 @@ class CollaborationExecutionRequest:
     session_id: str
     node_key: str
     execution_id: str
+    assignment_id: str
     trace_id: str
     messages: list[Message]
     system: str

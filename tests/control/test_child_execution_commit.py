@@ -85,9 +85,14 @@ async def _control(
     return control, service, session.id, parent.id
 
 
-def _admission_kwargs(session_id: str, parent_execution_id: str) -> dict[str, Any]:
+async def _admission_kwargs(
+    service: SessionService, session_id: str, parent_execution_id: str,
+) -> dict[str, Any]:
+    session = await service.get_session(session_id)
+    assignment_id = session.nodes[NODE_KEY].assignment_id
+    assert assignment_id is not None
     return {
-        "interaction_id": durable_interaction_id(session_id, NODE_KEY),
+        "interaction_id": durable_interaction_id(session_id, NODE_KEY, assignment_id),
         "node_key": NODE_KEY,
         "execution_id": parent_execution_id,
         "interaction_kind": "team",
@@ -149,7 +154,7 @@ async def test_child_outcome_gate_and_message_commit_atomically() -> None:
     control, service, session_id, parent_execution_id = await _control()
     admitted = await control.admit_child_execution(
         session_id,
-        **_admission_kwargs(session_id, parent_execution_id),
+        **(await _admission_kwargs(service, session_id, parent_execution_id)),
     )
     turn = admitted.turn_by_index(0)
     assert turn is not None
@@ -183,7 +188,7 @@ async def test_child_outcome_wrong_harness_is_zero_pollution() -> None:
     control, service, session_id, parent_execution_id = await _control()
     admitted = await control.admit_child_execution(
         session_id,
-        **_admission_kwargs(session_id, parent_execution_id),
+        **(await _admission_kwargs(service, session_id, parent_execution_id)),
     )
     turn = admitted.turn_by_index(0)
     assert turn is not None and turn.attempt_id is not None
@@ -210,7 +215,7 @@ async def test_child_commit_store_failure_has_no_partial_completion() -> None:
     control, service, session_id, parent_execution_id = await _control(store)
     admitted = await control.admit_child_execution(
         session_id,
-        **_admission_kwargs(session_id, parent_execution_id),
+        **(await _admission_kwargs(service, session_id, parent_execution_id)),
     )
     turn = admitted.turn_by_index(0)
     assert turn is not None and turn.attempt_id is not None
@@ -239,7 +244,7 @@ async def test_child_tool_effect_reuses_parent_control_ledger() -> None:
     control, service, session_id, parent_execution_id = await _control()
     admitted = await control.admit_child_execution(
         session_id,
-        **_admission_kwargs(session_id, parent_execution_id),
+        **(await _admission_kwargs(service, session_id, parent_execution_id)),
     )
     turn = admitted.turn_by_index(0)
     assert turn is not None and turn.attempt_id is not None
@@ -308,7 +313,7 @@ async def test_child_tool_effect_reuses_parent_control_ledger() -> None:
 @pytest.mark.asyncio
 async def test_expired_child_turn_marks_dispatched_effect_unknown_atomically() -> None:
     control, service, session_id, parent_execution_id = await _control()
-    kwargs = _admission_kwargs(session_id, parent_execution_id)
+    kwargs = (await _admission_kwargs(service, session_id, parent_execution_id))
     kwargs["lease_ttl_seconds"] = 1
     admitted = await control.admit_child_execution(session_id, **kwargs)
     turn = admitted.turn_by_index(0)
@@ -383,7 +388,7 @@ async def test_fresh_parent_reuses_complete_committed_child_without_rebinding() 
         owner="worker-old",
         ttl_seconds=1,
     )
-    kwargs = _admission_kwargs(session.id, old_parent.id)
+    kwargs = (await _admission_kwargs(service, session.id, old_parent.id))
     admitted = await control.admit_child_execution(session.id, **kwargs)
     turn = admitted.turn_by_index(0)
     assert turn is not None and turn.attempt_id is not None
@@ -409,7 +414,7 @@ async def test_fresh_parent_reuses_complete_committed_child_without_rebinding() 
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-parent-fresh",
     )
-    replay_kwargs = _admission_kwargs(session.id, fresh_parent.id)
+    replay_kwargs = (await _admission_kwargs(service, session.id, fresh_parent.id))
     replay_kwargs["trace_id"] = "trace-parent-fresh:child:0:writer"
 
     reused = await control.admit_child_execution(session.id, **replay_kwargs)
@@ -463,7 +468,7 @@ async def test_fresh_parent_rejects_incomplete_committed_child_before_effect(
         owner="worker-old",
         ttl_seconds=1,
     )
-    kwargs = _admission_kwargs(session.id, old_parent.id)
+    kwargs = (await _admission_kwargs(service, session.id, old_parent.id))
     admitted = await control.admit_child_execution(session.id, **kwargs)
     turn = admitted.turn_by_index(0)
     assert turn is not None and turn.attempt_id is not None
@@ -505,7 +510,7 @@ async def test_fresh_parent_rejects_incomplete_committed_child_before_effect(
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-parent-fresh",
     )
-    replay_kwargs = _admission_kwargs(session.id, fresh_parent.id)
+    replay_kwargs = (await _admission_kwargs(service, session.id, fresh_parent.id))
     replay_kwargs["trace_id"] = "trace-parent-fresh:child:0:writer"
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
@@ -523,7 +528,7 @@ async def test_expired_child_effect_unknown_survives_sqlite_reload(
     control, service, session_id, parent_execution_id = await _control(
         SqliteSessionStore(store_path)
     )
-    kwargs = _admission_kwargs(session_id, parent_execution_id)
+    kwargs = (await _admission_kwargs(service, session_id, parent_execution_id))
     kwargs["lease_ttl_seconds"] = 1
     admitted = await control.admit_child_execution(session_id, **kwargs)
     turn = admitted.turn_by_index(0)
@@ -570,7 +575,7 @@ async def test_cancel_rejects_team_completion_after_child_commit() -> None:
     control, service, session_id, parent_execution_id = await _control()
     admitted = await control.admit_child_execution(
         session_id,
-        **_admission_kwargs(session_id, parent_execution_id),
+        **(await _admission_kwargs(service, session_id, parent_execution_id)),
     )
     turn = admitted.turn_by_index(0)
     assert turn is not None and turn.attempt_id is not None
