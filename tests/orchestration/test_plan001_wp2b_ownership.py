@@ -7,8 +7,7 @@ from typing import Any
 
 import pytest
 
-from hydramind.control import RuntimeDecisionKind, SessionStatus
-from hydramind.control.interaction_state import TurnStatus
+from hydramind.control import AttemptStatus, RuntimeDecisionKind, SessionStatus
 from hydramind.mas import AgentSpec, CollaborationProtocol, TeamSpec
 from hydramind.orchestration import GoalSpec, collaboration_runtime
 from tests.main_assignment_support import (
@@ -82,13 +81,15 @@ async def test_three_decision_trajectory_matches_the_durable_sequence(recipe: st
     assert run.session.decision_rounds_used == 3
     assert run.session.workflow_blueprint.node_spec("second").requires == ("first",)
     assert run.first_output in visible(run.provider.invocations[3])
+    assert run.session.durable_interactions == {}
     for key, actor in (("first", WORKER_A), ("second", WORKER_B)):
-        [interaction] = [i for i in run.session.durable_interactions.values() if i.node_key == key]
-        assert interaction.interaction_kind == "subagent" and interaction.decisions == ()
-        [turn] = interaction.turns
-        assert turn.agent_id == actor and turn.status is TurnStatus.COMPLETED
-        assert turn.admitted_outcome_digest == turn.admitted_outcome.canonical_digest()
-        assert turn.committed_gate_result is not None
+        [actual] = run.session.nodes[key].attempts
+        assert actual.node_spec_snapshot.role == actor and actual.status is AttemptStatus.SUCCEEDED
+        assert actual.admitted_outcome_digest == actual.admitted_outcome.canonical_digest()
+        assert actual.committed_gate_result is not None
+        assert actual.episode_receipt.trace.execution_id == actual.id
+        assert actual.episode_receipt.trace.assignment_id == actual.assignment_id
+        assert actual.admitted_outcome.source_receipt_digest == actual.episode_receipt_digest
     first_feedback = json.loads(run.provider.invocations[2]["messages"][0].content)["node_facts"]
     feedback = json.loads(run.provider.invocations[-1]["messages"][0].content)["node_facts"]
     assert {fact["node_key"] for fact in [*first_feedback, *feedback]} == {"first", "second"}

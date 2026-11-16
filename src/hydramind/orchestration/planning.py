@@ -5,13 +5,13 @@ from __future__ import annotations
 from typing import Any, TypeVar
 from uuid import uuid4
 
+from hydramind.control.episode_contracts import AgentExecutionTrace
 from hydramind.harness import Message, MessageRole, ModelHint, ModelProvider
 from hydramind.mas import AgentSpec
 from hydramind.observability import Emitter
 from hydramind.orchestration import planning_diagnostics as _diagnostics
 from hydramind.orchestration.builtin_prompts import planner as _planner_prompts
 from hydramind.orchestration.execution_harness import (
-    AgentExecutionTrace,
     ExecutionEpisodeRequest,
     ExecutionHarnessDependencies,
     ExecutionHarnessFactory,

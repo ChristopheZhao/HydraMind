@@ -11,10 +11,11 @@ from hydramind.control.episode_contracts import ExecutionEpisodeOutcome
 from hydramind.control.gate_contracts import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
+    GateResult,
     NodeGatePolicy,
     canonical_contract_digest,
 )
-from hydramind.control.models import AgentReport, RuntimeSession, TaskContract
+from hydramind.control.models import AgentReport, RuntimeSession, TaskContract, WorkflowNodeSpec
 
 
 @dataclass(frozen=True)
@@ -282,3 +283,67 @@ __all__ = [
     "task_contract_has_verification_obligation",
     "verifier_occurrence_issue",
 ]
+
+
+def validate_execution_proof_sources(
+    spec: WorkflowNodeSpec, outcome: ExecutionEpisodeOutcome, gate: GateResult, *,
+    allow_unverifiable: bool = False,
+) -> None:
+    """Verify original proof, retaining bound R2 diagnostics without granting delivery."""
+
+    from hydramind.control.session_execution import ExecutionLeaseError
+
+    raw = spec.config.get("task_contract")
+    issues: list[str] = []
+    try:
+        contract = None if raw is None else TaskContract.model_validate(raw)
+    except ValueError:
+        contract = None
+        issues.append("execution original task contract is invalid")
+    supplied = {v.result_id: v for v in outcome.verifier_evidence}
+    consumed = {v.result_id: v for v in gate.consumed_verifier_evidence}
+    used = {ref for fact in gate.evaluator_results for ref in fact.consumed_verifier_result_ids}
+    if set(consumed) != used or any(supplied.get(key) != value for key, value in consumed.items()):
+        raise ExecutionLeaseError("Gate consumed proof differs from final execution proof")
+    refs = {v.task_contract_ref for v in outcome.verifier_evidence}
+    if len(refs) > 1:
+        issues.append("execution proof task contract references disagree")
+    for proof in outcome.verifier_evidence:
+        if (proof.session_id != outcome.session_id or proof.node_key != outcome.node_key
+                or proof.execution_id != outcome.execution_id or proof.trace_id != outcome.trace_id):
+            issues.append("execution proof occurrence conflicts")
+        profile = expected_verifier_profile(proof.evaluator_ref)
+        if profile is not None and (proof.evaluator_profile_ref, proof.evaluator_profile_version,
+                                    proof.evaluator_profile_digest) != profile:
+            issues.append("execution verifier profile conflicts")
+        if contract is None:
+            issues.append("execution proof lacks an original task contract")
+            continue
+        if proof.task_contract_digest != canonical_contract_digest(contract.model_dump(mode="json")):
+            issues.append("execution proof task contract digest conflicts")
+        quality = contract.quality_contract
+        quality_ref = None if quality is None else f"{proof.task_contract_ref}/quality-contract"
+        quality_digest = None if quality is None else canonical_contract_digest(quality.model_dump(mode="json"))
+        if proof.quality_contract_ref != quality_ref or proof.quality_contract_digest != quality_digest:
+            issues.append("execution proof quality contract conflicts")
+    if contract is not None:
+        missing = required_verifier_refs(contract) - {v.evaluator_ref for v in outcome.verifier_evidence}
+        if missing:
+            issues.append("execution proof coverage is incomplete")
+    source_reasons = {
+        "verifier_evidence_without_task_contract", "task_contract_not_an_object", "task_contract_invalid",
+        "task_contract_not_proven", "duplicate_verifier_result", "verifier_coverage_mismatch",
+        "verifier_profile_mismatch", "verifier_contract_provenance_mismatch",
+        "verifier_occurrence_binding_missing", "verifier_occurrence_binding_mismatch",
+        "verifier_occurrence_coverage_missing", "verifier_occurrence_evidence_missing",
+    }
+    diagnostic_bound = any(
+        fact.status.value == "unverifiable" and fact.category.value == "delivery"
+        and fact.evaluator_ref in {"verifier_occurrence", "verifier_feedback"}
+        and fact.contract_ref == f"hydramind.gate.{fact.evaluator_ref}"
+        and fact.contract_version == "1" and fact.reason_code in source_reasons
+        and set(fact.consumed_verifier_result_ids) == set(supplied)
+        for fact in gate.evaluator_results
+    )
+    if issues and not (allow_unverifiable and diagnostic_bound):
+        raise ExecutionLeaseError(issues[0])

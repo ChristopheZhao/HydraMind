@@ -273,11 +273,18 @@ async def test_new_tool_call_after_crash_is_a_new_effect_request(tmp_path) -> No
     )
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
 
-    # Attempt 1: runs the tool (side effect commits), then crashes hard
-    # (BaseException bypasses run_session's except Exception, mimicking a worker
-    # process death that leaves the attempt RUNNING with a live lease).
+    # Admit the worker and execute its actual episode without the live host's
+    # exception-cleanup path, modelling process death after the committed tool.
+    # run_session now cleans up BaseException too, so throwing through that live
+    # host would model an aborted attempt rather than a lost worker.
+    from hydramind.control import ExecutionLeaseMode
+    attempt = await control.open_node_execution(session.id, "work", harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.LEASED, trace_id="crashed-worker-trace")
+    attempt = await control.grant_node_execution_lease(session.id, "work", attempt.id,
+        owner="worker-dead", ttl_seconds=300)
     with pytest.raises(_SimulatedWorkerCrash):
-        await agent.run_session(session.id, execution_owner="worker-dead")
+        await agent._invoke_for_node(session=session, node_key="work", agent_role="writer", node_config={},
+            execution_id=attempt.id, trace_id=attempt.trace_id, lease_token=attempt.lease_token)
     assert counter[0] == 1
 
     # The crashed attempt is still RUNNING with a lease; expire it so recovery

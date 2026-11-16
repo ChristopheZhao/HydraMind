@@ -173,7 +173,7 @@ async def test_node_apply_records_completion_without_completing_session(
     decision = await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+        AgentReport(node_key="only", agent_id="solo", output={"result": "ok"}),
     )
     # Control records node completion only — no session-terminal decision.
     assert decision.kind is RuntimeDecisionKind.CONTINUE
@@ -203,7 +203,7 @@ async def test_session_transition_rejects_stale_workflow_and_refs_without_pollut
     await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1"),
+        AgentReport(node_key="only", agent_id="solo"),
     )
     running = await service.get_session(session.id)
     valid = _session_completion_proposal(running)
@@ -236,7 +236,7 @@ async def test_session_transition_store_failure_is_zero_pollution(
     await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1"),
+        AgentReport(node_key="only", agent_id="solo"),
     )
     running = await service.get_session(session.id)
     proposal = _session_completion_proposal(running)
@@ -269,7 +269,7 @@ async def test_session_transition_duplicate_is_idempotent(
     await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1"),
+        AgentReport(node_key="only", agent_id="solo"),
     )
     running = await service.get_session(session.id)
     proposal = _session_completion_proposal(running, result_nodes=("only",))
@@ -300,7 +300,7 @@ async def test_s3_red_missing_gate_cannot_implicitly_complete_node(
     await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+        AgentReport(node_key="only", agent_id="solo", output={"result": "ok"}),
     )
     stored = await service.get_session(session.id)
     assert stored.nodes["only"].status is not NodeStatus.COMPLETED
@@ -418,7 +418,7 @@ async def test_s3_red_required_verifier_without_provenance_is_non_authorizing() 
         session.id,
         AgentReport(
             node_key="only",
-            agent_id="agent-1",
+            agent_id="solo",
             output={"result": "unproven"},
             verifier_results=(
                 VerifierResult(
@@ -532,7 +532,7 @@ async def test_s3_red_gate_decision_and_transition_are_one_commit(
     pending = await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+        AgentReport(node_key="only", agent_id="solo", output={"result": "ok"}),
     )
     assert pending.gate is not None
     before = (await service.get_session(session.id)).model_dump(mode="json")
@@ -585,7 +585,7 @@ async def test_gate_evaluation_is_bound_to_exact_session_version(
     outcome = await _episode_for_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1", output={"result": "ok"}),
+        AgentReport(node_key="only", agent_id="solo", output={"result": "ok"}),
     )
 
     with pytest.raises(SessionStoreConflictError, match="changed after gate evaluation"):
@@ -613,13 +613,13 @@ async def test_cross_occurrence_gate_result_is_zero_pollution() -> None:
     first_outcome = await _episode_for_report(
         plane,
         first.id,
-        AgentReport(node_key="only", agent_id="first"),
+        AgentReport(node_key="only", agent_id="solo"),
         trace_id="trace-first",
     )
     second_outcome = await _episode_for_report(
         plane,
         second.id,
-        AgentReport(node_key="only", agent_id="second"),
+        AgentReport(node_key="only", agent_id="solo"),
         trace_id="trace-second",
     )
     first_preview = await service.validate_execution_outcome(
@@ -677,7 +677,7 @@ async def test_active_execution_lease_requires_matching_report_token(
         outcome = await _episode_for_report(
             plane,
             session.id,
-            AgentReport(node_key="only", agent_id="agent-1"),
+            AgentReport(node_key="only", agent_id="solo"),
             lease_mode=ExecutionLeaseMode.LEASED,
             execution_id=execution.id,
             trace_id="trace-lease",
@@ -688,7 +688,7 @@ async def test_active_execution_lease_requires_matching_report_token(
         outcome = await _episode_for_report(
             plane,
             session.id,
-            AgentReport(node_key="only", agent_id="agent-1"),
+            AgentReport(node_key="only", agent_id="solo"),
             lease_mode=ExecutionLeaseMode.LEASED,
             execution_id=execution.id,
             trace_id="trace-lease",
@@ -701,7 +701,7 @@ async def test_active_execution_lease_requires_matching_report_token(
         session.id,
         AgentReport(
             node_key="only",
-            agent_id="agent-1",
+            agent_id="solo",
             output={"result": "ok"},
         ),
         lease_mode=ExecutionLeaseMode.LEASED,
@@ -743,7 +743,7 @@ async def test_s3_red_unleased_execution_mismatch_is_zero_pollution(
 
     report_b = AgentReport(
         node_key="only",
-        agent_id="agent-1",
+        agent_id="solo",
         harness_id="control-test-harness",
         execution_id="execution-b",
         trace_id="trace-execution-b",
@@ -868,7 +868,7 @@ async def test_expired_execution_lease_rejects_late_report(
             session.id,
             AgentReport(
                 node_key="only",
-                agent_id="agent-1",
+                agent_id="solo",
                 output={"result": "late"},
             ),
             lease_mode=ExecutionLeaseMode.LEASED,
@@ -893,7 +893,7 @@ async def test_declared_delivery_failure_awaits_human() -> None:
     )
     decision = await _consume_report(
         plane,
-        session.id, AgentReport(node_key="only", agent_id="agent-1")
+        session.id, AgentReport(node_key="only", agent_id="solo")
     )
     assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
     assert decision.gate is not None
@@ -914,7 +914,7 @@ async def test_gate_pass_advances_node() -> None:
     )
     decision = await _consume_report(
         plane,
-        session.id, AgentReport(node_key="only", agent_id="agent-1", output={"x": 1})
+        session.id, AgentReport(node_key="only", agent_id="solo", output={"x": 1})
     )
     # Gate PASS records node completion; session completion is the orchestrator's.
     assert decision.kind is RuntimeDecisionKind.CONTINUE
@@ -930,7 +930,7 @@ async def test_gate_block_fails_session() -> None:
     )
     decision = await _consume_report(
         plane,
-        session.id, AgentReport(node_key="only", agent_id="agent-1")
+        session.id, AgentReport(node_key="only", agent_id="solo")
     )
     assert decision.kind is RuntimeDecisionKind.FAIL
     s = await service.get_session(session.id)
@@ -945,7 +945,7 @@ async def test_submit_decision_redo_returns_node_to_queued() -> None:
     )
     first = await _consume_report(
         plane,
-        session.id, AgentReport(node_key="only", agent_id="agent-1")
+        session.id, AgentReport(node_key="only", agent_id="solo")
     )
     assert first.kind is RuntimeDecisionKind.AWAIT_GATE
     assert first.gate is not None
@@ -975,7 +975,7 @@ async def test_gate_decision_is_idempotent_and_conflicts_fail_closed() -> None:
     pending = await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1"),
+        AgentReport(node_key="only", agent_id="solo"),
     )
     assert pending.gate is not None
     decision = HumanDecision(
@@ -1061,7 +1061,7 @@ async def test_approve_executes_original_non_complete_proposal(
     )
     report = AgentReport(
         node_key="only",
-        agent_id="agent-1",
+        agent_id="solo",
         harness_id="control-test-harness",
         execution_id=execution.id,
         trace_id=f"trace-{proposal_kind.value}",
@@ -1114,7 +1114,7 @@ async def test_submit_decision_accept_records_node_but_not_session_completion() 
     )
     first = await _consume_report(
         plane,
-        session.id, AgentReport(node_key="only", agent_id="agent-1")
+        session.id, AgentReport(node_key="only", agent_id="solo")
     )
     assert first.gate is not None
 
@@ -1150,7 +1150,7 @@ async def test_agent_error_fails_session(
     decision = await _consume_report(
         plane,
         session.id,
-        AgentReport(node_key="only", agent_id="agent-1", error="LLM refused"),
+        AgentReport(node_key="only", agent_id="solo", error="LLM refused"),
     )
     assert decision.kind is RuntimeDecisionKind.FAIL
     s = await service.get_session(session.id)
@@ -1222,7 +1222,7 @@ async def test_agent_report_persists_verifier_feedback(
         session.id,
         AgentReport(
             node_key="only",
-            agent_id="agent",
+            agent_id="solo",
             output={"answer": "ok"},
             verifier_results=(
                 VerifierResult(

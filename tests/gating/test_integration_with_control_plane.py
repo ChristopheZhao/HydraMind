@@ -82,9 +82,10 @@ async def _consume(
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id=f"trace-{node_key}",
     )
+    assert execution.node_spec_snapshot is not None
     report = AgentReport(
         node_key=node_key,
-        agent_id=f"{node_key}-agent",
+        agent_id=execution.node_spec_snapshot.role,
         harness_id="gating-integration-harness",
         execution_id=execution.id,
         trace_id=f"trace-{node_key}",

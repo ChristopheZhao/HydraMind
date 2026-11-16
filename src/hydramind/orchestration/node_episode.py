@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from hydramind.control.episode_contracts import (
     AgentReport,
     ExecutionEpisodeOutcome,
+    ExecutionEpisodeResult,
     FailureCategory,
     ProposedStateTransition,
     ProposedTransitionKind,
@@ -17,9 +18,6 @@ from hydramind.control.episode_contracts import (
     RecoverySignalKind,
 )
 from hydramind.harness.base import InvocationResult, ToolCall
-from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeResult,
-)
 
 
 class NodeEpisodeBinding(BaseModel):
@@ -88,6 +86,7 @@ async def build_node_report(
 
 def node_execution_outcome(
     binding: NodeEpisodeBinding, report: AgentReport, result: ExecutionEpisodeResult,
+    *, source_receipt_digest: str | None = None,
 ) -> ExecutionEpisodeOutcome:
     failure = FailureCategory.NONE
     return ExecutionEpisodeOutcome(
@@ -95,6 +94,7 @@ def node_execution_outcome(
         execution_id=binding.execution_id, trace_id=binding.trace_id,
         harness_id=result.harness_id, lease_token=binding.lease_token, report=report,
         failure=failure, final_result=_final_result(report),
+        source_receipt_digest=source_receipt_digest,
         model_invocations=result.model_invocations, tool_evidence=result.tool_evidence,
         tool_permission_violations=result.tool_permission_violations,
         verifier_evidence=tuple(report.verifier_results), trace_event_refs=result.trace_event_refs,

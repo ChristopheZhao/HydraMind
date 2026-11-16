@@ -168,7 +168,7 @@ async def test_direct_and_child_share_actual_loop_preserve_reasoning_pending_and
     agent = OrchestratorAgent(
         provider, _no_gate_control(service), WorkflowBlueprint(name="tools", nodes=(
             WorkflowNodeSpec(key="work", role="writer", gate_policy=BUILTIN_NO_GATE_POLICY,
-                             config={"execution_mode": mode}),
+                             config={"execution_mode": mode, "tools": ["test.echo"]}),
         )), tool_provider=tools, tool_runner=tools, max_tool_rounds=1,
         execution_harness_factory=recording_factory(requests),
     )
@@ -189,12 +189,14 @@ async def test_direct_and_child_share_actual_loop_preserve_reasoning_pending_and
     assert sum(item.input_tokens for item in outcome.model_invocations) == 24
     assert sum(item.output_tokens for item in outcome.model_invocations) == 8
     if mode == "subagent":
-        interaction = next(iter(stored.durable_interactions.values()))
-        child = interaction.turns[0].admitted_outcome
+        assert stored.durable_interactions == {}
+        actual = stored.nodes["work"].latest_attempt()
+        assert actual.episode_receipt is not None
+        child = actual.admitted_outcome
         assert [item.round_no for item in child.model_invocations] == [0, 1]
         assert [item.tool_call_id for item in child.tool_evidence] == ["first"]
         assert all(item.trace_id == child.trace_id for item in child.model_invocations)
-        assert outcome.tool_evidence == ()
+        assert outcome.tool_evidence == child.tool_evidence
         assert child.trace_event_refs == outcome.trace_event_refs
 
 
@@ -221,7 +223,8 @@ async def test_child_business_output_is_never_reinterpreted_as_tool_calls(mode, 
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.COMPLETED
-    child = next(iter(stored.durable_interactions.values())).turns[0].admitted_outcome
+    child = (next(iter(stored.durable_interactions.values())).turns[0].admitted_outcome
+             if mode == "team" else stored.nodes["work"].latest_attempt().admitted_outcome)
     assert child.report.output["unexecuted_tool_calls"] == value
     assert len(provider.invocations) == 1 and stored.effect_requests == {}
 

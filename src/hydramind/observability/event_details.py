@@ -76,6 +76,8 @@ class AgentMessageSentDetail(_VersionedEventDetail):
     turn_index: int | None = None
     team_id: str | None = None
     role: str | None = None
+    assignment_id: str | None = None
+    delivery_authorized: bool | None = None
     topology: str | None = None
     workspace_id: str | None = None
     content_preview: str | None = None
@@ -92,6 +94,8 @@ class AgentTurnDetail(_VersionedEventDetail):
     turn_index: int | None = None
     team_id: str | None = None
     role: str | None = None
+    assignment_id: str | None = None
+    delivery_authorized: bool | None = None
     topology: str | None = None
     workspace_id: str | None = None
 

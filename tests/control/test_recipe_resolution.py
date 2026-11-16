@@ -80,9 +80,16 @@ async def _halted(tmp_path, *, other_active=False, gate_fn=None):
     ], pipeline=not other_active, gate_fn=gate_fn)
     session = await agent.start_goal(goal)
     if other_active:
+        from hydramind.mas import AgentSpec
+        peer_role = session.workflow_blueprint.node_spec("pack/peer").role
         await control.open_node_execution(
             session.id, "pack/peer", harness_id=HydraMindExecutionHarness.name,
-            lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="other-active-recipe-member",
+            lease_mode=ExecutionLeaseMode.LEASED, trace_id="other-active-recipe-member",
+            lease_owner="other-active-host", request_payload={
+                "agent": AgentSpec(id=peer_role, role=peer_role, instructions="peer work").model_dump(mode="json"),
+                "messages": [{"role": "user", "content": "work", "name": peer_role}],
+                "model_role": peer_role, "model_hint": "balanced", "max_tokens": None, "tools": [],
+            },
         )
     driver = await agent._agent_for_session(session.id)
     stopped = await driver.run_session(session.id)
@@ -153,7 +160,9 @@ async def test_actual_main_can_replace_stopped_member_by_explicitly_cancelling_w
     assert any(proof.proof_status is VerifierProofStatus.FAILED
                for proof in old_attempt.admitted_outcome.verifier_evidence)
     assert old_attempt.committed_gate_result == after.nodes["pack/work"].gates[0].result
-    assert len(after.durable_interactions) == 1
+    assert after.durable_interactions == {}
+    assert old_attempt.episode_receipt is not None
+    assert old_attempt.admitted_outcome.source_receipt_digest == old_attempt.episode_receipt_digest
     assert len(after.decisions) == 3
     replacement = after.decisions[1]
     assert replacement.actor_kind is DecisionActorKind.ORCHESTRATOR

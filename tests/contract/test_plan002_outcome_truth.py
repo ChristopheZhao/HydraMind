@@ -519,6 +519,48 @@ async def test_collect_and_subagent_need_no_typed_aggregation_and_reject_injecti
         members=coordinator_team().members,
         protocol=CollaborationProtocol(topology="pipeline", aggregation="collect"),
     )
+    if mode == "subagent":
+        from hydramind.control.interaction_state import durable_interaction_id
+        from hydramind.orchestration.agent_invocation import execution_request_payload
+
+        service = SessionService(InMemorySessionStore())
+        control = ControlPlane(service, gate_fn=gate_fn())
+        blueprint = WorkflowBlueprint(name="single-no-aggregate", nodes=(WorkflowNodeSpec(
+            key=NODE_KEY, role="writer", gate_policy=BUILTIN_NO_GATE_POLICY,
+            config={"execution_mode": "subagent", "tools": []},
+        ),))
+        provider = MockProvider(scripted=[ScriptedTurn(content="worker evidence")])
+        agent = OrchestratorAgent(provider, control, blueprint)
+        session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+        request = await agent._node_invoker.prepare_request(session=session, node_key=NODE_KEY, trace_id="actual-trace")
+        actual = await control.open_node_execution(session.id, NODE_KEY,
+            harness_id=agent._execution_harness.name, lease_mode=ExecutionLeaseMode.LEASED,
+            trace_id="actual-trace", request_payload=execution_request_payload(request), lease_owner="worker")
+        outcome = await agent._invoke_for_node(session=session, node_key=NODE_KEY, agent_role="writer",
+            node_config=blueprint.nodes[0].config, execution_id=actual.id, trace_id="actual-trace",
+            lease_token=actual.lease_token, prepared_request=request)
+        if completed:
+            await control.consume_execution_outcome(session.id, outcome)
+        before = (await service.get_session(session.id)).model_dump_json()
+        # An ordinary actual Agent owns no collective aggregate. The retained
+        # TEAM aggregation API cannot attach one to this actual execution.
+        iid = durable_interaction_id(session.id, NODE_KEY, actual.assignment_id)
+        with pytest.raises(RuntimeError):
+            await control.commit_interaction_result(session.id, interaction_id=iid, execution_id=actual.id,
+                coordinator=CoordinatorOutcome(summary="injected collective summary"))
+        assert (await service.get_session(session.id)).model_dump_json() == before
+        committed = await control.consume_execution_outcome(session.id, outcome)
+        assert committed.execution_id == actual.id
+        state = await service.get_session(session.id)
+        if completed:
+            assert state.model_dump_json() == before
+        assert state.durable_interactions == {}
+        assert state.nodes[NODE_KEY].latest_attempt().admitted_outcome == outcome
+        assert len(provider.invocations) == 1
+        before = state.model_dump_json()
+        assert (await control.consume_execution_outcome(session.id, outcome)).execution_id == actual.id
+        assert (await service.get_session(session.id)).model_dump_json() == before
+        return
     control, service, sid, eid, iid, valid, _ = await gated_team(mode, team=team)
     assert valid == {}
     if completed:

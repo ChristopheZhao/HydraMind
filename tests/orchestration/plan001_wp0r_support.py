@@ -50,6 +50,7 @@ from hydramind.control import (
     durable_interaction_id,
 )
 from hydramind.control.control_plane import RuntimeDecision
+from hydramind.control.episode_contracts import ExecutionEpisodeResult
 from hydramind.control.interaction_state import DurableInteraction
 from hydramind.control.states import NodeStatus, SessionOrchestration
 from hydramind.gating import GateRegistry
@@ -70,7 +71,6 @@ from hydramind.orchestration.agent import (
 from hydramind.orchestration.builtin_prompts.orchestrator import MESSAGE_ID_HEADER_TEMPLATE
 from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
-    ExecutionEpisodeResult,
     HydraMindExecutionHarness,
 )
 from tests.goal_control import goal_execution_profile

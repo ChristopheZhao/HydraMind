@@ -79,37 +79,61 @@ def prepare_effect_request(
     trace_id: str | None,
     request_id: str | None,
     now: datetime,
+    lease_token: str | None = None,
 ) -> EffectRequest:
     """Create a new Control id or validate an explicit existing request."""
 
+    digest = effect_intent_digest(tool_name, arguments, effect_scope)
+    existing = None if request_id is None else _find_request(session, request_id)
+    if existing is not None and existing.status is not EffectRequestStatus.PREPARED:
+        _validate_closed_request_source(session, existing)
+        current_node = session.nodes[existing.node_key]
+        if (current_node.assignment_id != existing.assignment_id
+                or not any(spec.key == existing.node_key for spec in session.workflow_blueprint.nodes)):
+            raise EffectRequestError("effect request belongs to a different or unbound assignment")
+        _assert_intent(existing, digest)
+        if execution_id != existing.execution_id:
+            reader = _require_execution(session, execution_id)
+            node = session.nodes[reader.node_key]
+            if reader.node_key != existing.node_key:
+                raise EffectRequestError(f"effect request {request_id!r} belongs to node {existing.node_key!r}")
+            if (reader.assignment_id is None or existing.assignment_id != reader.assignment_id
+                    or node.assignment_id != reader.assignment_id
+                    or not any(spec.key == node.key for spec in session.workflow_blueprint.nodes)):
+                raise EffectRequestError("effect request belongs to a different or unbound assignment")
+        return existing.model_copy(deep=True)
+
     attempt = _require_execution(session, execution_id)
     node = session.nodes[attempt.node_key]
+    spec = attempt.node_spec_snapshot
+    if (execution_id == attempt.id and spec is not None
+            and spec.config.get("execution_mode") == "subagent"
+            and tool_name not in execution_bookkeeping.execution_tool_names(spec)):
+        raise EffectRequestError("effect tool is not admitted for this Agent execution")
     if (
         attempt.assignment_id is None or node.assignment_id != attempt.assignment_id
         or not any(spec.key == attempt.node_key for spec in session.workflow_blueprint.nodes)
     ):
         raise EffectRequestError("effect execution assignment binding is missing or stale")
-    digest = effect_intent_digest(tool_name, arguments, effect_scope)
-    if request_id is not None:
-        existing = _find_request(session, request_id)
+    if existing is not None:
         if attempt.node_key != existing.node_key:
-            raise EffectRequestError(
-                f"effect request {request_id!r} belongs to node "
-                f"{existing.node_key!r}, not {attempt.node_key!r}"
-            )
+            raise EffectRequestError(f"effect request {request_id!r} belongs to node {existing.node_key!r}")
         if existing.assignment_id is None or existing.assignment_id != attempt.assignment_id:
             raise EffectRequestError("effect request belongs to a different or unbound assignment")
-        if (
-            existing.status is EffectRequestStatus.PREPARED
-            and existing.execution_id != execution_id
-        ):
+        if existing.execution_id != execution_id:
             raise EffectRequestError(
                 f"prepared effect request {request_id!r} belongs to execution "
                 f"{existing.execution_id!r}, not {execution_id!r}"
             )
         _assert_intent(existing, digest)
+    try:
+        execution_bookkeeping.assert_execution_effect_claim(
+            session, execution_id, lease_token=lease_token, now=now,
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise EffectRequestError(str(exc)) from exc
+    if existing is not None:
         return existing.model_copy(deep=True)
-
     require_node_execution_authority(session, attempt.node_key)
     opaque_id = f"effect-req-{uuid.uuid4().hex}"
     request = EffectRequest(
@@ -141,13 +165,26 @@ def mark_effect_request_dispatched(
     intent_digest: str,
     metadata: dict[str, Any] | None,
     now: datetime,
+    lease_token: str | None = None,
 ) -> EffectRequest:
     """Atomically project the ToolExecution link and authorize adapter dispatch."""
 
+    try:
+        execution_bookkeeping.assert_execution_effect_claim(
+            session, execution_id, lease_token=lease_token, now=now,
+        )
+    except execution_bookkeeping.ExecutionLeaseError as exc:
+        raise EffectRequestError(str(exc)) from exc
     request = _find_request(session, request_id)
     _assert_intent(request, intent_digest)
     _assert_request_execution(request, execution_id)
     _assert_request_assignment(session, request, execution_id, require_current=True)
+    owner = _require_execution(session, execution_id)
+    spec = owner.node_spec_snapshot
+    if (execution_id == owner.id and spec is not None
+            and spec.config.get("execution_mode") == "subagent"
+            and request.tool_name not in execution_bookkeeping.execution_tool_names(spec)):
+        raise EffectRequestError("effect dispatch tool is outside the admitted Agent permissions")
     if request.status is not EffectRequestStatus.PREPARED:
         raise EffectRequestError(
             f"effect request {request_id!r} cannot dispatch from {request.status.value}"
@@ -165,7 +202,8 @@ def mark_effect_request_dispatched(
         round_no=request.round_no,
         arguments=projection,
         trace_id=request.trace_id,
-        metadata=metadata,
+        metadata={**(metadata or {}), "intent_digest": request.intent_digest},
+        lease_token=lease_token,
         now=now,
     )
     request.status = EffectRequestStatus.DISPATCHED
@@ -193,11 +231,13 @@ def complete_effect_request(
     request = _find_request(session, request_id)
     _assert_intent(request, intent_digest)
     _assert_request_execution(request, execution_id)
-    _assert_request_assignment(session, request, execution_id, require_current=False)
     if request.status is not EffectRequestStatus.DISPATCHED:
         raise EffectRequestError(
             f"effect request {request_id!r} cannot complete from {request.status.value}"
         )
+    if request.tool_call_id != tool_call_id:
+        raise EffectRequestError("effect completion tool call conflicts with its original request")
+    owner = _validate_closed_request_source(session, request)
     safe_preview = redact_projection_value(result_preview or {})
     if not isinstance(safe_preview, dict):
         raise EffectRequestError("effect result preview must be an object")
@@ -205,6 +245,7 @@ def complete_effect_request(
     execution_bookkeeping.record_tool_execution_completed(
         session,
         execution_id,
+        owner_execution_id=owner.id,
         effect_request_id=request_id,
         tool_call_id=tool_call_id,
         is_error=is_error,
@@ -261,6 +302,47 @@ def mark_dispatched_requests_unknown(
     if changed:
         session.updated_at = now
     return tuple(changed)
+
+
+
+def _validate_closed_request_source(session: RuntimeSession, request: EffectRequest) -> NodeAttempt:
+    """Resolve an explicit historical fact through its unique original ledger, never new work."""
+
+    if request.session_id != session.id or session.effect_requests.get(request.request_id) is not request:
+        raise EffectRequestError("closed effect request does not belong to this session")
+    matches = [
+        (key, node, owner, tool)
+        for key, node in session.nodes.items()
+        for owner in node.attempts
+        for tool in owner.tool_executions
+        if tool.effect_request_id == request.request_id
+    ]
+    if len(matches) != 1:
+        raise EffectRequestError("closed effect request must have one unique original ToolExecution")
+    key, node, owner, tool = matches[0]
+    if (key != request.node_key or node.key != key or owner.node_key != key
+            or owner.assignment_id is None or owner.assignment_id != request.assignment_id):
+        raise EffectRequestError("closed effect request original assignment scope conflicts")
+    statuses = {
+        EffectRequestStatus.DISPATCHED: ToolExecutionStatus.STARTED,
+        EffectRequestStatus.SUCCEEDED: ToolExecutionStatus.SUCCEEDED,
+        EffectRequestStatus.FAILED: ToolExecutionStatus.FAILED,
+        EffectRequestStatus.UNKNOWN: ToolExecutionStatus.UNKNOWN,
+    }
+    if request.status not in statuses:
+        raise EffectRequestError("closed effect request is not an admitted dispatched fact")
+    if (tool.execution_id != request.execution_id or tool.node_key != request.node_key
+            or tool.tool_call_id != request.tool_call_id or tool.tool_name != request.tool_name
+            or tool.round_no != request.round_no or tool.trace_id != request.trace_id
+            or tool.metadata.get("intent_digest") != request.intent_digest
+            or tool.status is not statuses[request.status]
+            or tool.is_error is not (True if request.status is EffectRequestStatus.FAILED
+                                     else False if request.status is EffectRequestStatus.SUCCEEDED else None)):
+        raise EffectRequestError("closed effect request source conflicts with its original ledger")
+    if (request.status in {EffectRequestStatus.SUCCEEDED, EffectRequestStatus.FAILED}
+            and request.result_content is None):
+        raise EffectRequestError("terminal effect request has no original result")
+    return owner
 
 
 def _find_request(session: RuntimeSession, request_id: str) -> EffectRequest:

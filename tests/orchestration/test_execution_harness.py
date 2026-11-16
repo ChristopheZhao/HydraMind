@@ -29,6 +29,7 @@ from hydramind.control import (
 )
 from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
+    ExecutionEpisodeResult,
     FailureCategory,
     ModelInvocationEvidence,
     ProposedStateTransition,
@@ -47,7 +48,6 @@ from hydramind.orchestration.agent import ExecutionHarnessDependencies
 from hydramind.orchestration.execution_harness import (
     ContextCompactionRequest,
     ExecutionEpisodeRequest,
-    ExecutionEpisodeResult,
     ExecutionHarness,
     ExecutionHarnessCapabilities,
     ExecutionHarnessCapabilityError,
@@ -195,6 +195,7 @@ def test_outcome_load_bearing_fields_are_typed() -> None:
         "trace_event_refs",
         "proposed_transitions",
         "recovery_signals",
+        "source_receipt_digest",
     }
     assert fields["report"].annotation is AgentReport
     assert fields["failure"].annotation is FailureCategory

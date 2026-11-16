@@ -91,8 +91,9 @@ loop step 1..max_steps:
 
 The loop performs ready-node scheduling, Orchestration node execution, and one
 Control outcome commit for each node occurrence. DIRECT nodes run one Agent
-episode; SUBAGENT and TEAM modes admit members whose Agent episodes run through
-the same harness. TEAM's parent aggregation adds no model invocation. DAG exhaustion is an Orchestrator decision,
+episode; a SUBAGENT uses the same actual `NodeAttempt` for spawn, Harness,
+permitted tools, proof and final outcome. Declared TEAM still admits member turns
+through its existing durable interaction until its explicit DAG replacement passes parity. TEAM's parent aggregation adds no model invocation. DAG exhaustion is an Orchestrator decision,
 but not a direct state write: the typed session proposal crosses the same gate
 authorization and atomic Control boundary. Branching and parallel
 execution are P1+ — they extend this loop without changing its shape. In an
@@ -162,16 +163,33 @@ harness does not remove those checks or change their authorization boundaries.
 Typed permission facts are carried directly from the execution result to the
 Control outcome, independently of report formatting. Task proof records the
 producer's actual occurrence identity; binding a report does not rebind old proof.
-For a parent interrupted after a committed child legality failure, Orchestration
-can reuse that authoritative refusal for the same admitted task and submit the
-current parent outcome to Gate/Control. Control-owned assignment bindings separate
-new work from a new physical execution of the same work (see `20-control-plane.md`
-§2). SUBAGENT and TEAM derive their interaction addresses from the actual parent
-assignment; a legitimate task revision uses a distinct interaction while same-task
-recovery retains committed child sources. Node-spec digests remain content checks,
-not task identities. That identity prerequisite alone did not unify coordination;
-the current session-main authority boundary is described in §7.2. Durable
-substrate retirement remains M3.
+For SUBAGENT, Control first fixes the original node specification, effective
+request digest and actual leased claim in one admission write. The Harness result
+is then saved as an immutable, non-authorizing receipt on that same attempt,
+with its independently persisted expected digest. Receipt coordinates include
+session, node, assignment, execution and trace. Report construction and verification
+produce the sole final outcome; only the existing final Gate and Control commit
+authorize delivery. A receipt never supplies upstream or main feedback directly.
+
+An interruption after the receipt releases the processing claim and leaves the
+same attempt recoverable. Scheduling claims it before normal ready-node or main
+decision handling and reruns only report/verifier/finalization. It never spawns
+or runs the model or Agent tools again. Before a receipt, interruption still
+aborts/requeues the physical attempt and records DISPATCHED effects UNKNOWN in
+the same write. Current request, original snapshot, expected receipt digest and
+claim are checked before new Agent/effect work; original exact-source DISPATCHED
+late completion remains historical bookkeeping. DIRECT retains its existing
+no-receipt error/retry semantics.
+
+Control-owned assignments distinguish new work from another physical attempt of
+the same work. A legitimate new assignment cannot inherit an old receipt, proof,
+effect or refusal. Explicit declared workflow revision may supersede an affected,
+interrupted receipt with no live claim in the same revision write; it preserves
+that old execution's source facts and gives the new task a new assignment. Live,
+missing or corrupt source cannot be forced through this revision path. Declared
+TEAM retains its assignment-addressed interaction and turn lease responsibilities;
+its substrate has not been retired. See `20-control-plane.md` §2.
+
 
 Runtime-assembled goal-driven runs supply a `CompositeVerifierRunner`
 in which determinism is reserved for SAFETY/BOUNDARY only — `TaskContractVerifierRunner`
@@ -349,20 +367,25 @@ A `revise_plan` triggered at a decision point (an orchestrator
 decision; a human decides R2/R4 stops directly and never invokes it) receives typed, bounded `ReplanNodeFacts`
 (`orchestration/goal_repair.py`) read only from Control durable state: the gate's
 check facts (`check_id`, category, status, reason_code) and failed verifiers, a capped
-node-output summary that excludes the team wire payload, the durable
-`CoordinatorOutcome.summary`, and child-turn check facts. The projection carries
-the selected attempt's assignment and reads an interaction only within that full
-scope, including when the selected attempt predates the current node assignment.
-A mismatched stored scope raises a state error; no current-node or old canonical
-fallback supplies missing authority. The ACCEPTANCE_FAILED and
-EXECUTION_FAILED triggers read Control's route row (`RuntimeDecision.gate_route`, R3 and
-R5a, ADR-0016) and never re-derive it; an execution failure admits no accept;
-an accept lists the failed delivery `check_id`s in `accepted_checks`.
+node-output summary that excludes the team wire payload, and actual execution,
+trace, actor and model-role coordinates from the original specification. The
+selected execution is verified against its persisted outcome, Gate, proof and
+authorization chain, including legal ACCEPT dispositions. Historical selection
+can predate the current task; current upstream delivery additionally requires the
+current assignment and specification. Declared TEAM alone retains its bounded
+coordinator/turn facts while that responsibility remains unmigrated. A mismatched
+stored source raises a state error; no observation, receipt or output cache
+supplies missing authority. A formally recorded R2 proof-source uncertainty
+remains readable as a diagnostic when the original outcome, proof and typed
+UNVERIFIABLE check are still exactly bound; it never authorizes downstream
+delivery or an orchestrator disposition. Later corruption remains an error.
 
-A real R5a trajectory can use an explicitly configured deterministic child
-delivery check and the existing parent failure proposal. This does not make
-NoGate invent a delivery check or add an automatic retry/route; default main
-permissions and the admitted gate policy remain unchanged.
+The ACCEPTANCE_FAILED and EXECUTION_FAILED triggers consume Control's route row
+(`RuntimeDecision.gate_route`, R3 and R5a, ADR-0016). Single-execution delivery
+failure is R3/R4 directly; the former child-delivery-refusal to parent-FAIL
+conversion is gone. R5a still describes an actual authorized execution FAIL
+proposal, never a relabeled delivery check. Main or human disposition remains the
+existing fixed table; an accept names exactly the failed delivery checks.
 
 The target is one main Agent owning planning, delegation, member-feedback
 interpretation, replanning, and completion decisions, supported by the harness's
@@ -452,14 +475,28 @@ remain separate.
 
 ### Single-member Agent observations
 
-The common child episode emits `AGENT_TURN_STARTED` only after a new Control
-claim. It emits completed/message observations only after Control authorizes the
-child outcome. Reusing an already completed child returns before those events,
-so recovery does not fabricate another Agent turn. Declared TEAM keeps its own
-existing event emitter and receives no duplicate emission from this branch.
+The actual SUBAGENT emits `AGENT_TURN_STARTED` after its Control claim and before
+spawn. It emits completed/message observations from its unique final committed
+Control facts. A complete, source-valid Agent result with passed legality may be
+observed when deterministic delivery fails, with `delivery_authorized=false`;
+that observation does not advance the DAG. Execution/legality failure or
+unprovable source emits no successful Agent message. Receipt recovery does not
+emit another start; reuse after a final commit emits no new success message.
+There is no outbox or exactly-once event promise.
 
-The actor is the admitted turn's actual `agent_id`; execution/trace ids identify
-the child occurrence, while detail retains parent execution, assignment and
-interaction/turn bindings. No team id, topology or hub handoff is fabricated for
-a single member. Message previews remain observation-origin records excluded by
-F3 context admission; main's authoritative feedback continues to come from Control.
+The event envelope uses actual execution/trace ids and the admitted actor, while
+model role remains the original node role. Ordinary single-Agent detail contains
+assignment and delivery facts without fabricated interaction, turn, team or
+parent coordinates. The existing detail version and TEAM-specific fields remain
+for declared TEAM's producer/consumer in this bounded execution slice; the
+planned strict Agent-detail v2 cut awaits that later migration. Tool detail
+version is unchanged.
+
+Observation-message memory keys use session/node/actual execution/actor;
+standalone events use event id rather than fabricated durable coordinates. The
+ordered episode dimension deduplicates execution-or-event/actor/kind. Observation
+previews retain F3's ineligible origin, while main and downstream results come
+from strict final Control readers. SUBAGENT uses the host's public lease TTL
+(default 300 seconds) and heartbeat setting through final commit, with no
+internal child lease. Declared TEAM retains its existing member-turn lease until
+its separate replacement is proven.

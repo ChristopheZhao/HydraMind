@@ -556,9 +556,10 @@ async def test_orchestrator_routes_sub_agents_and_summary_aggregation_reduces() 
     assert "writer return" in json.dumps(last_feedback)
     assert [fact.kind.value for fact in stored.decisions] == ["plan", "revise", "complete"]
     assert stored.summary_output == {"second": {"text": "writer return"}}
-    assert {interaction.interaction_kind for interaction in stored.durable_interactions.values()} == {"subagent"}
-    assert all(interaction.decisions == () and interaction.outcome is None for interaction in stored.durable_interactions.values())
-    assert [turn.agent_id for interaction in stored.durable_interactions.values() for turn in interaction.turns] == ["reviewer", "writer"]
+    assert stored.durable_interactions == {}
+    actuals = [node.latest_attempt() for node in stored.nodes.values()]
+    assert [attempt.node_spec_snapshot.role for attempt in actuals] == ["reviewer", "writer"]
+    assert all(attempt.episode_receipt is not None and attempt.admitted_outcome is not None for attempt in actuals)
 
 
 

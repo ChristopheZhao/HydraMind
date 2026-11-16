@@ -26,6 +26,8 @@ from hydramind.control import (
     VerifierProofStatus,
     durable_interaction_id,
 )
+from hydramind.control.session_execution import committed_execution_facts
+from hydramind.mas import AgentSpec
 
 NODE_OUTPUT_SUMMARY_MAX_CHARS = 1200
 COORDINATOR_SUMMARY_MAX_CHARS = 2000
@@ -65,6 +67,10 @@ class ReplanNodeFacts(BaseModel):
 
     node_key: str
     assignment_id: str | None = None
+    execution_id: str | None = None
+    trace_id: str | None = None
+    actor_id: str | None = None
+    agent_role: str | None = None
     gate_id: str
     gate_name: str
     gate_checks: tuple[ReplanCheckFact, ...]
@@ -155,6 +161,10 @@ def _node_facts(
     attempt: NodeAttempt | None,
     result: GateResult,
 ) -> ReplanNodeFacts:
+    if attempt is not None:
+        committed_execution_facts(session, attempt.id, require_authorized=False)
+        if attempt.committed_gate_result != result:
+            raise RuntimeError("feedback Gate differs from original execution facts")
     output_summary, output_truncated = _bounded(
         _output_text(attempt),
         NODE_OUTPUT_SUMMARY_MAX_CHARS,
@@ -164,7 +174,8 @@ def _node_facts(
     turn_facts: tuple[ReplanTurnFact, ...] = ()
     omitted = 0
     interaction = None
-    if attempt is not None:
+    if (attempt is not None and attempt.node_spec_snapshot is not None
+        and attempt.node_spec_snapshot.config.get("execution_mode") == "team"):
         if attempt.assignment_id is None or attempt.node_key != node_key:
             raise RuntimeError("feedback execution assignment binding is missing or inconsistent")
         interaction_id = durable_interaction_id(session.id, node_key, attempt.assignment_id)
@@ -200,6 +211,11 @@ def _node_facts(
     return ReplanNodeFacts(
         node_key=node_key,
         assignment_id=attempt.assignment_id if attempt is not None else None,
+        execution_id=attempt.id if attempt is not None else None,
+        trace_id=attempt.trace_id if attempt is not None else None,
+        actor_id=_execution_actor(attempt),
+        agent_role=(attempt.node_spec_snapshot.role if attempt is not None
+                    and attempt.node_spec_snapshot is not None else None),
         gate_id=result.id,
         gate_name=_result_name(result),
         gate_checks=_check_facts(result),
@@ -215,6 +231,14 @@ def _node_facts(
         turn_facts=turn_facts,
         turn_facts_omitted=omitted,
     )
+
+
+def _execution_actor(attempt: NodeAttempt | None) -> str | None:
+    if attempt is None or attempt.node_spec_snapshot is None:
+        return None
+    spec = attempt.node_spec_snapshot
+    configured = spec.config.get("mas_agent")
+    return AgentSpec.model_validate(configured).id if configured is not None else spec.role
 
 
 def _check_facts(result: GateResult) -> tuple[ReplanCheckFact, ...]:

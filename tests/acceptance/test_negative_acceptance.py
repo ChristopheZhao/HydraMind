@@ -269,8 +269,9 @@ async def test_negative_c_duplicate_delivery_is_idempotent() -> None:
     # (c-memory) duplicate AGENT_MESSAGE_SENT does not double-append memory.
     store = InMemoryMemoryStore()
     observer = AgentTurnMemoryObserver(MemoryWriteAuthority(store))
-    await observer.on_event(_agent_message_event())
-    await observer.on_event(_agent_message_event())  # duplicate delivery
+    event = _agent_message_event()
+    await observer.on_event(event)
+    await observer.on_event(event)  # same logical observation delivery
     mem_entries = await store.scan(MemoryScope.AGENT, "writer")
     assert len(mem_entries) == 1
 

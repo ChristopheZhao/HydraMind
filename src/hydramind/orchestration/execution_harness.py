@@ -10,6 +10,8 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 
 from hydramind.control.episode_contracts import (
+    AgentExecutionTrace,
+    ExecutionEpisodeResult,
     ModelInvocationEvidence,
     ToolCallEvidence,
     ToolPermissionViolation,
@@ -230,16 +232,6 @@ class ProviderExecutionHarnessRuntime:
         raise NotImplementedError("provider-backed explicit compaction is not implemented")
 
 
-class AgentExecutionTrace(BaseModel):
-    """Observation coordinates; absent durable coordinates stay absent."""
-
-    model_config = ConfigDict(frozen=True)
-    trace_id: str
-    session_id: str = ""
-    node_key: str | None = None
-    execution_id: str | None = None
-
-
 class ToolRoundResult(BaseModel):
     """A scoped tool capability returns results or a batch permission refusal."""
 
@@ -281,18 +273,6 @@ class ExecutionEpisodeRequest(BaseModel):
     tools: tuple[ToolSpec, ...] = ()
     trace: AgentExecutionTrace
     execute_tools: ToolRoundExecutor | None = None
-
-
-class ExecutionEpisodeResult(BaseModel):
-    """Raw Agent output and actual invocation/tool evidence; no node transition."""
-
-    model_config = ConfigDict(frozen=True)
-    invocation: InvocationResult
-    harness_id: str
-    model_invocations: tuple[ModelInvocationEvidence, ...] = ()
-    tool_evidence: tuple[ToolCallEvidence, ...] = ()
-    tool_permission_violations: tuple[ToolPermissionViolation, ...] = ()
-    trace_event_refs: tuple[str, ...] = ()
 
 
 @runtime_checkable

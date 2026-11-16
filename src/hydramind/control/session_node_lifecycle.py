@@ -112,12 +112,21 @@ def recover_expired_node_execution_leases(
         attempt = node.latest_attempt()
         if attempt is None or attempt.status is not AttemptStatus.RUNNING:
             continue
+        execution_bookkeeping.validate_execution_snapshot(session, attempt, require_current=True)
         if not execution_bookkeeping.has_execution_lease_metadata(attempt):
             continue
         if execution_bookkeeping.is_execution_lease_live(attempt, as_of=now):
             continue
         owner = attempt.lease_owner
         expires_at = attempt.lease_expires_at
+        if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
+            execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+            execution_bookkeeping.clear_execution_lease(attempt)
+            recovered.append(RecoveredNodeExecution(
+                node_key=node.key, attempt=attempt.model_copy(deep=True),
+                lease_owner=owner, lease_expires_at=expires_at,
+            ))
+            continue
         transition_attempt(attempt, AttemptStatus.ABORTED)
         attempt.error = "execution lease expired"
         attempt.finished_at = now

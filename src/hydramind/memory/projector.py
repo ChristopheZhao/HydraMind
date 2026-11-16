@@ -46,13 +46,9 @@ class AgentTurnMemoryObserver:
         if not event.actor:
             return
         detail = AgentMessageSentDetail.from_event_detail(event.detail)
-        # S4c: stable key for this logical turn so a duplicate queue delivery
-        # (replaying the same AGENT_MESSAGE_SENT) does not double-append the
-        # prompt-affecting per-agent turn record.
-        turn = "-" if detail.turn_index is None else str(detail.turn_index)
         idempotency_key = (
-            f"agent-turn:{event.session_id}:{event.execution_id or '-'}:"
-            f"{detail.interaction_id or '-'}:{turn}:{event.actor}"
+            f"agent-message:{event.session_id or '-'}:{event.node_key or '-'}:"
+            f"{event.execution_id or event.event_id}:{event.actor}"
         )
         await self._authority.append(
             MemoryScope.AGENT,
@@ -60,8 +56,9 @@ class AgentTurnMemoryObserver:
             f"turn.{event.session_id}",
             {
                 "session_id": event.session_id,
-                "interaction_id": detail.interaction_id,
-                "turn_index": detail.turn_index,
+                "node_key": event.node_key,
+                "execution_id": event.execution_id,
+                "assignment_id": detail.assignment_id,
                 "role": detail.role,
                 "content_preview": detail.content_preview,
             },
@@ -179,17 +176,23 @@ def _agent_dimension(
 
     agent_turns: list[dict[str, object]] = []
     counts: Counter[str] = Counter()
+    seen: set[tuple[str, str, str]] = set()
     for event in events:
         if event.kind not in _AGENT_TURN_KINDS:
             continue
         agent_id = event.actor
         if not agent_id:
             continue
-        turn_detail = AgentTurnDetail.from_event_detail(event.detail)
+        AgentTurnDetail.from_event_detail(event.detail)
+        occurrence = event.execution_id or event.event_id
+        identity = (occurrence, agent_id, event.kind.value)
+        if identity in seen:
+            continue
+        seen.add(identity)
         agent_turns.append(
             {
                 "agent_id": agent_id,
-                "turn_index": turn_detail.turn_index,
+                "execution_id": occurrence,
                 "kind": event.kind.value,
             }
         )

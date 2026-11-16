@@ -219,6 +219,7 @@ async def test_terminal_redelivery_requires_real_same_node_execution() -> None:
         round_no=1,
         arguments={"url": "https://example.test/a"},
         effect_scope=_scope(),
+        lease_token=leased.lease_token,
     )
     await service.mark_effect_request_dispatched(
         session.id,
@@ -226,6 +227,7 @@ async def test_terminal_redelivery_requires_real_same_node_execution() -> None:
         execution_id=original_execution.id,
         tool_call_id="call-1",
         intent_digest=request.intent_digest,
+        lease_token=leased.lease_token,
     )
     await service.complete_effect_request(
         session.id,
@@ -393,6 +395,7 @@ async def test_expired_execution_marks_dispatched_request_unknown_and_sqlite_rou
         round_no=1,
         arguments={"url": "https://example.test/a"},
         effect_scope=_scope(),
+        lease_token=leased.lease_token,
     )
     await service.mark_effect_request_dispatched(
         session.id,
@@ -400,6 +403,7 @@ async def test_expired_execution_marks_dispatched_request_unknown_and_sqlite_rou
         execution_id=execution.id,
         tool_call_id="call-1",
         intent_digest=request.intent_digest,
+        lease_token=leased.lease_token,
     )
     assert leased.lease_expires_at is not None
 

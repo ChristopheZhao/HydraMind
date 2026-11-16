@@ -97,13 +97,14 @@ class AgentToolExecutor:
     def bind(
         self, *, session_id: str, node_key: str, execution_id: str, trace_id: str,
         tools: tuple[ToolSpec, ...], agent_role: str,
+        lease_token: str | None = None,
         effect_request_redeliveries: tuple[EffectRequestRedeliveryRef, ...] = (),
     ) -> BoundToolExecutor | None:
         if self.tool_runner is None:
             return None
         return BoundToolExecutor(
             self, session_id, node_key, execution_id, trace_id, tools, agent_role,
-            effect_request_redeliveries,
+            effect_request_redeliveries, lease_token,
         )
 
     async def execute_tool_round(
@@ -118,6 +119,7 @@ class AgentToolExecutor:
         agent_role: str,
         tool_context: ToolContext,
         origin: dict[str, Any] | None,
+        lease_token: str | None = None,
         effect_request_redeliveries: tuple[EffectRequestRedeliveryRef, ...] = (),
     ) -> list[ToolResultBlock]:
         await self.emit_trace(
@@ -149,6 +151,7 @@ class AgentToolExecutor:
                 session_id,
                 execution_id,
                 request_id=explicit_request_id,
+                lease_token=lease_token,
                 tool_call_id=call.id,
                 tool_name=call.name,
                 round_no=round_no,
@@ -171,6 +174,7 @@ class AgentToolExecutor:
                     tool_call_id=call.id,
                     intent_digest=request.intent_digest,
                     metadata=execution_metadata,
+                    lease_token=lease_token,
                 )
             await self.emit_trace(
                 ObservationEventKind.TOOL_CALL_STARTED,
@@ -406,6 +410,7 @@ class BoundToolExecutor:
     tools: tuple[ToolSpec, ...]
     agent_role: str
     redeliveries: tuple[EffectRequestRedeliveryRef, ...] = ()
+    lease_token: str | None = None
 
     async def __call__(
         self, tool_calls: tuple[ToolCall, ...], *, round_no: int,
@@ -421,4 +426,5 @@ class BoundToolExecutor:
             agent_role=self.agent_role,
             tool_context=self.executor.tool_context_for(self.node_key, self.agent_role),
             origin=None, effect_request_redeliveries=self.redeliveries,
+            lease_token=self.lease_token,
         )))

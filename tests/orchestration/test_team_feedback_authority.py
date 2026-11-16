@@ -172,7 +172,7 @@ async def test_rebuilt_agent_reuses_committed_member_feedback(content, pending, 
 
 
 @pytest.mark.asyncio
-async def test_autonomous_hub_receives_committed_feedback_with_durable_id_header() -> None:
+async def test_session_main_receives_committed_feedback_with_actual_execution_header() -> None:
     from hydramind.orchestration import GoalDrivenOrchestratorAgent, GoalSpec
     from hydramind.orchestration.planning_contracts import validate_goal_workflow_proposal
     executed = []
@@ -191,16 +191,18 @@ async def test_autonomous_hub_receives_committed_feedback_with_durable_id_header
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.COMPLETED
-    [interaction] = stored.durable_interactions.values()
-    [message] = interaction.messages
+    assert stored.durable_interactions == {}
     [fact] = json.loads(provider.invocations[-1]["messages"][0].content)["node_facts"]
-    assert message.content == "partial"
     parent = stored.nodes["work"].latest_attempt()
+    assert parent.episode_receipt.result.invocation.content == "partial"
     assert json.loads(fact["output_summary"]) == parent.admitted_outcome.report.output
     assert fact["gate_id"] == parent.committed_gate_result.id
     assert parent.admitted_outcome.report.output["text"] == "partial"
-    assert fact["assignment_id"] == interaction.assignment_id
-    assert fact["turn_facts"][0]["agent_id"] == "worker_a"
+    assert fact["assignment_id"] == parent.assignment_id
+    assert fact["execution_id"] == parent.id and fact["trace_id"] == parent.trace_id
+    assert fact["actor_id"] == fact["agent_role"] == "worker_a"
+    assert fact["turn_facts"] == []
     assert len(provider.invocations) == 4 and executed == [1]
-    child = interaction.turns[0].admitted_outcome
+    child = parent.admitted_outcome
     assert child is not None and child.report.output["unexecuted_tool_calls"] == [PENDING_CALL.model_dump()]
+    assert child.source_receipt_digest == parent.episode_receipt_digest

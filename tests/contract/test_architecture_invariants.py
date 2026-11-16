@@ -2425,6 +2425,7 @@ def test_wp2b_planner_repair_and_retry_surface_absent_from_source() -> None:
 def test_gate_and_control_have_no_model_call_surface() -> None:
     """ADR-0015 D7: no gate or admission evidence can come from a model call."""
     forbidden = ("hydramind.harness", "hydramind.orchestration")
+    wire_values = {"InvocationResult", "Message", "ModelHint", "ToolSpec"}
     violations: list[str] = []
     for root in (SRC_ROOT / "gating", SRC_ROOT / "control"):
         for path in sorted(root.rglob("*.py")):
@@ -2435,7 +2436,12 @@ def test_gate_and_control_have_no_model_call_surface() -> None:
                 elif isinstance(node, ast.Import):
                     modules = [alias.name for alias in node.names]
                 for module in modules:
-                    if module.startswith(forbidden):
+                    # M3 moves pure episode values into Control; these carry
+                    # typed data and expose no provider/model execution surface.
+                    pure_wire_import = (isinstance(node, ast.ImportFrom)
+                        and module == "hydramind.harness.base"
+                        and {alias.name for alias in node.names} <= wire_values)
+                    if module.startswith(forbidden) and not pure_wire_import:
                         violations.append(f"{_relative(path)}:{node.lineno} {module}")
                 for name in _defined_or_referenced_names(node):
                     if name == "ModelProvider":

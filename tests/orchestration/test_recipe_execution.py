@@ -125,11 +125,14 @@ async def test_recipe_child_tools_and_visibility_survive_sqlite_main_rebuild(tmp
     writer_input = _messages(first_provider.invocations[-1])
     assert (worker_marker in writer_input) is pipeline
     assert all(node.config["execution_mode"] == "subagent" for node in before.workflow_blueprint.nodes)
-    assert len(before.durable_interactions) == 2
-    assert all(interaction.interaction_kind == "subagent" for interaction in before.durable_interactions.values())
-    research = next(interaction for interaction in before.durable_interactions.values()
-                    if interaction.node_key == "chosen/research")
-    child = research.turns[0].admitted_outcome
+    assert before.durable_interactions == {}
+    assert all(len(node.attempts) == 1 and node.latest_attempt().episode_receipt is not None
+               for node in before.nodes.values())
+    research = before.nodes["chosen/research"].latest_attempt()
+    child = research.admitted_outcome
+    assert research.episode_receipt.trace.execution_id == research.id
+    assert research.episode_receipt.trace.assignment_id == research.assignment_id
+    assert child.source_receipt_digest == research.episode_receipt_digest
     assert child is not None and child.harness_id == HydraMindExecutionHarness.name
     assert [item.round_no for item in child.model_invocations] == [0, 1, 2]
     assert [item.tool_call_id for item in child.tool_evidence] == ["recipe-call-one", "recipe-call-two"]
@@ -147,6 +150,7 @@ async def test_recipe_child_tools_and_visibility_survive_sqlite_main_rebuild(tmp
     assert restored is not None
     assert restored.recipe_instances == before.recipe_instances
     assert restored.durable_interactions == before.durable_interactions
+    assert restored.nodes == before.nodes
     assert restored.effect_requests == before.effect_requests
     main_provider = MockProvider(scripted=[ScriptedTurn(content=json.dumps({
         "complete": True, "result_nodes": ["chosen/research", "chosen/write"],
@@ -216,7 +220,9 @@ async def test_default_main_adds_declared_recipe_from_committed_member_feedback(
     assert [fact.kind.value for fact in after.decisions] == ["plan", "revise", "complete"]
     assert {binding.instance_id for binding in after.recipe_instances} == {"first", "second"}
     assert after.workflow_blueprint.node_spec("second/research").requires == ("first/write",)
-    assert len(after.durable_interactions) == 4
+    assert after.durable_interactions == {}
+    assert len(after.nodes) == 4
+    assert all(node.latest_attempt().episode_receipt is not None for node in after.nodes.values())
     assert all(len(node.attempts) == 1 for node in after.nodes.values())
     assert calls == [] and after.effect_requests == {}
 

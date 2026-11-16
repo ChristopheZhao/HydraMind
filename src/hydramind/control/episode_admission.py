@@ -12,6 +12,7 @@ from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
     FailureCategory,
     ProposedTransitionKind,
+    ToolCallEvidence,
     VerifierProofStatus,
 )
 from hydramind.control.interaction_state import TurnStatus, durable_interaction_id
@@ -84,6 +85,13 @@ def validate_episode_outcome(
 
     if attempt.assignment_id is None:
         raise EpisodeAdmissionError("node execution assignment binding is missing")
+    execution_bookkeeping.validate_execution_snapshot(session, attempt, require_current=False)
+    assert attempt.node_spec_snapshot is not None
+    if attempt.node_spec_snapshot.config.get("execution_mode") == "subagent":
+        receipt = execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=False)
+        execution_bookkeeping.validate_outcome_receipt(attempt, snapshot, receipt)
+    elif snapshot.source_receipt_digest is not None:
+        raise EpisodeAdmissionError("non-SUBAGENT execution cannot reference a receipt")
     digest = snapshot.canonical_digest()
     if attempt.admitted_outcome_digest is not None:
         if attempt.admitted_outcome_digest != digest:
@@ -110,6 +118,7 @@ def validate_episode_outcome(
 
     if node.assignment_id is None or node.assignment_id != attempt.assignment_id:
         raise EpisodeAdmissionError("node execution assignment binding is stale")
+    execution_bookkeeping.validate_execution_snapshot(session, attempt, require_current=True)
     _validate_occurrence_identity(session, node.key, attempt, snapshot)
     _validate_proposal(snapshot)
     _validate_lease(attempt, snapshot, as_of=as_of)
@@ -267,6 +276,8 @@ def _validate_occurrence_identity(
     outcome: ExecutionEpisodeOutcome,
 ) -> None:
     report = outcome.report
+    if attempt.node_spec_snapshot is None or report.agent_id != attempt.node_spec_snapshot.role:
+        raise EpisodeAdmissionError("report role differs from the original node execution")
     if located_node_key != outcome.node_key or attempt.node_key != outcome.node_key:
         raise EpisodeAdmissionError(
             f"execution {attempt.id!r} does not belong to node {outcome.node_key!r}"
@@ -387,8 +398,19 @@ def _validate_tool_evidence(
     attempt: NodeAttempt,
     outcome: ExecutionEpisodeOutcome,
 ) -> None:
+    validate_tool_result_evidence(
+        session, attempt, execution_id=outcome.execution_id,
+        node_key=outcome.node_key, trace_id=outcome.trace_id,
+        tool_evidence=outcome.tool_evidence,
+    )
+
+
+def validate_tool_result_evidence(
+    session: RuntimeSession, attempt: NodeAttempt, *, execution_id: str,
+    node_key: str, trace_id: str, tool_evidence: tuple[ToolCallEvidence, ...],
+) -> None:
     evidence_request_ids: list[str] = []
-    for evidence in outcome.tool_evidence:
+    for evidence in tool_evidence:
         if evidence.effect_request_id is None:
             raise EpisodeAdmissionError(
                 f"tool call {evidence.tool_call_id!r} has no effect_request_id"
@@ -401,8 +423,9 @@ def _validate_tool_evidence(
             )
         request_identity_matches = (
             request.session_id == session.id
-            and request.node_key == outcome.node_key
-            and request.execution_id == outcome.execution_id
+            and request.node_key == node_key
+            and request.execution_id == execution_id
+            and request.assignment_id == attempt.assignment_id
             and request.tool_call_id == evidence.tool_call_id
             and request.tool_name == evidence.tool_name
             and request.round_no == evidence.round_no
@@ -411,7 +434,7 @@ def _validate_tool_evidence(
             raise EpisodeAdmissionError(
                 f"effect request {request.request_id!r} identity does not match evidence"
             )
-        if request.trace_id is not None and request.trace_id != outcome.trace_id:
+        if request.trace_id is not None and request.trace_id != trace_id:
             raise EpisodeAdmissionError(
                 f"effect request {request.request_id!r} trace does not match outcome"
             )
@@ -441,8 +464,9 @@ def _validate_tool_evidence(
             else ToolExecutionStatus.SUCCEEDED
         )
         tool_identity_matches = (
-            tool.node_key == outcome.node_key
-            and tool.execution_id == outcome.execution_id
+            tool.node_key == node_key
+            and tool.execution_id == execution_id
+            and tool.trace_id == trace_id
             and tool.tool_call_id == evidence.tool_call_id
             and tool.tool_name == evidence.tool_name
             and tool.round_no == evidence.round_no
@@ -460,7 +484,7 @@ def _validate_tool_evidence(
     authoritative_ids = {
         item.request_id
         for item in session.effect_requests.values()
-        if item.execution_id == outcome.execution_id
+        if item.execution_id == execution_id
     }
     if set(evidence_request_ids) != authoritative_ids:
         raise EpisodeAdmissionError(

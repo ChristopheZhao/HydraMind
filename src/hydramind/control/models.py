@@ -19,6 +19,7 @@ from hydramind.control.episode_contracts import (
 )
 from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
+    ExecutionReceipt,
     ProposedTransitionKind,
     SessionTransitionProposal,
 )
@@ -272,6 +273,10 @@ class NodeAttempt(BaseModel):
     node_key: str
     assignment_id: str | None = Field(default=None, min_length=1)
     node_spec_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    node_spec_snapshot: WorkflowNodeSpec | None = None
+    request_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    episode_receipt: ExecutionReceipt | None = None
+    episode_receipt_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     harness_id: str = Field(min_length=1)
     lease_mode: ExecutionLeaseMode
     attempt_no: int = 1

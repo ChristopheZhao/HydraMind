@@ -40,6 +40,14 @@ from tests.goal_control import goal_execution_profile, goal_session_service
 from tests.orchestration.test_turn_limit_ends_loop import _echo_registry
 
 
+def _declared_member_config():
+    # Durable member-turn responsibilities remain in the explicit TEAM path.
+    return {"execution_mode": "team", "tools": ["test.echo"], "mas_team": {
+        "id": "assignment-members", "members": [{"id": "worker", "role": "worker"}],
+        "protocol": {"topology": "pipeline"},
+    }}
+
+
 def _workflow(role: str = "alpha", *, removed: bool = False) -> WorkflowBlueprint:
     return WorkflowBlueprint(name="task-occurrence-control", nodes=(
         *((WorkflowNodeSpec(key="work", role=role, gate_policy=BUILTIN_NO_GATE_POLICY),)
@@ -71,11 +79,46 @@ async def _child(control: ControlPlane, service: SessionService, session_id: str
     assert parent.assignment_id == node.assignment_id
     return await control.admit_child_execution(
         session_id, interaction_id=durable_interaction_id(session_id, "work", parent.assignment_id),
-        node_key="work", execution_id=parent.id, interaction_kind="subagent", turn_index=0,
+        node_key="work", execution_id=parent.id, interaction_kind="team", turn_index=0,
         actor_id="worker", request_payload={"input": "persistent-request-431"},
+        team_id="assignment-members", protocol_mode="team", topology="pipeline", member_ids=("worker",),
         harness_id=parent.harness_id, trace_id=f"{parent.id}:child", lease_owner=parent.id,
         lease_token=f"token-{parent.id}",
     )
+
+
+async def _load_historical_effect(service, session_id, execution_id, call_id, value, *, dispatched=False):
+    from hydramind.control.effect_requests import effect_intent_digest, redacted_effect_projection
+    from hydramind.control.models import EffectRequest, ToolExecution
+
+    # This is an already-admitted baseline 106abb0 fact. New runtime must not
+    # manufacture new effect work after the final Gate/stop to set up history.
+    session = await service.get_session(session_id)
+    attempt = next(item for node in session.nodes.values() for item in node.attempts
+                   if item.id == execution_id)
+    scope = EffectRequestScope(risk_class="local", side_effect_class="pure", idempotency_scope="test")
+    arguments = {"value": value}
+    digest = effect_intent_digest("test.echo", arguments, scope)
+    now = attempt.started_at
+    request = EffectRequest(
+        request_id=f"historical-{call_id}", session_id=session_id, node_key=attempt.node_key,
+        execution_id=attempt.id, assignment_id=attempt.assignment_id, tool_call_id=call_id,
+        tool_name="test.echo", round_no=1, trace_id=attempt.trace_id, intent_digest=digest,
+        effect_scope=scope, redacted_projection=redacted_effect_projection("test.echo", arguments),
+        status=EffectRequestStatus.DISPATCHED if dispatched else EffectRequestStatus.PREPARED,
+        prepared_at=now, dispatched_at=now if dispatched else None,
+    )
+    session.effect_requests[request.request_id] = request
+    if dispatched:
+        attempt.tool_executions.append(ToolExecution(
+            effect_request_id=request.request_id, node_key=attempt.node_key,
+            execution_id=attempt.id, trace_id=attempt.trace_id, tool_call_id=call_id,
+            tool_name=request.tool_name, round_no=request.round_no,
+            arguments=request.redacted_projection["arguments"], started_at=now,
+            metadata={"effect_request_id": request.request_id, "intent_digest": digest},
+        ))
+    await service._sessions.put(session)
+    return request
 
 
 @pytest.mark.asyncio
@@ -97,7 +140,7 @@ async def test_control_binding_roundtrip_and_metadata_cannot_create_authority(tm
     service = SessionService(store)
     workflow = WorkflowBlueprint(name="child", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     parent = await _open(service, session.id)
@@ -183,7 +226,7 @@ async def test_general_requeue_and_accept_original_requeue_preserve_task(require
         session.id, "only", harness_id="assignment-test-harness",
         lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="requeue-trace",
     )
-    report = AgentReport(node_key="only", agent_id="worker", harness_id=parent.harness_id,
+    report = AgentReport(node_key="only", agent_id=session.workflow_blueprint.node_spec("only").role, harness_id=parent.harness_id,
                          execution_id=parent.id, trace_id=parent.trace_id)
     result = await control.consume_execution_outcome(session.id, ExecutionEpisodeOutcome(
         session_id=session.id, node_key="only", execution_id=parent.id,
@@ -244,7 +287,7 @@ async def test_revised_task_rejects_old_execution_prepare_dispatch_complete_with
         ),
     )
     for index, operation in enumerate(operations):
-        with pytest.raises(EffectRequestError, match="assignment binding" if index < 3 else "cannot complete"):
+        with pytest.raises(EffectRequestError, match="assignment" if index < 3 else "cannot complete"):
             await operation
         assert await service.get_session(session.id) == before
     assert (await service.get_effect_request(session.id, request.request_id)).assignment_id == old.assignment_id
@@ -256,7 +299,7 @@ async def test_sqlite_child_reclaim_reads_old_terminal_request_but_cannot_write_
     service = SessionService(SqliteSessionStore(path))
     workflow = WorkflowBlueprint(name="child-reclaim", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     control = ControlPlane(service)
@@ -335,7 +378,7 @@ async def test_complete_retains_legal_original_dispatched_fact_after_admitted_re
         session.id, "only", harness_id="assignment-test-harness",
         lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="late-result-trace",
     )
-    report = AgentReport(node_key="only", agent_id="worker", harness_id=parent.harness_id,
+    report = AgentReport(node_key="only", agent_id=session.workflow_blueprint.node_spec("only").role, harness_id=parent.harness_id,
                          execution_id=parent.id, trace_id=parent.trace_id)
     result = await control.consume_execution_outcome(session.id, ExecutionEpisodeOutcome(
         session_id=session.id, node_key="only", execution_id=parent.id, trace_id=parent.trace_id,
@@ -343,15 +386,8 @@ async def test_complete_retains_legal_original_dispatched_fact_after_admitted_re
         proposed_transitions=(ProposedStateTransition(node_key="only", kind=ProposedTransitionKind.COMPLETE),),
     ))
     assert result.gate is not None
-    request = await service.prepare_effect_request(
-        session.id, parent.id, tool_call_id="original-inflight-effect-443", tool_name="test.echo",
-        round_no=1, arguments={"value": 443}, effect_scope=EffectRequestScope(
-            risk_class="local", side_effect_class="pure", idempotency_scope="test",
-        ),
-    )
-    await service.mark_effect_request_dispatched(
-        session.id, request.request_id, execution_id=parent.id,
-        tool_call_id=request.tool_call_id, intent_digest=request.intent_digest,
+    request = await _load_historical_effect(
+        service, session.id, parent.id, "original-inflight-effect-443", 443, dispatched=True,
     )
     await control.submit_decision(session.id, HumanDecision(
         decision_id="explicit-redo-444", gate_id=result.gate.id, resolution=NodeResolution.REDO, actor="owner",
@@ -410,11 +446,8 @@ async def test_main_replace_only_binds_nodes_in_final_blueprint() -> None:
             key="replacement", role="replacement-worker", gate_policy=BUILTIN_NO_GATE_POLICY,
         ),),
     )})
-    old_request = await control.service.prepare_effect_request(
-        session_id, old.id, tool_call_id="removed-task-effect-467", tool_name="test.echo",
-        round_no=1, arguments={"value": 467}, effect_scope=EffectRequestScope(
-            risk_class="local", side_effect_class="pure", idempotency_scope="test",
-        ),
+    old_request = await _load_historical_effect(
+        control.service, session_id, old.id, "removed-task-effect-467", 467,
     )
     reserved = await control.service.reserve_decision_round(session_id)
     after = await control.service.commit_orchestrator_decision(
@@ -424,12 +457,12 @@ async def test_main_replace_only_binds_nodes_in_final_blueprint() -> None:
     assert after.nodes["replacement"].assignment_id == after.decisions[-1].id
     assert after.nodes["work"].attempts[0].assignment_id == old.assignment_id
     before_rejected_write = (await control.service.get_session(session_id)).model_dump(mode="json")
-    with pytest.raises(EffectRequestError, match="assignment binding"):
+    with pytest.raises(EffectRequestError, match="assignment"):
         await control.service.mark_effect_request_dispatched(
             session_id, old_request.request_id, execution_id=old.id,
             tool_call_id=old_request.tool_call_id, intent_digest=old_request.intent_digest,
         )
-    with pytest.raises(EffectRequestError, match="assignment binding"):
+    with pytest.raises(EffectRequestError, match="assignment"):
         await control.service.prepare_effect_request(
             session_id, old.id, tool_call_id="removed-task-new-effect-468", tool_name="test.echo",
             round_no=2, arguments={"value": 468}, effect_scope=old_request.effect_scope,
@@ -444,7 +477,7 @@ async def test_live_child_claim_rejected_then_expired_node_recovery_keeps_assign
     service = SessionService(InMemorySessionStore())
     workflow = WorkflowBlueprint(name="claim-boundary", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     control = ControlPlane(service)
@@ -458,8 +491,9 @@ async def test_live_child_claim_rejected_then_expired_node_recovery_keeps_assign
     with pytest.raises(RuntimeError, match="live lease owner"):
         await control.admit_child_execution(
             session.id, interaction_id=interaction.id, node_key="work", execution_id=parent.id,
-            interaction_kind="subagent", turn_index=0, actor_id="worker",
+            interaction_kind="team", turn_index=0, actor_id="worker",
             request_payload={"input": "persistent-request-431"}, harness_id=parent.harness_id,
+            team_id="assignment-members", protocol_mode="team", topology="pipeline", member_ids=("worker",),
             trace_id=f"{parent.id}:child", lease_owner="competing-worker-457",
         )
     assert await service.get_session(session.id) == before
@@ -485,7 +519,7 @@ async def test_unbound_existing_sources_cannot_authorize_child_or_effect(missing
     service = SessionService(store)
     workflow = WorkflowBlueprint(name="unbound-source", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     control = ControlPlane(service)
@@ -529,7 +563,7 @@ async def test_resume_reader_rejects_mismatched_full_scope_before_progress_filte
     service = SessionService(store)
     workflow = WorkflowBlueprint(name="reader-source", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     control = ControlPlane(service)
@@ -556,7 +590,7 @@ async def test_start_interaction_cannot_create_old_aborted_task_after_revision()
     service = SessionService(InMemorySessionStore())
     workflow = WorkflowBlueprint(name="legacy-start", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     old = await _open(service, session.id)
@@ -568,8 +602,8 @@ async def test_start_interaction_cannot_create_old_aborted_task_after_revision()
     with pytest.raises(InvalidTransitionError, match="parent assignment binding conflicts"):
         await service.start_interaction(
             session.id, interaction_id=durable_interaction_id(session.id, "work", old.assignment_id),
-            node_key="work", execution_id=old.id, interaction_kind="subagent", team_id=None,
-            protocol_mode=None, topology=None,
+            node_key="work", execution_id=old.id, interaction_kind="team", team_id="assignment-members",
+            protocol_mode="team", topology="pipeline", member_ids=("worker",),
         )
     assert await service.get_session(session.id) == before
 
@@ -579,15 +613,15 @@ async def test_legacy_history_lease_management_cannot_authorize_child_or_effect_
     service = SessionService(InMemorySessionStore())
     workflow = WorkflowBlueprint(name="legacy-manager", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY,
-        config={"execution_mode": "subagent"},
+        config=_declared_member_config(),
     ),))
     session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     old = await _open(service, session.id)
     assert old.assignment_id is not None
     interaction = await service.start_interaction(
         session.id, interaction_id=durable_interaction_id(session.id, "work", old.assignment_id),
-        node_key="work", execution_id=old.id, interaction_kind="subagent", team_id=None,
-        protocol_mode=None, topology=None,
+        node_key="work", execution_id=old.id, interaction_kind="team", team_id="assignment-members",
+        protocol_mode="team", topology="pipeline", member_ids=("worker",),
     )
     await service.abort_node_execution(session.id, old.id, lease_token=None, reason="interrupted before child claim")
     revised = workflow.model_copy(update={"nodes": (workflow.nodes[0].model_copy(update={"role": "new-worker"}),)})
@@ -606,7 +640,7 @@ async def test_legacy_history_lease_management_cannot_authorize_child_or_effect_
     assert managed.nodes["work"].assignment_id == current.assignment_id != old.assignment_id
     assert managed.durable_interactions[interaction.id].assignment_id == old.assignment_id
     before = managed.model_dump(mode="json")
-    with pytest.raises(EffectRequestError, match="assignment binding"):
+    with pytest.raises(EffectRequestError, match="assignment"):
         await service.prepare_effect_request(
             session.id, old.id, tool_call_id="legacy-unauthorized-effect-465", tool_name="test.echo",
             round_no=1, arguments={"value": 465}, effect_scope=EffectRequestScope(
@@ -616,7 +650,8 @@ async def test_legacy_history_lease_management_cannot_authorize_child_or_effect_
     with pytest.raises(RuntimeError, match="assignment address"):
         await ControlPlane(service).admit_child_execution(
             session.id, interaction_id=interaction.id, node_key="work", execution_id=current.id,
-            interaction_kind="subagent", turn_index=0, actor_id="worker", request_payload={},
+            interaction_kind="team", turn_index=0, actor_id="worker", request_payload={},
+            team_id="assignment-members", protocol_mode="team", topology="pipeline", member_ids=("worker",),
             harness_id=current.harness_id, trace_id="current-child", lease_owner=current.id,
         )
     assert (await service.get_session(session.id)).model_dump(mode="json") == before

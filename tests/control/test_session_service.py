@@ -209,7 +209,7 @@ async def _commit_node(
     trace_id = execution.trace_id or f"trace-{node_key}"
     report = AgentReport(
         node_key=node_key,
-        agent_id="session-service-test-agent",
+        agent_id=(await service.get_session(session_id)).workflow_blueprint.node_spec(node_key).role,
         harness_id=execution.harness_id,
         execution_id=execution.id,
         trace_id=trace_id,
@@ -250,7 +250,7 @@ def _manual_gate_outcome(
 ):
     report = AgentReport(
         node_key=node_key,
-        agent_id="session-service-test-agent",
+        agent_id="planner",
         harness_id="session-service-test-harness",
         execution_id=execution_id,
         trace_id=trace_id,
@@ -532,6 +532,7 @@ async def test_effect_request_projects_linked_tool_execution_ledger(
     assert record.metadata == {
         "execution_mode": "subagent",
         "subagent_id": "child-1",
+        "intent_digest": request.intent_digest,
     }
     assert record.trace_id == "trace-tool"
     assert record.execution_id == execution.id

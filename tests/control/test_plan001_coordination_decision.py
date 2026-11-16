@@ -512,7 +512,7 @@ async def test_worker_admission_under_a_foreign_topology_label_is_rejected_befor
 async def test_interaction_kind_is_derived_from_the_admitted_node_never_from_the_label() -> None:
     hub = await load_historical_hub(team=hub_team(topology="pipeline"))
     before = await hub.snapshot()
-    with pytest.raises(RuntimeError, match="interaction kind label 'subagent' conflicts"):
+    with pytest.raises(RuntimeError, match="single-agent child admission is retired"):
         await admit(hub, 0, WRITER, interaction_kind="subagent", team_labels=False)
     assert await hub.snapshot() == before
     assert await hub.control.get_durable_interaction(hub.session_id, hub.interaction_id) is None
@@ -531,7 +531,7 @@ async def test_interaction_kind_is_derived_from_the_admitted_node_never_from_the
 @pytest.mark.asyncio
 async def test_team_label_on_a_subagent_node_is_rejected_before_any_effect() -> None:
     # The mirror image of the G-02 probe: a plain sub-agent node cannot be
-    # dressed up as a team by the caller's labels; its own derived kind admits it.
+    # dressed up as a team by labels, and cannot revive the retired single-child path.
     service = SessionService(InMemorySessionStore())
     control = ControlPlane(
         service,
@@ -554,28 +554,30 @@ async def test_team_label_on_a_subagent_node_is_rejected_before_any_effect() -> 
         ),
         orchestration=SessionOrchestration.DECLARED,
     )
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, NODE_KEY)
-    parent = await service.start_node_execution(
-        session.id,
-        NODE_KEY,
-        harness_id=HARNESS_ID,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-parent",
+    request_payload = {
+        "agent": AgentSpec(id=WRITER, role=WRITER, instructions="write").model_dump(mode="json"),
+        "messages": [{"role": "user", "content": "work", "name": WRITER}],
+        "model_role": WRITER, "model_hint": "balanced", "max_tokens": None, "tools": [],
+    }
+    parent = await control.open_node_execution(
+        session.id, NODE_KEY, harness_id=HARNESS_ID,
+        lease_mode=ExecutionLeaseMode.LEASED, trace_id="trace-parent",
+        request_payload=request_payload, lease_owner="actual-agent-host",
     )
     kwargs = (await _admission_kwargs(service, session.id, parent.id))  # labels a pipeline team "team-a"
     before = (await service.get_session(session.id)).model_dump(mode="json")
 
-    with pytest.raises(RuntimeError, match="interaction kind label 'team' conflicts"):
+    with pytest.raises(RuntimeError, match="reserved for declared TEAM"):
         await control.admit_child_execution(session.id, **kwargs)
 
     assert (await service.get_session(session.id)).model_dump(mode="json") == before
     kwargs.update(
         interaction_kind="subagent", team_id=None, protocol_mode=None, topology=None, member_ids=()
     )
-    admitted = await control.admit_child_execution(session.id, **kwargs)
-    assert admitted.interaction_kind == "subagent"
-    assert admitted.turn_by_index(0) is not None
+    with pytest.raises(RuntimeError, match="reserved for declared TEAM"):
+        await control.admit_child_execution(session.id, **kwargs)
+    assert (await service.get_session(session.id)).model_dump(mode="json") == before
+    assert (await service.get_session(session.id)).durable_interactions == {}
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from hydramind.control import (
+    AttemptStatus,
     InMemorySessionStore,
     SessionService,
     SessionStatus,
@@ -82,9 +83,11 @@ async def test_control_base_trajectory_follows_the_coordinator_decisions(recipe:
     assert model_roles(run) == ("planner", WORKER_B, "planner")
     assert run.session.status is SessionStatus.COMPLETED
     assert [fact.kind.value for fact in run.session.decisions] == ["plan", "complete"]
-    [interaction] = run.session.durable_interactions.values()
-    assert interaction.interaction_kind == "subagent" and interaction.decisions == ()
-    assert [turn.agent_id for turn in interaction.turns] == [WORKER_B]
+    assert run.session.durable_interactions == {}
+    [actual] = run.session.nodes["first"].attempts
+    assert actual.node_spec_snapshot.role == WORKER_B
+    assert actual.assignment_id == run.session.decisions[0].id
+    assert actual.episode_receipt.trace.execution_id == actual.id
 
 
 
@@ -94,8 +97,9 @@ async def test_r01_first_child_effect_is_the_coordinator() -> None:
     run = await run_main_trajectory(WORKER_A)
     assert model_roles(run) == ("planner", WORKER_A, "planner")
     assert run.session.decisions[0].kind.value == "plan"
-    assert all(turn.agent_id != ORCHESTRATOR for interaction in run.session.durable_interactions.values()
-               for turn in interaction.turns)
+    assert run.session.durable_interactions == {}
+    assert all(attempt.node_spec_snapshot.role != ORCHESTRATOR
+               for node in run.session.nodes.values() for attempt in node.attempts)
 
 
 
@@ -107,8 +111,10 @@ async def test_r02_assignment_target_selects_the_only_worker(recipe: str, target
     run = await run_main_trajectory(target)
     assert tuple(role for role in model_roles(run) if role != "planner") == (target,)
     assert [node.role for node in run.session.workflow_blueprint.nodes] == [target]
-    [interaction] = run.session.durable_interactions.values()
-    assert [turn.agent_id for turn in interaction.turns] == [target]
+    assert run.session.durable_interactions == {}
+    [actual] = run.session.nodes["first"].attempts
+    assert actual.node_spec_snapshot.role == target
+    assert actual.episode_receipt.trace.execution_id == actual.id
 
 
 
@@ -233,9 +239,11 @@ async def test_control_resume_reuses_committed_coordinator_turn_without_replay()
     assert rebuilt.session.decisions[0] == before.decisions[0]
     assert rebuilt.session.decision_rounds_used == 2
     assert len(rebuilt.session.nodes["first"].attempts) == 1
-    [interaction] = rebuilt.session.durable_interactions.values()
-    assert interaction.decisions == ()
-    assert [turn.agent_id for turn in interaction.turns] == [WORKER_B]
+    assert rebuilt.session.durable_interactions == {}
+    [actual] = rebuilt.session.nodes["first"].attempts
+    assert actual.node_spec_snapshot.role == WORKER_B
+    assert actual.assignment_id == before.decisions[0].id
+    assert actual.episode_receipt.trace.execution_id == actual.id
 
 
 
@@ -409,9 +417,11 @@ async def test_r10_every_child_effect_is_admitted_gated_and_committed(recipe: st
     async def inspect_claim(*args, **kwargs):
         if kwargs.get("role") == WORKER_A:
             current = await run.service.get_session(session_id)
-            [interaction] = current.durable_interactions.values()
-            [turn] = interaction.turns
-            claims.append((turn.agent_id, turn.status, turn.turn_lease_token, turn.attempt_id))
+            assert current.durable_interactions == {}
+            [actual] = current.nodes["first"].attempts
+            assert actual.episode_receipt is None and actual.admitted_outcome is None
+            assert actual.node_spec_snapshot is not None and actual.request_digest
+            claims.append((actual.node_spec_snapshot.role, actual.status, actual.lease_token, actual.id))
         return await original(*args, **kwargs)
     run.provider.complete = inspect_claim
     session = await run.agent.start_goal(GoalSpec(objective="Every worker effect needs an admitted claim"))
@@ -420,14 +430,16 @@ async def test_r10_every_child_effect_is_admitted_gated_and_committed(recipe: st
     stored = await run.service.get_session(session.id)
     assert model_roles(run) == ("planner", WORKER_A, "planner")
     assert len(claims) == 1 and claims[0][0] == WORKER_A
-    assert claims[0][1] is TurnStatus.PENDING and claims[0][2] and claims[0][3]
-    [interaction] = stored.durable_interactions.values()
-    [turn] = interaction.turns
-    assert turn.status is TurnStatus.COMPLETED and turn.turn_lease_token is None
-    assert turn.committed_gate_result is not None and turn.admitted_outcome is not None
-    assert turn.admitted_outcome_digest == turn.admitted_outcome.canonical_digest()
-    assert turn.attempt_id == claims[0][3]
-    assert interaction.decisions == ()
+    assert claims[0][1] is AttemptStatus.RUNNING and claims[0][2] and claims[0][3]
+    assert stored.durable_interactions == {}
+    [actual] = stored.nodes["first"].attempts
+    assert actual.status is AttemptStatus.SUCCEEDED and actual.lease_token is None
+    assert actual.committed_gate_result is not None and actual.admitted_outcome is not None
+    assert actual.admitted_outcome_digest == actual.admitted_outcome.canonical_digest()
+    assert actual.id == claims[0][3]
+    assert actual.episode_receipt.capture_lease_token == claims[0][2]
+    assert actual.episode_receipt.trace.execution_id == actual.id
+    assert actual.admitted_outcome.source_receipt_digest == actual.episode_receipt_digest
     assert [fact.kind.value for fact in stored.decisions] == ["plan", "complete"]
     assert stored.nodes["first"].latest_attempt().committed_gate_result is not None
 

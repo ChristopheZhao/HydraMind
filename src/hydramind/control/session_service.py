@@ -31,8 +31,11 @@ from hydramind.control.episode_admission import (
 )
 from hydramind.control.episode_checks import mandatory_episode_checks, node_spec_digest
 from hydramind.control.episode_contracts import (
+    AgentExecutionTrace,
     CommittedNodeTransitionRef,
     ExecutionEpisodeOutcome,
+    ExecutionEpisodeResult,
+    ExecutionReceipt,
     ProposedTransitionKind,
     SessionTransitionProposal,
 )
@@ -394,7 +397,29 @@ class SessionService:
         session: RuntimeSession,
         revision: WorkflowRevision,
     ) -> RuntimeSession:
-        summary = self._apply_workflow_revision(session, revision)
+        analysis = workflow_bookkeeping.analyze_workflow_revision(
+            session.workflow_blueprint, revision.revised_blueprint,
+        )
+        affected = {*analysis.requeued_node_keys, *analysis.removed_node_keys, *analysis.added_node_keys}
+        if session.orchestration is SessionOrchestration.DECLARED:
+            for key in sorted(affected):
+                node = session.nodes.get(key)
+                attempt = None if node is None else node.latest_attempt()
+                if (node is None or node.status is not NodeStatus.RUNNING or attempt is None
+                        or attempt.status is not AttemptStatus.RUNNING
+                        or (attempt.episode_receipt is None and attempt.episode_receipt_digest is None)):
+                    continue
+                execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+                if (attempt.admitted_outcome is not None or attempt.committed_gate_result is not None
+                        or attempt.transition_authorizations
+                        or execution_bookkeeping.is_execution_lease_live(attempt, as_of=_now())):
+                    raise InvalidTransitionError("active running execution cannot be superseded by workflow revision")
+                node_lifecycle.abort_and_requeue_node(
+                    node, reason="declared workflow revision superseded the unfinalized execution",
+                    now=_now(), transition_attempt=self._attempt_transition,
+                    transition_node=self._node_transition,
+                )
+        summary = self._apply_workflow_revision(session, revision, analysis=analysis)
         self._renew_assignments(
             session, {*summary.added_node_keys, *summary.requeued_node_keys},
             f"assignment-{uuid.uuid4().hex}",
@@ -472,61 +497,167 @@ class SessionService:
     # ---- attempt -----------------------------------------------------------
 
     async def start_attempt(
-        self,
-        session_id: str,
-        node_key: str,
-        *,
-        harness_id: str,
-        lease_mode: ExecutionLeaseMode,
-        trace_id: str | None = None,
+        self, session_id: str, node_key: str, *, harness_id: str,
+        lease_mode: ExecutionLeaseMode, trace_id: str | None = None,
+        request_payload: dict[str, Any] | None = None,
+        lease_owner: str | None = None, lease_ttl_seconds: int = 300,
     ) -> NodeAttempt:
         session = await self.get_session(session_id)
         node = self._require_node(session, node_key)
         require_node_execution_authority(session, node_key)
         assignment_id = self._require_assignment(node)
+        spec = session.workflow_blueprint.node_spec(node_key)
+        subagent = spec.config.get("execution_mode") == "subagent"
+        if not subagent and request_payload is not None:
+            raise InvalidTransitionError("effective Agent request is only admitted for SUBAGENT mode")
+        if subagent:
+            if (request_payload is None or not trace_id or not lease_owner
+                    or lease_mode is not ExecutionLeaseMode.LEASED):
+                raise InvalidTransitionError("SUBAGENT admission requires effective request and actual leased claim")
+            if session.status not in {SessionStatus.QUEUED, SessionStatus.RUNNING, SessionStatus.RESUMING}:
+                raise InvalidTransitionError("session cannot admit a SUBAGENT execution")
+            if node.status not in {NodeStatus.QUEUED, NodeStatus.RUNNING}:
+                raise InvalidTransitionError("node cannot admit a SUBAGENT execution")
+            latest = node.latest_attempt()
+            if latest is not None and latest.status is AttemptStatus.RUNNING:
+                raise InvalidTransitionError("node already has a running execution")
+            if (latest is not None and latest.assignment_id == assignment_id
+                    and (latest.status is not AttemptStatus.ABORTED
+                         or latest.episode_receipt is not None or latest.episode_receipt_digest is not None)):
+                raise InvalidTransitionError("same assignment requires its original execution finalization")
         attempt = NodeAttempt(
-            node_key=node_key,
-            assignment_id=assignment_id,
-            node_spec_digest=node_spec_digest(session.workflow_blueprint.node_spec(node_key)),
-            harness_id=harness_id,
-            lease_mode=lease_mode,
-            attempt_no=len(node.attempts) + 1,
-            trace_id=trace_id,
+            node_key=node_key, assignment_id=assignment_id,
+            node_spec_digest=node_spec_digest(spec), node_spec_snapshot=spec.model_copy(deep=True),
+            request_digest=(None if request_payload is None else execution_bookkeeping.execution_request_digest(request_payload)),
+            harness_id=harness_id, lease_mode=lease_mode,
+            attempt_no=len(node.attempts) + 1, trace_id=trace_id,
         )
+        if subagent and request_payload is not None:
+            previous = node.latest_attempt()
+            if (previous is not None and previous.assignment_id == assignment_id
+                    and previous.status is AttemptStatus.ABORTED
+                    and (previous.request_digest != attempt.request_digest
+                         or previous.harness_id != attempt.harness_id)):
+                raise InvalidTransitionError("SUBAGENT retry cannot change its original effective request")
         node.attempts.append(attempt)
-        node.updated_at = _now()
+        now = _now()
+        if subagent:
+            assert request_payload is not None and lease_owner is not None
+            execution_bookkeeping.validate_execution_request(session, attempt, request_payload)
+            if session.status is SessionStatus.QUEUED:
+                session_lifecycle.transition_session(session, SessionStatus.RUNNING, now=now,
+                                                     invalid_transition=self._raise_invalid_transition)
+            if node.status is NodeStatus.QUEUED:
+                self._node_transition(node, NodeStatus.RUNNING)
+            execution_bookkeeping.grant_execution_lease(
+                session, node_key, attempt.id, owner=lease_owner, ttl_seconds=lease_ttl_seconds,
+                lease_token=None, now=now,
+            )
+        node.updated_at = now
         await self._sessions.put(session)
-        await self._events.attempt_started(
-            session_id,
-            node_key=node_key,
-            attempt=attempt,
-            trace_id=trace_id,
-        )
+        await self._events.attempt_started(session_id, node_key=node_key, attempt=attempt, trace_id=trace_id)
         return attempt
 
     async def start_node_execution(
-        self,
-        session_id: str,
-        node_key: str,
-        *,
-        harness_id: str,
-        lease_mode: ExecutionLeaseMode,
-        trace_id: str | None = None,
+        self, session_id: str, node_key: str, *, harness_id: str,
+        lease_mode: ExecutionLeaseMode, trace_id: str | None = None,
+        request_payload: dict[str, Any] | None = None,
+        lease_owner: str | None = None, lease_ttl_seconds: int = 300,
     ) -> NodeAttempt:
         execution = await self.start_attempt(
-            session_id,
-            node_key,
-            harness_id=harness_id,
-            lease_mode=lease_mode,
-            trace_id=trace_id,
+            session_id, node_key, harness_id=harness_id, lease_mode=lease_mode, trace_id=trace_id,
+            request_payload=request_payload, lease_owner=lease_owner, lease_ttl_seconds=lease_ttl_seconds,
         )
-        await self._events.node_execution_started(
-            session_id,
-            node_key=node_key,
-            attempt=execution,
-            trace_id=trace_id,
-        )
+        await self._events.node_execution_started(session_id, node_key=node_key,
+                                                  attempt=execution, trace_id=trace_id)
         return execution
+
+    async def record_execution_receipt(
+        self, session_id: str, execution_id: str, *, request_payload: dict[str, Any],
+        trace: AgentExecutionTrace, result: ExecutionEpisodeResult, lease_token: str,
+        expected_session_version: int,
+    ) -> NodeAttempt:
+        from hydramind.control.episode_admission import validate_tool_result_evidence
+
+        session = await self.get_session(session_id)
+        if session.version != expected_session_version:
+            raise SessionStoreConflictError("session changed before receipt commit")
+        attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        execution_bookkeeping.validate_execution_request(session, attempt, request_payload)
+        if attempt.node_spec_snapshot is None or attempt.node_spec_snapshot.config.get("execution_mode") != "subagent":
+            raise InvalidTransitionError("only SUBAGENT records a Harness receipt")
+        receipt = ExecutionReceipt(request_digest=attempt.request_digest or "", trace=trace,
+                                   capture_lease_token=lease_token, result=result)
+        if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
+            original = execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+            if original.canonical_digest() != receipt.canonical_digest():
+                raise InvalidTransitionError("execution already has a different Harness receipt")
+            return attempt.model_copy(deep=True)
+        if (session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}
+                or node.status is not NodeStatus.RUNNING or attempt.admitted_outcome is not None
+                or trace.session_id != session.id or trace.node_key != node.key
+                or trace.execution_id != attempt.id or trace.trace_id != attempt.trace_id
+                or trace.assignment_id != attempt.assignment_id):
+            raise InvalidTransitionError("Harness receipt source is not the current running execution")
+        execution_bookkeeping.assert_node_agent_execution_claim(
+            session, attempt, lease_token=lease_token,
+        )
+        execution_bookkeeping.validate_result_evidence(session, attempt, receipt.result)
+        validate_tool_result_evidence(session, attempt, execution_id=attempt.id, node_key=node.key,
+                                     trace_id=trace.trace_id, tool_evidence=receipt.result.tool_evidence)
+        attempt.episode_receipt = receipt
+        attempt.episode_receipt_digest = receipt.canonical_digest()
+        session.updated_at = _now()
+        await self._sessions.put(session)
+        return attempt.model_copy(deep=True)
+
+    async def list_recoverable_node_executions(self, session_id: str) -> tuple[NodeAttempt, ...]:
+        session = await self.get_session(session_id)
+        if session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}:
+            return ()
+        found = []
+        for node in session.nodes.values():
+            attempt = node.latest_attempt()
+            if (node.status is not NodeStatus.RUNNING or attempt is None
+                    or attempt.status is not AttemptStatus.RUNNING or attempt.admitted_outcome is not None):
+                continue
+            execution_bookkeeping.validate_execution_snapshot(session, attempt, require_current=True)
+            if attempt.episode_receipt is None and attempt.episode_receipt_digest is None:
+                if (attempt.node_spec_snapshot is not None
+                        and attempt.node_spec_snapshot.config.get("execution_mode") == "subagent"
+                        and not execution_bookkeeping.has_execution_lease_metadata(attempt)):
+                    raise ExecutionLeaseError("running SUBAGENT has neither a result receipt nor a claim")
+                continue
+            execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+            if not execution_bookkeeping.is_execution_lease_live(attempt, as_of=_now()):
+                found.append(attempt.model_copy(deep=True))
+        return tuple(found)
+
+    async def resume_node_execution(
+        self, session_id: str, execution_id: str, *, request_payload: dict[str, Any],
+        owner: str, ttl_seconds: int = 300,
+    ) -> NodeAttempt:
+        session = await self.get_session(session_id)
+        attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        execution_bookkeeping.validate_execution_request(session, attempt, request_payload)
+        execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+        if (session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}
+                or node.status is not NodeStatus.RUNNING or attempt.status is not AttemptStatus.RUNNING
+                or attempt.admitted_outcome is not None or attempt.committed_gate_result is not None
+                or attempt.transition_authorizations):
+            raise InvalidTransitionError("execution is not available for receipt finalization")
+        execution_bookkeeping.grant_execution_lease(session, node.key, attempt.id, owner=owner,
+                                                   ttl_seconds=ttl_seconds, lease_token=None, now=_now())
+        await self._sessions.put(session)
+        return attempt.model_copy(deep=True)
+
+    async def get_node_execution_result(
+        self, session_id: str, execution_id: str, *, require_authorized: bool = True,
+    ) -> ExecutionEpisodeOutcome:
+        session = await self.get_session(session_id)
+        return execution_bookkeeping.committed_execution_facts(
+            session, execution_id, require_authorized=require_authorized,
+        )
 
     async def recover_expired_node_executions(
         self,
@@ -559,6 +690,8 @@ class SessionService:
         for recovered_execution in recovered:
             attempt = recovered_execution.attempt
             expires_at = recovered_execution.lease_expires_at
+            if attempt.episode_receipt is not None:
+                continue
             await self._events.expired_node_execution_aborted(
                 session_id,
                 node_key=recovered_execution.node_key,
@@ -595,6 +728,10 @@ class SessionService:
         session = await self.get_session(session_id)
         now = _now()
         attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if (attempt.admitted_outcome is not None or attempt.admitted_outcome_digest is not None
+                or attempt.committed_gate_result is not None or attempt.transition_authorizations):
+            execution_bookkeeping.committed_execution_facts(session, attempt.id, require_authorized=False)
+            return None
         if attempt.status is not AttemptStatus.RUNNING:
             return None
         if attempt.lease_mode is ExecutionLeaseMode.LEASED:
@@ -604,6 +741,14 @@ class SessionService:
                 as_of=now,
                 allow_expired=True,
             )
+        if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
+            execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+            if attempt.admitted_outcome is not None:
+                return None
+            execution_bookkeeping.clear_execution_lease(attempt)
+            session.updated_at = now
+            await self._sessions.put(session)
+            return attempt.model_copy(deep=True)
         if node.latest_attempt() is not attempt:
             raise InvalidTransitionError(
                 f"execution {execution_id!r} is not the latest attempt of {node.key!r}"
@@ -661,6 +806,7 @@ class SessionService:
         effect_scope: EffectRequestScope,
         trace_id: str | None = None,
         request_id: str | None = None,
+        lease_token: str | None = None,
     ) -> EffectRequest:
         """Allocate a new opaque request id or validate explicit redelivery."""
 
@@ -675,6 +821,7 @@ class SessionService:
             effect_scope=effect_scope,
             trace_id=trace_id,
             request_id=request_id,
+            lease_token=lease_token,
             now=_now(),
         )
         if request_id is None:
@@ -690,6 +837,7 @@ class SessionService:
         tool_call_id: str,
         intent_digest: str,
         metadata: dict[str, Any] | None = None,
+        lease_token: str | None = None,
     ) -> EffectRequest:
         """Durably authorize dispatch and link its ToolExecution projection."""
 
@@ -701,6 +849,7 @@ class SessionService:
             tool_call_id=tool_call_id,
             intent_digest=intent_digest,
             metadata=metadata,
+            lease_token=lease_token,
             now=_now(),
         )
         await self._sessions.put(session)
@@ -785,6 +934,13 @@ class SessionService:
 
     # ---- durable interaction state (authoritative, control-owned, S5a) -----
 
+    @staticmethod
+    def _require_declared_team_interaction(session: RuntimeSession, node_key: str) -> None:
+        spec = session.workflow_blueprint.node_spec(node_key)
+        require_node_execution_authority(session, node_key)
+        if spec.config.get("execution_mode") != "team" or spec.config.get("mas_team") is None:
+            raise InvalidTransitionError("durable child execution is reserved for declared TEAM")
+
     async def start_interaction(
         self,
         session_id: str,
@@ -821,6 +977,10 @@ class SessionService:
         ):
             raise InvalidTransitionError("interaction parent is not the current running execution")
         existed = interaction_id in session.durable_interactions
+        if not existed:
+            self._require_declared_team_interaction(session, node_key)
+            if interaction_kind != "team":
+                raise InvalidTransitionError("new single-agent interactions are retired")
         interaction = durable_interaction_bookkeeping.start_durable_interaction(
             session,
             interaction_id=interaction_id,
@@ -922,6 +1082,12 @@ class SessionService:
             or parent_attempt.assignment_id != self._require_assignment(parent_node)
         ):
             raise InvalidTransitionError("child parent assignment binding is missing or stale")
+        existing_interaction = session.durable_interactions.get(interaction_id)
+        existing_turn = None if existing_interaction is None else existing_interaction.turn_by_index(turn_index)
+        if existing_turn is None or existing_turn.status is not TurnStatus.COMPLETED:
+            self._require_declared_team_interaction(session, node_key)
+            if interaction_kind != "team":
+                raise InvalidTransitionError("new single-agent child admission is retired")
         request_digest = canonical_child_request_digest(request_payload)
         interaction, changed = (
             durable_interaction_bookkeeping.admit_durable_child_execution(
@@ -1136,6 +1302,10 @@ class SessionService:
         """
 
         session = await self.get_session(session_id)
+        existing = session.durable_interactions.get(interaction_id)
+        if existing is None:
+            raise InvalidTransitionError("interaction is missing")
+        self._require_declared_team_interaction(session, existing.node_key)
         interaction = turn_lease_bookkeeping.grant_durable_turn_lease(
             session,
             interaction_id=interaction_id,
@@ -1228,6 +1398,9 @@ class SessionService:
     ) -> NodeAttempt:
         session = await self.get_session(session_id)
         now = _now()
+        existing, _ = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+        if existing.episode_receipt is not None or existing.episode_receipt_digest is not None:
+            raise ExecutionLeaseError("receipt finalization requires request-bound resume admission")
         attempt = execution_bookkeeping.grant_execution_lease(
             session,
             node_key,
@@ -1815,17 +1988,47 @@ class SessionService:
         return committed_turn.model_copy(deep=True)
 
     async def commit_execution_outcome(
+        self, session_id: str, outcome: ExecutionEpisodeOutcome, gate_result: GateResult, *,
+        expected_session_version: int, expected_session_snapshot: RuntimeSession | None = None,
+    ) -> NodeCommitResult:
+        """Commit the evaluated snapshot; only exact-claim heartbeat writes may rebase."""
+
+        for commit_round in range(3):
+            try:
+                return await self._commit_execution_outcome_once(
+                    session_id, outcome, gate_result, expected_session_version=expected_session_version,
+                    expected_session_snapshot=expected_session_snapshot,
+                )
+            except SessionStoreConflictError:
+                current = await self.get_session(session_id)
+                if (commit_round == 2 or expected_session_snapshot is None
+                        or not execution_bookkeeping.same_claim_heartbeat_update(
+                            expected_session_snapshot, current, execution_id=outcome.execution_id,
+                            lease_token=outcome.lease_token, as_of=_now(),
+                        )):
+                    raise
+        raise AssertionError("bounded execution commit exhausted without a result")
+
+    async def _commit_execution_outcome_once(
         self,
         session_id: str,
         outcome: ExecutionEpisodeOutcome,
         gate_result: GateResult,
         *,
         expected_session_version: int,
+        expected_session_snapshot: RuntimeSession | None = None,
     ) -> NodeCommitResult:
         """Commit outcome, GateResult, authorization, and transition in one put."""
 
         session = await self.get_session(session_id)
-        if session.version != expected_session_version:
+        if session.version != expected_session_version and not (
+            expected_session_snapshot is not None
+            and expected_session_snapshot.version == expected_session_version
+            and execution_bookkeeping.same_claim_heartbeat_update(
+                expected_session_snapshot, session, execution_id=outcome.execution_id,
+                lease_token=outcome.lease_token, as_of=_now(),
+            )
+        ):
             raise SessionStoreConflictError(
                 f"session {session_id!r} changed after gate evaluation: "
                 f"expected={expected_session_version}, stored={session.version}"
@@ -2027,6 +2230,15 @@ class SessionService:
             raise InvalidTransitionError(
                 "GateResult does not authorize this session transition proposal"
             )
+        summary_output: dict[str, Any] = {}
+        for key in proposal.result_nodes:
+            attempt = session.nodes[key].latest_attempt()
+            if attempt is None:
+                raise InvalidTransitionError(f"result node {key!r} has no current execution")
+            execution_bookkeeping.validate_execution_snapshot(session, attempt, require_current=True)
+            summary_output[key] = execution_bookkeeping.committed_execution_facts(
+                session, attempt.id, require_authorized=True,
+            ).report.persisted_output()
         authorization = TransitionAuthorization(
             scope=TransitionAuthorizationScope.SESSION,
             source=TransitionAuthorizationSource.GATE_RESULT,
@@ -2041,11 +2253,7 @@ class SessionService:
             gate_result=gate_result,
             authorization=authorization,
         )
-        session.summary_output = {
-            key: dict(attempt.output)
-            for key in proposal.result_nodes
-            if (attempt := session.nodes[key].latest_attempt()) is not None
-        }
+        session.summary_output = summary_output
         session_lifecycle.transition_session(
             session,
             SessionStatus.COMPLETED,
@@ -2107,6 +2315,8 @@ class SessionService:
                 raise InvalidTransitionError(
                     f"node {node.key!r} lacks committed transition evidence"
                 )
+            execution_bookkeeping.validate_execution_snapshot(session, attempt, require_current=True)
+            execution_bookkeeping.committed_execution_facts(session, attempt.id, require_authorized=True)
             authorization = attempt.transition_authorizations[-1]
             refs.append(
                 CommittedNodeTransitionRef(
@@ -2198,6 +2408,7 @@ class SessionService:
         attempt: NodeAttempt,
         result: GateResult,
     ) -> NodeCommitResult:
+        execution_bookkeeping.committed_execution_facts(session, attempt.id, require_authorized=False)
         if attempt.committed_gate_result is None:
             raise InvalidTransitionError(
                 "execution outcome was admitted without an atomic transition commit"

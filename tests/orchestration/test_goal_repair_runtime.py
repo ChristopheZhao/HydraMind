@@ -14,6 +14,7 @@ from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
     BUILTIN_REQUIRED_GATE_POLICY,
     AgentReport,
+    ArtifactVerificationEvidence,
     CheckCategory,
     CheckStatus,
     ControlPlane,
@@ -50,13 +51,24 @@ from hydramind.control import (
     SessionOrchestration,
     SessionService,
     SessionStatus,
+    TaskContract,
     VerifierProofStatus,
     VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
     durable_interaction_id,
 )
-from hydramind.control.verifier_contracts import ARTIFACT_PROFILE_REF, PROVENANCE_PROFILE_REF
+from hydramind.control.interaction_state import (
+    InteractionStatus,
+    TurnStatus,
+    canonical_child_request_digest,
+)
+from hydramind.control.verifier_contracts import (
+    ARTIFACT_PROFILE_REF,
+    PROVENANCE_PROFILE_REF,
+    expected_verifier_profile,
+    persisted_contract_provenance,
+)
 from hydramind.gating import (
     GateContract,
     GateRegistry,
@@ -99,7 +111,7 @@ _DIGEST = "sha256:" + "d" * 64
 
 class _FailedVerifierEvaluator:
     name = "failed_verifier"
-    contract = GateContract(ref="test.goal-repair.failed-verifier")
+    contract = GateContract(ref="hydramind.gate.verifier_feedback")
 
     def __init__(self, status: CheckStatus = CheckStatus.FAILED) -> None:
         self.status = status
@@ -443,10 +455,10 @@ async def test_autonomous_schema_failure_routes_to_orchestrator() -> None:
         title: str
 
     registry = GateRegistry(
-        [SchemaCheckEvaluator(GateContract(ref="test.schema"), _Schema)],
+        [SchemaCheckEvaluator(GateContract(ref="test.schema"), _Schema), VerifierFeedbackEvaluator()],
         profile_ref="test.schema-profile",
     )
-    _control, _session_id, decision = await _autonomous_session_with_decision(registry=registry)
+    _control, _session_id, decision = await _autonomous_session_with_decision(registry=registry, proof_status=VerifierProofStatus.PROVEN)
 
     assert decision.gate is not None
     assert decision.gate.halting_fact.reason_code == "schema_validation_failed"
@@ -1349,11 +1361,12 @@ async def test_replan_feedback_comes_from_gate_facts_only() -> None:
 async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() -> None:
     store = InMemorySessionStore()
     wire = {"aggregation": {"summary": "WIRE CONCLUSION"}, "results": ["raw transcript"]}
-    control, session_id, gate = await _autonomous_session_with_gate(
+    control, session_id, gate = await _session_with_gate(
+        "write the missing report", team_turns=3,
         output={"collaboration": wire, "text": "node text"},
         store=store,
     )
-    _seed_team_interaction(store, session_id, gate, summary="DURABLE CONCLUSION", gated_turns=2)
+    await _seed_team_interaction(store, session_id, gate, summary="DURABLE CONCLUSION", gated_turns=2)
     before = node_facts_for_replan(await control.service.get_session(session_id), gate)
     before_returned = returned_node_facts(await control.service.get_session(session_id))
     _tamper_wire_payload(store, session_id, gate)
@@ -1386,14 +1399,16 @@ async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() ->
         goal, plan, (), node_facts=(before,)
     ) == render_revise_plan_prompt(goal, plan, (), node_facts=(after,))
 
-    # Admission reads only durable Control facts: the tampered bytes change
-    # neither the trigger nor whether the orchestrator's decision is admitted.
-    session = await control.reserve_decision_round(session_id)
-    await control.consume_orchestrator_decision(
-        session_id, _resolution(session, gate, NodeResolution.ACCEPT)
-    )
+    # This is a retained declared TEAM history, whose R4 stop belongs to a
+    # human. Wire-cache corruption cannot change its formally admitted result.
+    await control.submit_decision(session_id, HumanDecision(
+        gate_id=gate.id, resolution=NodeResolution.ACCEPT,
+        accepted_checks=("failed_verifier",), actor="operator",
+    ))
     stored = await control.service.get_session(session_id)
     assert stored.decisions[-1].resolution is NodeResolution.ACCEPT
+    assert stored.decisions[-1].actor_kind is DecisionActorKind.HUMAN
+    assert stored.orchestration is SessionOrchestration.DECLARED
     assert stored.nodes["work"].status is NodeStatus.COMPLETED
 
 
@@ -1416,9 +1431,9 @@ async def test_replan_facts_are_bounded_and_mark_truncation() -> None:
     _control, session_id, gate = await _session_with_gate(
         "too long",
         output={"text": "x" * (NODE_OUTPUT_SUMMARY_MAX_CHARS * 3)},
-        store=store,
+        store=store, team_turns=MAX_TURN_FACTS + 5,
     )
-    _seed_team_interaction(
+    await _seed_team_interaction(
         store,
         session_id,
         gate,
@@ -1567,6 +1582,20 @@ async def test_every_decision_authorization_resolves_to_its_fact() -> None:
 # ---- helpers ------------------------------------------------------------------
 
 
+
+def _delivery_config(evaluator_ref: str = "artifact.exists", *, team_turns: int | None = None) -> dict[str, Any]:
+    config: dict[str, Any] = {"task_contract": TaskContract(
+        expected_artifacts=("report.md",),
+        verifier_refs=(),
+    ).model_dump(mode="json")}
+    if team_turns is not None:
+        config.update(execution_mode="team", mas_team={
+            "id": "historical-declared-team",
+            "members": [{"id": f"member-{index}", "role": "writer"} for index in range(team_turns)],
+            "protocol": {"orchestration": "declared", "mode": "team", "topology": "broadcast"},
+        })
+    return config
+
 def _goal_proposal() -> GoalWorkflowProposal:
     registry = _failed_verifier_registry()
     return GoalWorkflowProposal(
@@ -1578,6 +1607,7 @@ def _goal_proposal() -> GoalWorkflowProposal:
                     key="work",
                     role="writer",
                     gate_policy=_policy_for(registry),
+                    config=_delivery_config(),
                 ),
             ),
         ),
@@ -1638,7 +1668,7 @@ async def _autonomous_session_with_decision(
                 update={
                     "nodes": (
                         proposal.blueprint.nodes[0].model_copy(
-                            update={"gate_policy": _policy_for(registry)}
+                            update={"gate_policy": _policy_for(registry), "config": _delivery_config(evaluator_ref)}
                         ),
                     )
                 }
@@ -1698,45 +1728,59 @@ def _decision(session_id: str, kind: RuntimeDecisionKind) -> RuntimeDecision:
     )
 
 
-def _seed_team_interaction(
-    store: InMemorySessionStore,
-    session_id: str,
-    gate: Gate,
-    *,
-    summary: str,
-    gated_turns: int,
+async def _seed_team_interaction(
+    store: InMemorySessionStore, session_id: str, gate: Gate, *, summary: str, gated_turns: int,
 ) -> None:
-    """Seed committed team facts as Control would hold them durably."""
+    """Load explicit retained declared TEAM facts; this never admits or invokes old work."""
 
     session = store._sessions[session_id]
-    interaction_id = durable_interaction_id(session_id, "work", session.nodes["work"].attempts[-1].assignment_id)
-    turns = tuple(
-        DurableTurn(
-            id=f"turn-{index}",
-            interaction_id=interaction_id,
-            turn_index=index,
-            agent_id="orchestrator" if index % 2 == 0 else "member",
-            committed_gate_result=gate.result if index < gated_turns else None,
+    parent = session.nodes["work"].attempts[-1]
+    spec = parent.node_spec_snapshot
+    assert session.orchestration is SessionOrchestration.DECLARED
+    assert spec is not None and spec.config["execution_mode"] == "team"
+    team = spec.config["mas_team"]
+    members = tuple(member["id"] for member in team["members"])
+    assert len(members) == gated_turns + 1
+    interaction_id = durable_interaction_id(session_id, "work", parent.assignment_id)
+    turns = []
+    for index, actor_id in enumerate(members):
+        execution_id = f"historical-child-{index}"
+        trace_id = f"{parent.trace_id}:historical:{index}"
+        child = ExecutionEpisodeOutcome(
+            session_id=session_id, node_key="work", execution_id=execution_id, trace_id=trace_id,
+            harness_id=parent.harness_id,
+            report=AgentReport(node_key="work", agent_id=spec.role, harness_id=parent.harness_id,
+                               execution_id=execution_id, trace_id=trace_id, output={"text": f"turn {index}"}),
+            proposed_transitions=(ProposedStateTransition(node_key="work", kind=ProposedTransitionKind.COMPLETE),),
         )
-        for index in range(gated_turns + 1)
-    )
+        child_gate = (await _failed_verifier_registry().to_gate_fn()(session, session.nodes["work"], child)
+                      if index < gated_turns else None)
+        turns.append(DurableTurn(
+            id=f"turn-{index}", interaction_id=interaction_id, turn_index=index, agent_id=actor_id,
+            attempt_id=execution_id, parent_execution_id=parent.id, harness_id=parent.harness_id,
+            trace_id=trace_id, gate_policy=spec.gate_policy,
+            request_digest=canonical_child_request_digest({
+                "role": spec.role, "instructions": "historical declared member", "tools": [], "parent_context": None,
+            }),
+            admitted_outcome=child if child_gate is not None else None,
+            admitted_outcome_digest=child.canonical_digest() if child_gate is not None else None,
+            committed_gate_result=child_gate,
+            status=TurnStatus.FAILED if child_gate is not None else TurnStatus.PENDING,
+        ))
     session.durable_interactions[interaction_id] = DurableInteraction(
-        id=interaction_id,
-        session_id=session_id,
-        node_key="work",
-        execution_id=session.nodes["work"].attempts[-1].id,
-        assignment_id=session.nodes["work"].attempts[-1].assignment_id,
-        turns=turns,
+        id=interaction_id, session_id=session_id, node_key="work", execution_id=parent.id,
+        assignment_id=parent.assignment_id, interaction_kind="team", team_id=team["id"],
+        protocol_mode=team["protocol"]["mode"], topology=team["protocol"]["topology"], member_ids=members,
+        status=InteractionStatus.FAILED, turns=tuple(turns),
         outcome=DurableProtocolOutcome(coordinator=CoordinatorOutcome(summary=summary)),
     )
-
 
 def _tamper_wire_payload(store: InMemorySessionStore, session_id: str, gate: Gate) -> None:
     attempt = store._sessions[session_id].nodes[gate.node_key].attempts[-1]
     tampered = {"aggregation": {"summary": "TAMPERED"}, "results": ["forged"]}
     attempt.output["collaboration"] = tampered
     assert attempt.admitted_outcome is not None
-    attempt.admitted_outcome.report.output["collaboration"] = tampered
+    assert attempt.admitted_outcome.canonical_digest() == attempt.admitted_outcome_digest
 
 
 async def _session_with_decision(message: str) -> tuple[ControlPlane, str, RuntimeDecision]:
@@ -1746,7 +1790,7 @@ async def _session_with_decision(message: str) -> tuple[ControlPlane, str, Runti
     session = await service.create_session(
         WorkflowBlueprint(
             name="goal-repair-runtime",
-            nodes=(WorkflowNodeSpec(key="work", role="writer", gate_policy=_policy_for(registry)),),
+            nodes=(WorkflowNodeSpec(key="work", role="writer", gate_policy=_policy_for(registry), config=_delivery_config()),),
         ),
         orchestration=SessionOrchestration.DECLARED,
     )
@@ -1768,6 +1812,7 @@ async def _session_with_gate(
     proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
     output: dict[str, object] | None = None,
     store: InMemorySessionStore | None = None,
+    team_turns: int | None = None,
 ) -> tuple[ControlPlane, str, Gate]:
     service = SessionService(store or InMemorySessionStore())
     registry = _failed_verifier_registry()
@@ -1780,6 +1825,7 @@ async def _session_with_gate(
                     key="work",
                     role="writer",
                     gate_policy=_policy_for(registry),
+                    config=_delivery_config(evaluator_ref, team_turns=team_turns),
                 ),
             ),
         ),
@@ -1875,6 +1921,11 @@ async def _open_failed_decision(
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-goal-repair",
     )
+    source = await control.service.get_session(session_id)
+    provenance = persisted_contract_provenance(session=source, node_key="work")
+    assert provenance is not None and provenance.task_contract is not None
+    profile = expected_verifier_profile(evaluator_ref)
+    assert profile is not None and profile[0] == evaluator_profile_ref
     verifier = VerifierResult(
         session_id=session_id,
         node_key="work",
@@ -1883,20 +1934,40 @@ async def _open_failed_decision(
         evaluator_ref=evaluator_ref,
         evaluator_profile_ref=evaluator_profile_ref,
         evaluator_profile_version="1",
-        evaluator_profile_digest="sha256:" + "1" * 64,
-        task_contract_ref="workflow://goal-repair-runtime/work/task-contract",
-        task_contract_digest="sha256:" + "2" * 64,
+        evaluator_profile_digest=profile[2],
+        task_contract_ref=provenance.task_contract_ref,
+        task_contract_digest=provenance.task_contract_digest,
+        quality_contract_ref=provenance.quality_contract_ref,
+        quality_contract_digest=provenance.quality_contract_digest,
         proof_status=proof_status,
+        artifact_refs=provenance.task_contract.expected_artifacts if evaluator_ref == "artifact.exists" else (),
+        evidence_refs=(provenance.task_contract.expected_artifacts
+                       if evaluator_ref == "artifact.exists" and proof_status is VerifierProofStatus.PROVEN else ()),
+        artifact_evidence=(ArtifactVerificationEvidence(
+            present_refs=provenance.task_contract.expected_artifacts if proof_status is VerifierProofStatus.PROVEN else (),
+            missing_refs=provenance.task_contract.expected_artifacts if proof_status is not VerifierProofStatus.PROVEN else (),
+        ) if evaluator_ref == "artifact.exists" else None),
     )
+    proofs = (verifier,)
+    if evaluator_ref != "artifact.exists":
+        artifact_profile = expected_verifier_profile("artifact.exists")
+        assert artifact_profile is not None
+        refs = provenance.task_contract.expected_artifacts
+        proofs += (verifier.model_copy(update={
+            "evaluator_ref": "artifact.exists", "evaluator_profile_ref": artifact_profile[0],
+            "evaluator_profile_version": artifact_profile[1], "evaluator_profile_digest": artifact_profile[2],
+            "proof_status": VerifierProofStatus.PROVEN, "artifact_refs": refs, "evidence_refs": refs,
+            "artifact_evidence": ArtifactVerificationEvidence(present_refs=refs),
+        }),)
     report = AgentReport(
         node_key="work",
-        agent_id="goal-repair-test-agent",
+        agent_id=(await control.service.get_session(session_id)).workflow_blueprint.node_spec("work").role,
         harness_id="goal-repair-test-harness",
         execution_id=execution.id,
         trace_id="trace-goal-repair",
         output=output or {},
         error=report_error,
-        verifier_results=(verifier,),
+        verifier_results=proofs,
         feedback=(
             FeedbackRecord(
                 source=evaluator_ref,
@@ -1913,7 +1984,7 @@ async def _open_failed_decision(
         trace_id="trace-goal-repair",
         harness_id="goal-repair-test-harness",
         report=report,
-        verifier_evidence=(verifier,),
+        verifier_evidence=proofs,
         failure=FailureCategory.NONE if report_error is None else FailureCategory.MODEL_ERROR,
         proposed_transitions=(
             ProposedStateTransition(

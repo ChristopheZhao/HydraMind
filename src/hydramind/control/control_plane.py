@@ -19,7 +19,9 @@ from hydramind.control.control_reports import (
 )
 from hydramind.control.episode_admission import EpisodeAdmissionStatus
 from hydramind.control.episode_contracts import (
+    AgentExecutionTrace,
     ExecutionEpisodeOutcome,
+    ExecutionEpisodeResult,
     SessionTransitionProposal,
 )
 from hydramind.control.execution_authority import require_node_execution_authority
@@ -52,6 +54,7 @@ from hydramind.control.states import (
     SessionOrchestration,
     SessionStatus,
 )
+from hydramind.control.store import SessionStoreConflictError
 from hydramind.mas.protocol_outcomes import CoordinatorOutcome
 
 __all__ = [
@@ -124,11 +127,22 @@ class ControlPlane:
         harness_id: str,
         lease_mode: ExecutionLeaseMode,
         trace_id: str | None = None,
+        request_payload: dict[str, Any] | None = None,
+        lease_owner: str | None = None,
+        lease_ttl_seconds: int = 300,
     ) -> NodeAttempt:
         """Open the control-owned execution envelope before runtime work starts."""
 
         session = await self._service.get_session(session_id)
         require_node_execution_authority(session, node_key)
+        if session.workflow_blueprint.node_spec(node_key).config.get("execution_mode") == "subagent":
+            return await self._service.start_node_execution(
+                session_id, node_key, harness_id=harness_id, lease_mode=lease_mode,
+                trace_id=trace_id, request_payload=request_payload,
+                lease_owner=lease_owner, lease_ttl_seconds=lease_ttl_seconds,
+            )
+        if request_payload is not None:
+            raise RuntimeError("effective Agent request requires SUBAGENT mode")
         if session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}:
             if session.status is SessionStatus.QUEUED:
                 await self._service.mark_session_running(session_id)
@@ -148,6 +162,41 @@ class ControlPlane:
             harness_id=harness_id,
             lease_mode=lease_mode,
             trace_id=trace_id,
+        )
+
+    async def record_execution_receipt(
+        self, session_id: str, execution_id: str, *, request_payload: dict[str, Any],
+        trace: AgentExecutionTrace, result: ExecutionEpisodeResult, lease_token: str,
+    ) -> NodeAttempt:
+        for receipt_round in range(3):
+            session = await self._service.get_session(session_id)
+            try:
+                return await self._service.record_execution_receipt(
+                    session_id, execution_id, request_payload=request_payload, trace=trace,
+                    result=result, lease_token=lease_token, expected_session_version=session.version,
+                )
+            except SessionStoreConflictError:
+                if receipt_round == 2:
+                    raise
+        raise AssertionError("bounded receipt commit exhausted without a result")
+
+    async def list_recoverable_node_executions(self, session_id: str) -> tuple[NodeAttempt, ...]:
+        return await self._service.list_recoverable_node_executions(session_id)
+
+    async def resume_node_execution(
+        self, session_id: str, execution_id: str, *, request_payload: dict[str, Any],
+        owner: str, ttl_seconds: int = 300,
+    ) -> NodeAttempt:
+        return await self._service.resume_node_execution(
+            session_id, execution_id, request_payload=request_payload, owner=owner,
+            ttl_seconds=ttl_seconds,
+        )
+
+    async def get_node_execution_result(
+        self, session_id: str, execution_id: str, *, require_authorized: bool = True,
+    ) -> ExecutionEpisodeOutcome:
+        return await self._service.get_node_execution_result(
+            session_id, execution_id, require_authorized=require_authorized,
         )
 
     async def grant_node_execution_lease(
@@ -228,6 +277,7 @@ class ControlPlane:
         effect_scope: EffectRequestScope,
         trace_id: str | None = None,
         request_id: str | None = None,
+        lease_token: str | None = None,
     ) -> EffectRequest:
         """Allocate a Control request id or validate explicit redelivery."""
 
@@ -241,6 +291,7 @@ class ControlPlane:
             effect_scope=effect_scope,
             trace_id=trace_id,
             request_id=request_id,
+            lease_token=lease_token,
         )
 
     async def mark_effect_request_dispatched(
@@ -252,6 +303,7 @@ class ControlPlane:
         tool_call_id: str,
         intent_digest: str,
         metadata: dict[str, Any] | None = None,
+        lease_token: str | None = None,
     ) -> EffectRequest:
         """Persist DISPATCHED and the ToolExecution link before a handler runs."""
 
@@ -262,6 +314,7 @@ class ControlPlane:
             tool_call_id=tool_call_id,
             intent_digest=intent_digest,
             metadata=metadata,
+            lease_token=lease_token,
         )
 
     async def complete_effect_request(
@@ -570,7 +623,7 @@ class ControlPlane:
         session = preview.session
         node = session.nodes[admission.snapshot.node_key]
         if admission.status is EpisodeAdmissionStatus.DUPLICATE:
-            attempt = node.latest_attempt()
+            attempt = next((item for item in node.attempts if item.id == admission.attempt_id), None)
             if attempt is None or attempt.committed_gate_result is None:
                 raise RuntimeError(
                     "execution outcome was admitted without an atomic transition commit"
@@ -588,6 +641,7 @@ class ControlPlane:
             admission.snapshot,
             gate_result,
             expected_session_version=session.version,
+            expected_session_snapshot=session,
         )
         if committed.session.status is SessionStatus.FAILED:
             kind = RuntimeDecisionKind.FAIL

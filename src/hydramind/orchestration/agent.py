@@ -7,6 +7,7 @@ the control plane, and act on the resulting RuntimeDecision.
 
 from __future__ import annotations
 
+import uuid
 from functools import partial
 from typing import Any
 
@@ -46,6 +47,7 @@ from hydramind.orchestration.agent_invocation import (
     ReportBuilder,
     ToolProvider,
     default_report_builder,
+    execution_request_payload,
 )
 from hydramind.orchestration.agent_tools import (
     AgentToolExecutor,
@@ -55,6 +57,7 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutor,
 )
 from hydramind.orchestration.execution_harness import (
+    ExecutionEpisodeRequest,
     ExecutionHarnessDependencies,
     ExecutionHarnessFactory,
     ProviderExecutionHarnessRuntime,
@@ -64,6 +67,7 @@ from hydramind.orchestration.graph import WorkflowGraph
 from hydramind.orchestration.memory_context import MemoryContextRetriever
 from hydramind.orchestration.planning_contracts import (
     NodeExecutionMode,
+    resolve_node_execution_mode,
 )
 from hydramind.orchestration.prompts import PromptLibrary
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
@@ -262,96 +266,82 @@ class OrchestratorAgent:
             if recovered_turns:
                 session = await self._get_execution_session(session_id)
 
+            recoverable = await self._control.list_recoverable_node_executions(session_id)
             ready = self._graph.ready_nodes(session)
-            if not ready and session.orchestration is SessionOrchestration.AUTONOMOUS:
-                # ADR-0014 D5(a): an autonomous session never completes
-                # mechanically; the caller invokes the orchestrator.
+            if not recoverable and not ready and session.orchestration is SessionOrchestration.AUTONOMOUS:
                 return self._ready_set_empty(session)
-            if not ready:
-                # DAG exhausted while RUNNING (no pending gate, no failure): the
-                # orchestrator DECIDES no work remains and RECORDS session
-                # completion via control (ADR-0008). DAG readiness is a declared
-                # structural recipe (config), not a control-made decision.
+            if not recoverable and not ready:
                 proposal = self.session_completion_proposal(
                     session, self.declared_result_nodes(session.workflow_blueprint)
                 )
-                return await self._control.consume_session_transition_proposal(
-                    session_id,
-                    proposal,
-                )
+                return await self._control.consume_session_transition_proposal(session_id, proposal)
 
-            node_key = ready[0]
-            spec = self._workflow.node_spec(node_key)
-            trace_id = new_trace_id(session_id, node_key)
-            execution = await self._control.open_node_execution(
-                session_id,
-                node_key,
-                harness_id=self._execution_harness.name,
-                lease_mode=(
-                    ExecutionLeaseMode.LEASED
-                    if execution_owner is not None
-                    else ExecutionLeaseMode.NO_LEASE
-                ),
-                trace_id=trace_id,
+            if recoverable:
+                candidate = recoverable[0]
+                node_key = candidate.node_key
+                trace_id = candidate.trace_id
+                if trace_id is None:
+                    raise RuntimeError("recoverable actual execution has no original trace")
+            else:
+                node_key = ready[0]
+                trace_id = new_trace_id(session_id, node_key)
+            spec = session.workflow_blueprint.node_spec(node_key)
+            mode = resolve_node_execution_mode(spec.config)
+            prepared_request = await self._node_invoker.prepare_request(
+                session=session, node_key=node_key, trace_id=trace_id,
             )
-            lease_token: str | None = None
-            if execution_owner is not None:
-                leased = await self._control.grant_node_execution_lease(
-                    session_id,
-                    node_key,
-                    execution.id,
-                    owner=execution_owner,
-                    ttl_seconds=lease_ttl_seconds,
+            owner = execution_owner or f"local:{uuid.uuid4().hex}"
+            if recoverable:
+                execution = await self._control.resume_node_execution(
+                    session_id, candidate.id,
+                    request_payload=execution_request_payload(prepared_request),
+                    owner=owner, ttl_seconds=lease_ttl_seconds,
                 )
-                lease_token = leased.lease_token
-            try:
-                outcome = await self._execution.invoke_with_lease_heartbeat(
-                    partial(
-                        self._invoke_for_node,
-                        session=session,
-                        node_key=node_key,
-                        agent_role=spec.role,
-                        node_config=spec.config,
-                        execution_id=execution.id,
-                        trace_id=trace_id,
-                        lease_token=lease_token,
-                    ),
-                    session_id=session.id,
-                    execution_id=execution.id,
-                    lease_token=lease_token,
+            else:
+                execution = await self._control.open_node_execution(
+                    session_id, node_key, harness_id=self._execution_harness.name,
+                    lease_mode=(ExecutionLeaseMode.LEASED
+                                if execution_owner is not None or mode is NodeExecutionMode.SUBAGENT
+                                else ExecutionLeaseMode.NO_LEASE),
+                    trace_id=trace_id,
+                    request_payload=(execution_request_payload(prepared_request)
+                                     if mode is NodeExecutionMode.SUBAGENT else None),
+                    lease_owner=owner if mode is NodeExecutionMode.SUBAGENT else None,
                     lease_ttl_seconds=lease_ttl_seconds,
+                )
+                if execution_owner is not None and mode is not NodeExecutionMode.SUBAGENT:
+                    execution = await self._control.grant_node_execution_lease(
+                        session_id, node_key, execution.id, owner=execution_owner,
+                        ttl_seconds=lease_ttl_seconds,
+                    )
+            lease_token = execution.lease_token
+
+            try:
+                last_decision = await self._execution.invoke_with_lease_heartbeat(
+                    partial(self._invoke_and_commit,
+                        session=session, node_key=node_key, agent_role=spec.role,
+                        node_config=spec.config, execution_id=execution.id,
+                        trace_id=trace_id, lease_token=lease_token,
+                        prepared_request=prepared_request),
+                    session_id=session.id, execution_id=execution.id,
+                    lease_token=lease_token, lease_ttl_seconds=lease_ttl_seconds,
                     lease_heartbeat_interval_seconds=lease_heartbeat_interval_seconds,
                 )
-                last_decision = await self._control.consume_execution_outcome(
-                    session_id,
-                    outcome,
-                )
-            except Exception as exc:
-                # ADR-0015 D6: a runtime error (in the episode, or while Control
-                # admits and gates its outcome) is not an episode result. Control
-                # aborts the execution as lease expiry would (a no-op once the
-                # outcome committed), and the error propagates for the caller
-                # (or queue) to retry.
+            except BaseException as exc:
                 await self._execution.emit_trace(
                     ObservationEventKind.NODE_EXECUTION_FAILED,
-                    session_id=session_id,
-                    node_key=node_key,
-                    execution_id=execution.id,
-                    trace_id=trace_id,
-                    level="error",
-                    detail={
-                        "error": str(exc),
-                        "error_type": type(exc).__name__,
-                        "disposition": "aborted",
-                    },
+                    session_id=session_id, node_key=node_key, execution_id=execution.id,
+                    trace_id=trace_id, level="error",
+                    detail={"error": str(exc), "error_type": type(exc).__name__,
+                            "disposition": "interrupted"},
                 )
                 await self._control.abort_node_execution(
-                    session_id,
-                    execution.id,
-                    lease_token=lease_token,
+                    session_id, execution.id, lease_token=lease_token,
                     reason=f"{type(exc).__name__}: {exc}",
                 )
                 raise
+            if last_decision is None:
+                raise RuntimeError("execution completed without a Control decision")
             if last_decision.kind is not RuntimeDecisionKind.CONTINUE:
                 return last_decision
             if _decision_budget_near(session):
@@ -482,6 +472,20 @@ class OrchestratorAgent:
             result_nodes=result_nodes,
         )
 
+    async def _invoke_and_commit(
+        self, *, session: RuntimeSession, node_key: str, agent_role: str,
+        node_config: dict[str, Any], execution_id: str, trace_id: str,
+        lease_token: str | None, prepared_request: ExecutionEpisodeRequest,
+    ) -> RuntimeDecision:
+        outcome = await self._invoke_for_node(
+            session=session, node_key=node_key, agent_role=agent_role,
+            node_config=node_config, execution_id=execution_id, trace_id=trace_id,
+            lease_token=lease_token, prepared_request=prepared_request,
+        )
+        decision = await self._control.consume_execution_outcome(session.id, outcome)
+        await self._execution.emit_committed_agent_result(session.id, execution_id)
+        return decision
+
     async def _invoke_for_node(
         self,
         *,
@@ -492,6 +496,7 @@ class OrchestratorAgent:
         execution_id: str,
         trace_id: str,
         lease_token: str | None = None,
+        prepared_request: ExecutionEpisodeRequest | None = None,
     ) -> ExecutionEpisodeOutcome:
         await self._execution.emit_trace(
             ObservationEventKind.EXECUTION_HARNESS_SELECTED,
@@ -505,6 +510,7 @@ class OrchestratorAgent:
             session=session, node_key=node_key, agent_role=agent_role,
             node_config=node_config, execution_id=execution_id, trace_id=trace_id,
             harness=self._execution_harness, lease_token=lease_token,
+            prepared_request=prepared_request,
         )
 
 

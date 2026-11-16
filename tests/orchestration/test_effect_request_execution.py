@@ -388,6 +388,7 @@ async def test_explicit_failed_and_unknown_requests_fail_closed_without_handler(
         session.id,
         execution.id,
         tool_call_id=call.id,
+        lease_token=leased.lease_token,
         tool_name=call.name,
         round_no=1,
         arguments=call.arguments,
@@ -402,6 +403,7 @@ async def test_explicit_failed_and_unknown_requests_fail_closed_without_handler(
         request.request_id,
         execution_id=execution.id,
         tool_call_id=call.id,
+        lease_token=leased.lease_token,
         intent_digest=request.intent_digest,
     )
     assert leased.lease_expires_at is not None

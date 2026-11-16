@@ -26,6 +26,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     durable_interaction_id,
 )
+from hydramind.control.episode_contracts import ExecutionEpisodeResult
 from hydramind.control.interaction_state import InteractionStatus, TurnStatus
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.store import InMemorySessionStore
@@ -45,7 +46,6 @@ from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
     CollaborationExecutor,
 )
-from hydramind.orchestration.execution_harness import ExecutionEpisodeResult
 
 NODE_KEY = "collaborate"
 
@@ -119,7 +119,7 @@ def _blueprint(*, subagent: bool = False) -> WorkflowBlueprint:
         nodes=(
             WorkflowNodeSpec(
                 key=NODE_KEY,
-                role="coordinator",
+                role="m1" if subagent else "coordinator",
                 gate_policy=BUILTIN_NO_GATE_POLICY,
                 config={"execution_mode": "subagent"} if subagent else {
                     "execution_mode": "team", "mas_team": _team().model_dump(mode="json"),
@@ -209,35 +209,37 @@ async def _run_subagent(
         control=control,
         workflow=_blueprint(subagent=True),
     )
-    trace_id = f"trace-{worker_id}"
+    from hydramind.orchestration.agent_invocation import execution_request_payload
+    session = await control.service.get_session(session_id)
+    pending = await control.list_recoverable_node_executions(session_id)
+    trace_id = pending[0].trace_id if pending else f"trace-{worker_id}"
+    request = await agent._node_invoker.prepare_request(
+        session=session, node_key=NODE_KEY, trace_id=trace_id,
+    )
+    if pending:
+        execution = await control.resume_node_execution(
+            session_id, pending[0].id, request_payload=execution_request_payload(request),
+            owner=worker_id, ttl_seconds=1,
+        )
+        assert execution.episode_receipt is not None
+        return execution.episode_receipt.result
     execution = await control.open_node_execution(
-        session_id,
-        NODE_KEY,
-        harness_id=agent._execution_harness.name,
-        lease_mode=ExecutionLeaseMode.LEASED,
-        trace_id=trace_id,
+        session_id, NODE_KEY, harness_id=agent._execution_harness.name,
+        lease_mode=ExecutionLeaseMode.LEASED, trace_id=trace_id,
+        request_payload=execution_request_payload(request), lease_owner=worker_id,
+        lease_ttl_seconds=1,
     )
-    await control.grant_node_execution_lease(
-        session_id,
-        NODE_KEY,
-        execution.id,
-        owner=worker_id,
-        ttl_seconds=1,
+    request = request.model_copy(update={"trace": request.trace.model_copy(update={
+        "execution_id": execution.id,
+    })})
+    result = await agent._execution.invoke_subagent(
+        request=request, harness=agent._execution_harness, lease_token=execution.lease_token,
     )
-    return await agent._execution.invoke_subagent(
-        session_id=session_id,
-        node_key=NODE_KEY,
-        execution_id=execution.id,
-        assignment_id=execution.assignment_id,
-        trace_id=trace_id,
-        messages=[Message(role=MessageRole.USER, content="work")],
-        system="system",
-        tools=None,
-        role="m1",
-        harness_id=agent._execution_harness.name,
-        node_config={"execution_mode": "subagent"},
-        child_harness=agent._execution_harness,
+    await control.record_execution_receipt(
+        session_id, execution.id, request_payload=execution_request_payload(request),
+        trace=request.trace, result=result, lease_token=execution.lease_token,
     )
+    return result
 
 
 @pytest.mark.asyncio

@@ -140,12 +140,13 @@ async def test_same_main_chooses_members_and_rebuilds_from_control_without_repla
         assert assistant.reasoning_content == f"worker-round-{index}"
         assert assistant.tool_calls[0].id == result.tool_results[0].tool_call_id == f"call-{index}"
         assert json.loads(result.tool_results[0].content)["result"] == {"echo": index}
-    [interaction] = before.durable_interactions.values()
-    [turn] = interaction.turns
-    child = turn.admitted_outcome
+    assert before.durable_interactions == {}
+    actual = before.nodes["work"].latest_attempt()
+    child = actual.admitted_outcome
+    assert actual.episode_receipt is not None
     assert child is not None and child.harness_id == HydraMindExecutionHarness.name
-    assert interaction.interaction_kind == "subagent" and interaction.decisions == ()
-    assert turn.agent_id == chosen
+    assert child.execution_id == actual.id
+    assert actual.node_spec_snapshot.role == chosen
     assert child.report.output == {"text": worker_text}
     assert len(child.model_invocations) == tool_rounds + 1
     assert len(child.tool_evidence) == tool_rounds
@@ -164,10 +165,11 @@ async def test_same_main_chooses_members_and_rebuilds_from_control_without_repla
     ]
     for event in worker_events:
         detail = AgentTurnDetail.from_event_detail(event.detail)
-        assert event.actor == turn.agent_id
+        assert event.actor == chosen
         assert event.session_id == before.id and event.node_key == "work"
         assert event.execution_id == child.execution_id and event.trace_id == child.trace_id
-        assert detail.interaction_id == interaction.id and detail.turn_index == 0
+        assert detail.interaction_id is None and detail.turn_index is None
+        assert detail.assignment_id == actual.assignment_id
         assert detail.team_id is None and detail.topology is None
     assert AgentMessageSentDetail.from_event_detail(worker_events[-1].detail).content_preview == worker_text
     records = await memory.scan(MemoryScope.AGENT, chosen)
@@ -202,7 +204,7 @@ async def test_same_main_chooses_members_and_rebuilds_from_control_without_repla
     assert [fact.kind.value for fact in after.decisions] == ["plan", "revise", "complete"]
     assert all(fact.actor == "orchestrator" for fact in after.decisions)
     assert after.effect_requests == before.effect_requests
-    assert after.durable_interactions[interaction.id] == interaction
+    assert after.durable_interactions == {}
     assert all(len(node.attempts) == 1 for node in after.nodes.values())
     assert all(spec.config["execution_mode"] == "subagent" for spec in after.workflow_blueprint.nodes)
     assert calls == list(range(tool_rounds))
@@ -222,13 +224,8 @@ def _application_declared_child_delivery_gate():
 
     async def check(session, node, outcome):
         result = await base_gate(session, node, outcome)
-        is_child = any(
-            turn.attempt_id == outcome.execution_id
-            for interaction in session.durable_interactions.values()
-            for turn in interaction.turns
-        )
         if (
-            not is_child or outcome.proposed_transitions[0].kind.value != "complete"
+            outcome.proposed_transitions[0].kind.value != "complete"
             or "worker_result==ready" not in session.goal["constraints"]
         ):
             return result
@@ -259,7 +256,7 @@ def _application_declared_child_delivery_gate():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("resolution", ["redo", "replace", "fail_session"])
-async def test_explicit_application_gate_and_real_harness_reach_r5a_then_main_decides(
+async def test_explicit_application_delivery_gate_and_real_harness_reach_r3_then_main_decides(
     tmp_path, resolution,
 ):
     observer = ListObserver()
@@ -292,22 +289,21 @@ async def test_explicit_application_gate_and_real_harness_reach_r5a_then_main_de
     driver = await agent._agent_for_session(session.id)
     stop = await driver.run_session(session.id)
     assert stop.kind is RuntimeDecisionKind.AWAIT_GATE
-    assert stop.gate_route is GateRoute.EXECUTION_FAILED_AUTONOMOUS
+    assert stop.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
     before = await agent._control.service.get_session(session.id)
     assert before.status is SessionStatus.WAITING_GATE and before.decision_rounds_used == 1
-    [interaction] = before.durable_interactions.values()
-    [turn] = interaction.turns
-    assert turn.status.value == "pending"
-    assert turn.admitted_outcome.harness_id == HydraMindExecutionHarness.name
-    assert turn.admitted_outcome.report.output == {"text": "not ready"}
-    assert any(
-        fact.category is CheckCategory.DELIVERY and fact.status is CheckStatus.FAILED
-        for fact in turn.committed_gate_result.evaluator_results
-    )
+    assert before.durable_interactions == {}
+    actual = before.nodes["work"].latest_attempt()
+    assert actual.episode_receipt is not None
+    assert actual.admitted_outcome.harness_id == HydraMindExecutionHarness.name
+    assert actual.admitted_outcome.report.output == {"text": "not ready"}
     gate = before.nodes["work"].latest_gate()
-    assert gate.execution_failed and gate.result.subject.proposal.kind.value == "fail"
-    assert all(fact.status is CheckStatus.PASSED for fact in gate.result.evaluator_results)
-    assert not any(event.kind is ObservationEventKind.AGENT_MESSAGE_SENT for event in observer.events)
+    assert not gate.execution_failed and gate.result.subject.proposal.kind.value == "complete"
+    assert any(fact.category is CheckCategory.DELIVERY and fact.status is CheckStatus.FAILED
+               for fact in gate.result.evaluator_results)
+    # The actual Agent produced content; the message does not authorize delivery.
+    [message] = [event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]
+    assert message.detail["delivery_authorized"] is False
 
     refused_rounds = 0
     if resolution == "redo":
@@ -316,7 +312,7 @@ async def test_explicit_application_gate_and_real_harness_reach_r5a_then_main_de
         with pytest.raises(DecisionRefusedError):
             await agent._control.consume_orchestrator_decision(session.id, OrchestratorDecision(
                 round=reserved.decision_rounds_used,
-                trigger=OrchestratorDecisionTrigger.EXECUTION_FAILED,
+                trigger=OrchestratorDecisionTrigger.ACCEPTANCE_FAILED,
                 expected_base_digest=reserved.workflow_digest,
                 delta_digest=canonical_contract_digest({"resolution": "accept"}),
                 gate_id=gate.id, resolution=NodeResolution.ACCEPT,
@@ -329,23 +325,23 @@ async def test_explicit_application_gate_and_real_harness_reach_r5a_then_main_de
     after = await agent._control.service.get_session(session.id)
     assert final.kind is (RuntimeDecisionKind.FAIL if resolution == "fail_session" else RuntimeDecisionKind.COMPLETE)
     assert after.decisions[1].resolution.value == resolution
-    assert after.decisions[1].route is GateRoute.EXECUTION_FAILED_AUTONOMOUS
-    assert after.decisions[1].trigger.value == "execution_failed"
+    assert after.decisions[1].route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
+    assert after.decisions[1].trigger.value == "acceptance_failed"
     assert after.decision_rounds_used == (2 if resolution == "fail_session" else 3) + refused_rounds
     assert after.decisions[1].round == 2 + refused_rounds
     main_input = json.loads(provider.invocations[2]["messages"][0].content)
-    assert main_input["decision"]["trigger"] == "execution_failed"
+    assert main_input["decision"]["trigger"] == "acceptance_failed"
     assert "declared_exact_output_differs" in json.dumps(main_input["node_facts"])
-    assert "not ready" not in json.dumps(main_input["node_facts"])
-    assert after.durable_interactions[interaction.id] == interaction
+    assert "not ready" in json.dumps(main_input["node_facts"])
+    assert after.durable_interactions == {}
     assert not any(event.kind is ObservationEventKind.AGENT_HANDOFF for event in observer.events)
     if resolution != "fail_session":
         assert after.status is SessionStatus.COMPLETED
         assert after.nodes[result_key].latest_attempt().output == {"text": "ready"}
-        assert len([event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]) == 1
+        assert len([event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]) == 2
     else:
         assert after.status is SessionStatus.FAILED
-        assert len(provider.invocations) == 3 and len(after.durable_interactions) == 1
+        assert len(provider.invocations) == 3 and len(after.durable_interactions) == 0
 
 
 @pytest.mark.asyncio
@@ -376,18 +372,18 @@ async def test_parent_commit_crash_reuses_child_without_reemitting_agent_memory(
     with pytest.raises(RuntimeError, match="parent-commit-crash-8412"):
         await first.run_session(session.id)
     before = await first._control.service.get_session(session.id)
-    assert before.nodes["work"].latest_attempt().status.value == "aborted"
-    [interaction] = before.durable_interactions.values()
-    [child] = interaction.turns
-    assert child.status.value == "completed"
+    actual = before.nodes["work"].latest_attempt()
+    assert actual.status.value == "running" and actual.lease_token is None
+    assert actual.episode_receipt is not None and actual.admitted_outcome is None
+    assert before.durable_interactions == {}
     assert calls == [91] and len(before.effect_requests) == 1
     first_events = [event for event in observer.events if event.kind in {
         ObservationEventKind.AGENT_TURN_STARTED,
         ObservationEventKind.AGENT_TURN_COMPLETED,
         ObservationEventKind.AGENT_MESSAGE_SENT,
     }]
-    assert len(first_events) == 3
-    [entry] = await memory.scan(MemoryScope.AGENT, "worker-a")
+    assert len(first_events) == 1
+    assert await memory.scan(MemoryScope.AGENT, "worker-a") == []
 
     rebuilt_provider = MockProvider(scripted=[ScriptedTurn(content=(
         '{"complete":true,"result_nodes":["work"]}'
@@ -397,15 +393,19 @@ async def test_parent_commit_crash_reuses_child_without_reemitting_agent_memory(
     assert result.kind is RuntimeDecisionKind.COMPLETE
     after = await rebuilt._control.service.get_session(session.id)
     assert after.nodes["work"].assignment_id == before.nodes["work"].assignment_id
-    assert [attempt.status.value for attempt in after.nodes["work"].attempts] == ["aborted", "succeeded"]
-    assert after.durable_interactions[interaction.id] == interaction
+    assert [attempt.status.value for attempt in after.nodes["work"].attempts] == ["succeeded"]
+    assert after.nodes["work"].latest_attempt().id == actual.id
+    assert after.durable_interactions == {}
     assert after.effect_requests == before.effect_requests and calls == [91]
     assert [call["role"] for call in rebuilt_provider.invocations] == ["planner"]
     assert [event for event in observer.events if event.kind in {
         ObservationEventKind.AGENT_TURN_STARTED,
         ObservationEventKind.AGENT_TURN_COMPLETED,
         ObservationEventKind.AGENT_MESSAGE_SENT,
-    }] == first_events
+    }][:1] == first_events
+    assert len([event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]) == 1
+    [entry] = await memory.scan(MemoryScope.AGENT, "worker-a")
+    await rebuilt.run_session(session.id)
     assert await memory.scan(MemoryScope.AGENT, "worker-a") == [entry]
 
 
@@ -429,11 +429,12 @@ async def test_subagent_observation_is_the_committed_canonical_message(tmp_path,
     session = await agent.start_goal(GoalSpec(objective="Preserve accepted child content in observations"))
     assert (await agent.run_session(session.id)).kind is RuntimeDecisionKind.COMPLETE
     after = await agent._control.service.get_session(session.id)
-    [interaction] = after.durable_interactions.values()
-    [message] = interaction.messages
+    from hydramind.control.episode_contracts import episode_result_content
+    assert after.durable_interactions == {}
+    outcome = after.nodes["work"].latest_attempt().admitted_outcome
     [event] = [event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]
     [record] = await memory.scan(MemoryScope.AGENT, "worker-a")
-    assert message.content == canonical
+    assert episode_result_content(outcome) == canonical
     assert AgentMessageSentDetail.from_event_detail(event.detail).content_preview == canonical
     assert record.value["content_preview"] == canonical
     assert record.origin.kind is MemoryOriginKind.OBSERVATION_MESSAGE

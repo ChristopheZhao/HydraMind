@@ -20,6 +20,7 @@ from hydramind.control import (
     RuntimeSession,
     SessionOrchestration,
     ToolExecution,
+    ToolExecutionStatus,
     WorkflowBlueprint,
     WorkflowRevision,
 )
@@ -118,7 +119,9 @@ async def _legacy_snapshot(*, running=True, interaction=False, turn=False, effec
         session.effect_requests[request.request_id] = request
         if effect is not EffectRequestStatus.PREPARED:
             parent.tool_executions.append(ToolExecution(effect_request_id=request.request_id,
-                node_key="work", execution_id=parent.id, tool_call_id="call-1", tool_name="test.read"))
+                node_key="work", execution_id=parent.id, tool_call_id="call-1", tool_name="test.read",
+                trace_id=request.trace_id, metadata={"intent_digest": request.intent_digest},
+                status=ToolExecutionStatus.UNKNOWN if effect is EffectRequestStatus.UNKNOWN else ToolExecutionStatus.STARTED))
     store = RecordingStore()
     await store.put(session)
     return goal_session_service(store), store, session.id, iid
@@ -196,6 +199,7 @@ async def test_dispatched_old_effect_can_record_its_exact_historical_completion(
     final = await service.get_session(sid)
     assert len(final.effect_requests) == 1 and len(final.nodes["work"].attempts) == 1
     assert final.nodes["work"].latest_attempt().tool_executions[0].status.value == "succeeded"
+    assert final.nodes["work"].latest_attempt().node_spec_snapshot is None
     assert store.puts == 2
 
 
@@ -284,3 +288,65 @@ async def test_direct_team_executor_never_constructs_a_hub_or_invokes_a_provider
         await executor.invoke(request)
     assert events == [] and provider.invocations == []
     assert (await service.get_session(sid)).model_dump_json() == before and store.puts == puts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attack", [
+    "missing_ledger", "ambiguous_ledger", "wrong_node", "wrong_assignment", "wrong_trace",
+    "wrong_round", "wrong_name", "wrong_intent", "wrong_execution", "wrong_status",
+])
+async def test_historical_callback_requires_unique_exact_original_ledger_without_snapshot(attack):
+    from hydramind.control.effect_requests import EffectRequestError
+
+    service, store, sid, _ = await _legacy_snapshot(effect=EffectRequestStatus.DISPATCHED)
+    original = store._sessions[sid].nodes["work"].latest_attempt()
+    assert original.node_spec_snapshot is None
+    tool = original.tool_executions[0]
+    if attack == "missing_ledger":
+        original.tool_executions.clear()
+    elif attack == "ambiguous_ledger":
+        original.tool_executions.append(tool.model_copy(deep=True))
+    elif attack == "wrong_assignment":
+        original.assignment_id = "different-original-task"
+    elif attack == "wrong_intent":
+        tool.metadata["intent_digest"] = "sha256:" + "b" * 64
+    elif attack == "wrong_status":
+        tool.status = ToolExecutionStatus.UNKNOWN
+    else:
+        field, value = {
+            "wrong_node": ("node_key", "foreign-node"),
+            "wrong_trace": ("trace_id", "foreign-trace"),
+            "wrong_round": ("round_no", 7),
+            "wrong_name": ("tool_name", "other.tool"),
+            "wrong_execution": ("execution_id", "foreign-execution"),
+        }[attack]
+        setattr(tool, field, value)
+    before = (await service.get_session(sid)).model_dump_json()
+    with pytest.raises(EffectRequestError):
+        await service.complete_effect_request(sid, "old-effect", execution_id="old-parent", tool_call_id="call-1",
+                                              intent_digest="sha256:" + "a" * 64,
+                                              is_error=False, result_content="must not be admitted")
+    assert (await service.get_session(sid)).model_dump_json() == before
+    assert store.puts == 1
+
+
+@pytest.mark.asyncio
+async def test_explicit_closed_legacy_read_preserves_original_scope_without_snapshot():
+    from hydramind.control.effect_requests import effect_intent_digest
+
+    service, store, sid, _ = await _legacy_snapshot(effect=EffectRequestStatus.DISPATCHED)
+    record = store._sessions[sid]
+    request = record.effect_requests["old-effect"]
+    request.intent_digest = effect_intent_digest(request.tool_name, {}, request.effect_scope)
+    owner = record.nodes["work"].latest_attempt()
+    owner.tool_executions[0].metadata["intent_digest"] = request.intent_digest
+    assert owner.node_spec_snapshot is None
+    before = record.model_dump_json()
+    read = await service.prepare_effect_request(
+        sid, "old-parent", request_id=request.request_id, tool_call_id="redelivery", tool_name=request.tool_name,
+        round_no=3, arguments={}, effect_scope=request.effect_scope,
+    )
+    assert read.status is EffectRequestStatus.DISPATCHED
+    assert read.execution_id == "old-parent"
+    assert (await service.get_session(sid)).model_dump_json() == before
+    assert store.puts == 1

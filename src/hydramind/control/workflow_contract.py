@@ -130,6 +130,8 @@ def _validate_node_config(node: WorkflowNodeSpec) -> None:
     elif mode is NodeExecutionMode.TEAM:
         raise WorkflowAdmissionError(f"node {node.key!r} execution_mode='team' requires mas_team")
     if agent is not None:
+        if agent.role != node.role:
+            raise WorkflowAdmissionError(f"agent {agent.id!r} role must match node {node.key!r} role")
         _require_tools_within_node(agent.tools, tools, owner=f"agent {agent.id!r}")
 
     raw_contract = config.get("task_contract")

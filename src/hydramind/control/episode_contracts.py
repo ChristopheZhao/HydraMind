@@ -12,7 +12,9 @@ import json
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from hydramind.harness.base import InvocationResult
 
 
 class VerifierProofStatus(StrEnum):
@@ -181,6 +183,52 @@ class ToolCallEvidence(BaseModel):
     effect_request_id: str | None = None
 
 
+
+class AgentExecutionTrace(BaseModel):
+    """Observation coordinates for the actual Agent execution."""
+
+    model_config = ConfigDict(frozen=True)
+    trace_id: str
+    session_id: str = ""
+    node_key: str | None = None
+    execution_id: str | None = None
+    assignment_id: str | None = None
+
+
+class ExecutionEpisodeResult(BaseModel):
+    """Raw Agent output and actual invocation/tool evidence; no transition."""
+
+    model_config = ConfigDict(frozen=True)
+    invocation: InvocationResult
+    harness_id: str
+    model_invocations: tuple[ModelInvocationEvidence, ...] = ()
+    tool_evidence: tuple[ToolCallEvidence, ...] = ()
+    tool_permission_violations: tuple[ToolPermissionViolation, ...] = ()
+    trace_event_refs: tuple[str, ...] = ()
+
+
+class ExecutionReceipt(BaseModel):
+    """Immutable Harness result, without completion authority or lifecycle."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    request_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    trace: AgentExecutionTrace
+    capture_lease_token: str = Field(min_length=1)
+    result: ExecutionEpisodeResult
+
+    @field_validator("result")
+    @classmethod
+    def _without_debug_payload(cls, value: ExecutionEpisodeResult) -> ExecutionEpisodeResult:
+        sanitized = value.model_copy(update={
+            "invocation": value.invocation.model_copy(update={"raw": {}}),
+        })
+        return sanitized.model_copy(deep=True)
+
+    def canonical_digest(self) -> str:
+        serialized = json.dumps(self.model_dump(mode="json"), allow_nan=False,
+                                ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        return f"sha256:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}"
+
 class ProposedTransitionKind(StrEnum):
     """Typed control transition the Harness proposes, but never authorizes."""
 
@@ -280,6 +328,7 @@ class ExecutionEpisodeOutcome(BaseModel):
     trace_id: str = Field(min_length=1)
     harness_id: str = Field(min_length=1)
     lease_token: str | None = None
+    source_receipt_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     report: AgentReport
     failure: FailureCategory = FailureCategory.NONE
     final_result: str | None = None
@@ -309,11 +358,26 @@ class ExecutionEpisodeOutcome(BaseModel):
         return f"sha256:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}"
 
 
+def episode_result_content(outcome: ExecutionEpisodeOutcome) -> str:
+    """Project full canonical content from the final authoritative outcome."""
+
+    if outcome.final_result is not None:
+        return outcome.final_result
+    text = outcome.report.output.get("text")
+    if isinstance(text, str):
+        return text
+    return json.dumps(outcome.report.output, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+
+
 __all__ = [
+    "AgentExecutionTrace",
     "AgentReport",
     "ArtifactVerificationEvidence",
     "CommittedNodeTransitionRef",
     "ExecutionEpisodeOutcome",
+    "ExecutionEpisodeResult",
+    "ExecutionReceipt",
     "FailureCategory",
     "FeedbackRecord",
     "ModelInvocationEvidence",
@@ -327,4 +391,5 @@ __all__ = [
     "ToolPermissionViolation",
     "VerifierProofStatus",
     "VerifierResult",
+    "episode_result_content",
 ]

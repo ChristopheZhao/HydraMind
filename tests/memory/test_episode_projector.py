@@ -35,8 +35,8 @@ def _agent_event(
         kind=kind,
         session_id="sess-1",
         node_key="collaborate",
-        trace_id="trace-1",
-        execution_id="exec-1",
+        trace_id=f"trace-agent-{turn_index}",
+        execution_id=f"exec-agent-{turn_index}",
         actor=actor,
         detail={"turn_index": turn_index, "interaction_id": "interaction-exec-1"},
     )
@@ -98,6 +98,20 @@ def test_episode_summary_recovers_who_acted_next() -> None:
     assert summary["agent_turn_counts"] == {"reviewer": 3, "writer": 5}
     # Still compact: no raw trajectory.
     assert "events" not in summary
+
+
+def test_episode_summary_deduplicates_same_actual_execution_kind() -> None:
+    started = _agent_event(ObservationEventKind.AGENT_TURN_STARTED, "writer", 0)
+    redelivery = started.model_copy(update={"event_id": "separate-transport-delivery"})
+    completed = _agent_event(ObservationEventKind.AGENT_TURN_COMPLETED, "writer", 0)
+    summary = build_episode_summary([started, redelivery, completed])
+
+    assert summary["agent_turn_counts"] == {"writer": 2}
+    assert summary["agent_turns"] == [
+        {"execution_id": started.execution_id, "agent_id": "writer", "kind": started.kind.value},
+        {"execution_id": completed.execution_id, "agent_id": "writer", "kind": completed.kind.value},
+    ]
+    assert summary["event_count"] == 3
 
 
 @pytest.mark.asyncio

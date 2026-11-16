@@ -225,6 +225,7 @@ async def _leased_execution_with_dispatched_effect(service: SessionService) -> t
         round_no=1,
         arguments={"url": "https://example.test/a"},
         effect_scope=_scope(),
+        lease_token="lease-1",
     )
     await service.mark_effect_request_dispatched(
         session.id,
@@ -232,6 +233,7 @@ async def _leased_execution_with_dispatched_effect(service: SessionService) -> t
         execution_id=execution.id,
         tool_call_id="call-1",
         intent_digest=request.intent_digest,
+        lease_token="lease-1",
     )
     return session.id, execution.id, request.request_id
 

@@ -245,7 +245,7 @@ async def test_evaluator_exception_leaves_no_gate_record_and_no_transition(
     before = (await service.get_session(created.id)).model_dump(mode="json")
     outcome = _outcome(created.id).model_copy(update={"execution_id": execution.id})
     outcome = outcome.model_copy(
-        update={"report": outcome.report.model_copy(update={"execution_id": execution.id})}
+        update={"report": outcome.report.model_copy(update={"execution_id": execution.id, "agent_id": "test"})}
     )
 
     with pytest.raises(error, match=match):

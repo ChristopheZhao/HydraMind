@@ -6,6 +6,11 @@ import json
 from typing import Any
 
 from hydramind.control.models import RuntimeSession, WorkflowBlueprint
+from hydramind.control.session_execution import (
+    committed_execution_facts,
+    validate_execution_snapshot,
+)
+from hydramind.control.states import NodeStatus
 from hydramind.orchestration.builtin_prompts import render_default_node_prompt
 from hydramind.orchestration.memory_context import (
     MemoryContext,
@@ -130,9 +135,14 @@ def upstream_context(
     for key in ordered:
         node = session.nodes.get(key)
         latest = node.latest_attempt() if node is not None else None
+        if latest is not None and node is not None and node.status is NodeStatus.COMPLETED:
+            validate_execution_snapshot(session, latest, require_current=True)
         nodes[key] = {
             "status": node.status.value if node is not None else "missing",
-            "output": dict(latest.output) if latest is not None else {},
+            "output": (dict(committed_execution_facts(session, latest.id,
+                require_authorized=True).report.persisted_output())
+                if latest is not None and node is not None
+                and node.status is NodeStatus.COMPLETED else {}),
         }
     return {"nodes": nodes} if nodes else {}
 

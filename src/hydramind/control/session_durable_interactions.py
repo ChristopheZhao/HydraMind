@@ -38,6 +38,7 @@ from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
     FailureCategory,
     ProposedTransitionKind,
+    episode_result_content,
 )
 from hydramind.control.execution_authority import require_node_execution_authority
 from hydramind.control.gate_contracts import (
@@ -974,17 +975,7 @@ def child_result_content(outcome: ExecutionEpisodeOutcome) -> str:
     (Orchestration parses it before the commit, Control re-parses it inside).
     """
 
-    if outcome.final_result is not None:
-        return outcome.final_result
-    text = outcome.report.output.get("text")
-    if isinstance(text, str):
-        return text
-    return json.dumps(
-        outcome.report.output,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    return episode_result_content(outcome)
 
 
 def _require(session: RuntimeSession, interaction_id: str) -> DurableInteraction:

@@ -18,7 +18,7 @@ from hydramind.control import (
     WorkflowNodeSpec,
     WorkflowRevision,
 )
-from hydramind.control.episode_contracts import ModelInvocationEvidence
+from hydramind.control.episode_contracts import ExecutionEpisodeResult, ModelInvocationEvidence
 from hydramind.control.gate_routes import gate_route
 from hydramind.control.session_service import InvalidTransitionError
 from hydramind.control.states import SessionOrchestration
@@ -27,7 +27,6 @@ from hydramind.harness import StopReason, ToolCall
 from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration import OrchestratorAgent
 from hydramind.orchestration.execution_harness import (
-    ExecutionEpisodeResult,
     HydraMindExecutionHarness,
 )
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -42,7 +41,7 @@ def _gate():
 
 
 def _workflow(mode):
-    config = {"execution_mode": mode}
+    config = {"execution_mode": mode, "tools": ["test.echo"]}
     if mode == "team":
         config["mas_team"] = TeamSpec(
             id="permission", members=(AgentSpec(id="worker", role="worker"),),
@@ -111,7 +110,7 @@ async def test_unauthorized_batch_is_a_legality_fact(mode, boundary):
     assert parent.admitted_outcome is not None and parent.committed_gate_result is not None
     assert gate_route(parent.committed_gate_result, stored.orchestration) is GateRoute.LEGALITY_FAILED
     origin = parent.admitted_outcome
-    if mode != "direct":
+    if mode == "team":
         child = next(iter(stored.durable_interactions.values())).turns[0]
         assert gate_route(child.committed_gate_result, stored.orchestration) is GateRoute.LEGALITY_FAILED
         origin = child.admitted_outcome
@@ -146,7 +145,7 @@ async def test_prior_effects_survive_rejected_last_round_with_repeated_call_id(m
     assert executed == [1] and len(stored.effect_requests) == 1
     assert len(provider.invocations) == 2
     origin = stored.nodes["work"].latest_attempt().admitted_outcome
-    if mode != "direct":
+    if mode == "team":
         origin = next(iter(stored.durable_interactions.values())).turns[0].admitted_outcome
     assert len(origin.model_invocations) == 2
     assert len(origin.tool_evidence) == 1
@@ -159,6 +158,12 @@ async def test_prior_effects_survive_rejected_last_round_with_repeated_call_id(m
 class _CrashAfterChildCommit(ControlPlane):
     crash = True
     error = RuntimeError("parent disappeared after child commit")
+
+    async def record_execution_receipt(self, *args, **kwargs):
+        result = await super().record_execution_receipt(*args, **kwargs)
+        if self.crash:
+            raise self.error
+        return result
 
     async def consume_child_execution_outcome(self, *args, **kwargs):
         result = await super().consume_child_execution_outcome(*args, **kwargs)
@@ -184,6 +189,35 @@ async def test_child_legality_survives_parent_crash_without_reexecuting(mode, ta
         await agent.run_session(session.id)
     assert raised.value is control.error
     before = await service.get_session(session.id)
+    if mode == "subagent":
+        actual = before.nodes["work"].latest_attempt()
+        assert actual.episode_receipt.result.tool_permission_violations
+        assert actual.admitted_outcome is None and before.durable_interactions == {}
+        if tamper == "digest":
+            actual.episode_receipt_digest = "sha256:" + "0" * 64
+        elif tamper == "parent":
+            actual.episode_receipt = actual.episode_receipt.model_copy(update={
+                "trace": actual.episode_receipt.trace.model_copy(update={"execution_id": "another-task-attempt"})})
+        if tamper is not None:
+            await store.put(before)
+        control.crash = False
+        next_provider = MockProvider(scripted=[ScriptedTurn(content="must not run")])
+        rebuilt = OrchestratorAgent(next_provider, control, workflow,
+                                    tool_provider=tools, tool_runner=tools)
+        if tamper is not None:
+            untouched = (await service.get_session(session.id)).model_dump_json()
+            with pytest.raises(RuntimeError):
+                await rebuilt.run_session(session.id)
+            assert (await service.get_session(session.id)).model_dump_json() == untouched
+        else:
+            await rebuilt.run_session(session.id)
+            after = await service.get_session(session.id)
+            assert after.status is SessionStatus.FAILED
+            assert len(after.nodes["work"].attempts) == 1
+            assert gate_route(after.nodes["work"].latest_attempt().committed_gate_result,
+                              after.orchestration) is GateRoute.LEGALITY_FAILED
+        assert next_provider.invocations == [] and executed == []
+        return
     child = next(iter(before.durable_interactions.values())).turns[0]
     assert child.admitted_outcome is not None
     assert gate_route(child.committed_gate_result, before.orchestration) is GateRoute.LEGALITY_FAILED
@@ -282,7 +316,8 @@ async def test_revised_node_does_not_inherit_another_task_child_violation():
         await agent.run_session(session.id)
     assert raised.value is control.error
     before = await service.get_session(session.id)
-    child = next(iter(before.durable_interactions.values())).turns[0]
+    child = before.nodes["work"].latest_attempt()
+    assert child.episode_receipt is not None and before.durable_interactions == {}
     revised = _workflow("direct")
     await service.apply_workflow_revision(session.id, WorkflowRevision(
         expected_base_digest=before.workflow_digest, revised_blueprint=revised,
@@ -293,7 +328,8 @@ async def test_revised_node_does_not_inherit_another_task_child_violation():
     await rebuilt.run_session(session.id)
     after = await service.get_session(session.id)
     assert after.status is SessionStatus.COMPLETED and len(provider.invocations) == 1
-    assert next(iter(after.durable_interactions.values())).turns[0] == child
+    assert after.durable_interactions == {}
+    assert after.nodes["work"].attempts[0].episode_receipt == child.episode_receipt
     first, second = after.nodes["work"].attempts
     assert first.node_spec_digest != second.node_spec_digest
 

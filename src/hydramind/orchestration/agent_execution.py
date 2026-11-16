@@ -7,22 +7,31 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from hydramind.control.control_plane import ControlPlane
-from hydramind.control.episode_contracts import ExecutionEpisodeOutcome, ModelInvocationEvidence
+from hydramind.control.episode_contracts import (
+    AgentExecutionTrace,
+    ExecutionEpisodeOutcome,
+    ExecutionEpisodeResult,
+    episode_result_content,
+)
 from hydramind.control.interaction_state import (
     DurableInteractionKind,
-    durable_interaction_id,
 )
 from hydramind.control.session_durable_interactions import child_result_content
+from hydramind.control.session_execution import (
+    ExecutionLeaseError,
+    agent_execution_observation_facts,
+    assert_node_agent_execution_claim,
+    validate_execution_request,
+)
 from hydramind.harness.base import (
     InvocationResult,
     Message,
     MessageRole,
     ModelHint,
     StopReason,
-    ToolSpec,
     Usage,
 )
 from hydramind.harness.provider import ModelProvider
@@ -37,10 +46,8 @@ from hydramind.observability.event_details import AgentMessageSentDetail, AgentT
 from hydramind.orchestration.agent_tools import AgentToolExecutor, ToolRunner
 from hydramind.orchestration.coordination_projection import DecisionProjection
 from hydramind.orchestration.execution_harness import (
-    AgentExecutionTrace,
     ChildExecutionRefusedError,
     ExecutionEpisodeRequest,
-    ExecutionEpisodeResult,
     ExecutionHarness,
     SubagentContext,
     SubagentSpawnRequest,
@@ -53,7 +60,7 @@ from hydramind.orchestration.node_episode import (
 )
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 
-NodeInvocation = Callable[[], Awaitable[ExecutionEpisodeOutcome]]
+_T = TypeVar("_T")
 ChildInvocation = Callable[
     [],
     Coroutine[Any, Any, ExecutionEpisodeOutcome],
@@ -76,14 +83,14 @@ class AgentExecutionRuntime:
 
     async def invoke_with_lease_heartbeat(
         self,
-        invoke_node: NodeInvocation,
+        invoke_node: Callable[[], Awaitable[_T]],
         *,
         session_id: str,
         execution_id: str,
         lease_token: str | None,
         lease_ttl_seconds: int,
         lease_heartbeat_interval_seconds: float | None,
-    ) -> ExecutionEpisodeOutcome:
+    ) -> _T:
         if lease_token is None:
             return await invoke_node()
         stop = asyncio.Event()
@@ -100,10 +107,27 @@ class AgentExecutionRuntime:
                 stop=stop,
             )
         )
-        try:
+        async def run_invocation() -> _T:
             return await invoke_node()
+
+        invocation_task = asyncio.create_task(run_invocation())
+        try:
+            done, _ = await asyncio.wait(
+                {invocation_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if heartbeat_task in done:
+                await heartbeat_task
+                # A valid final put may release the claim before its observers return.
+                return await invocation_task
+            return await invocation_task
         finally:
             stop.set()
+            if not invocation_task.done():
+                invocation_task.cancel()
+                try:
+                    await invocation_task
+                except asyncio.CancelledError:
+                    pass
             await heartbeat_task
 
     async def _heartbeat_execution_lease_until_stopped(
@@ -121,69 +145,95 @@ class AgentExecutionRuntime:
                 await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
                 return
             except TimeoutError:
-                await self.control.heartbeat_node_execution_lease(
-                    session_id,
-                    execution_id,
-                    lease_token=lease_token,
-                    ttl_seconds=ttl_seconds,
-                )
+                try:
+                    await self.control.heartbeat_node_execution_lease(
+                        session_id, execution_id, lease_token=lease_token,
+                        ttl_seconds=ttl_seconds,
+                    )
+                except ExecutionLeaseError:
+                    session = await self.control.service.get_session(session_id)
+                    attempt = next((item for node in session.nodes.values()
+                                    for item in node.attempts if item.id == execution_id), None)
+                    if (attempt is None or attempt.lease_token is not None
+                            or attempt.admitted_outcome is None
+                            or attempt.admitted_outcome.lease_token != lease_token):
+                        raise
+                    await self.control.get_node_execution_result(
+                        session_id, execution_id, require_authorized=False,
+                    )
+                    return
+
 
     async def invoke_subagent(
-        self,
-        *,
-        session_id: str,
-        node_key: str,
-        execution_id: str,
-        assignment_id: str,
-        trace_id: str,
-        messages: list[Message],
-        system: str,
-        tools: list[ToolSpec] | None,
-        role: str,
-        harness_id: str,
-        node_config: dict[str, Any],
-        child_harness: ExecutionHarness,
+        self, *, request: ExecutionEpisodeRequest, harness: ExecutionHarness, lease_token: str,
     ) -> ExecutionEpisodeResult:
-        del harness_id
-        seed_messages = tuple(_with_speaker_name(message, role) for message in messages)
+        trace = request.trace
+        if trace.execution_id is None or trace.node_key is None:
+            raise RuntimeError("actual Agent execution must be admitted before spawn")
         spawn_request = SubagentSpawnRequest(
-            role=role,
-            instructions=system,
-            tools=tuple(tools or ()),
-            parent_context=SubagentContext(
-                seed_messages=seed_messages,
-                metadata={"session_id": session_id, "node_key": node_key},
+            role=request.agent.role, instructions=request.agent.instructions,
+            tools=request.tools, parent_context=SubagentContext(
+                seed_messages=request.messages,
+                metadata={"session_id": trace.session_id, "node_key": trace.node_key},
             ),
         )
-        child_trace_id = f"{trace_id}:child:0:{role}"
-        outcome = await self.invoke_child_episode(
-            session_id=session_id,
-            node_key=node_key,
-            parent_execution_id=execution_id,
-            node_config=node_config,
-            interaction_id=durable_interaction_id(session_id, node_key, assignment_id),
-            interaction_kind="subagent",
-            turn_index=0,
-            actor_id=role,
-            spawn_request=spawn_request,
-            child_trace_id=child_trace_id,
-            child_harness=child_harness,
+        session = await self.control.service.get_session(trace.session_id)
+        attempt = next(item for item in session.nodes[trace.node_key].attempts
+                       if item.id == trace.execution_id)
+        validate_execution_request(
+            session, attempt, request.model_dump(mode="json", exclude={"trace", "execute_tools"}),
         )
-        invocation = invocation_from_child_outcome(
-            outcome, provider_id=self.provider.name, subagent_id=outcome.execution_id,
+        if (attempt.harness_id != harness.name or attempt.trace_id != trace.trace_id
+                or trace.session_id != session.id or trace.node_key != attempt.node_key
+                or trace.execution_id != attempt.id or trace.assignment_id != attempt.assignment_id):
+            raise RuntimeError("selected Harness or trace conflicts with actual execution")
+        assert_node_agent_execution_claim(session, attempt, lease_token=lease_token)
+        detail = AgentTurnDetail(role=request.agent.role,
+                                 assignment_id=attempt.assignment_id)
+        await self.emit_trace(
+            ObservationEventKind.AGENT_TURN_STARTED,
+            session_id=trace.session_id, node_key=trace.node_key,
+            execution_id=trace.execution_id, trace_id=trace.trace_id,
+            actor=request.agent.id, detail=detail.model_dump(mode="json", exclude_none=True),
         )
-        # Preserve the existing parent aggregate projection. Actual per-call/tool
-        # evidence belongs to the durably committed child occurrence, not this
-        # parent's effect ledger; trace refs retain the link to that occurrence.
-        return ExecutionEpisodeResult(
-            invocation=invocation, harness_id=outcome.harness_id,
-            model_invocations=(ModelInvocationEvidence(
-                model_id=invocation.model_id, round_no=0,
-                input_tokens=invocation.usage.input_tokens,
-                output_tokens=invocation.usage.output_tokens,
-                stop_reason=invocation.stop_reason.value, trace_id=trace_id,
-            ),),
-            trace_event_refs=outcome.trace_event_refs,
+        await self.subagent_spawner.spawn(spawn_request, child_id=trace.execution_id,
+                                         harness_name=harness.name)
+        result = await harness.run_episode(request)
+        return result.model_copy(update={
+            "invocation": result.invocation.model_copy(update={"subagent_id": trace.execution_id}),
+        })
+
+    async def emit_committed_agent_result(self, session_id: str, execution_id: str) -> None:
+        session = await self.control.service.get_session(session_id)
+        attempt = next(item for node in session.nodes.values() for item in node.attempts
+                       if item.id == execution_id)
+        if attempt.episode_receipt is None:
+            return
+        facts = agent_execution_observation_facts(session, execution_id)
+        if facts is None:
+            return
+        outcome, delivery_authorized = facts
+        spec = attempt.node_spec_snapshot
+        if spec is None:
+            raise RuntimeError("committed actual execution lost its original node specification")
+        configured = spec.config.get("mas_agent")
+        actor = AgentSpec.model_validate(configured).id if configured is not None else spec.role
+        detail = AgentTurnDetail(
+            role=spec.role, assignment_id=attempt.assignment_id,
+            delivery_authorized=delivery_authorized,
+        ).model_dump(mode="json", exclude_none=True)
+        await self.emit_trace(
+            ObservationEventKind.AGENT_TURN_COMPLETED, session_id=session_id,
+            node_key=attempt.node_key, execution_id=execution_id, trace_id=outcome.trace_id,
+            actor=actor, detail={**detail, "tool_call_count": len(outcome.tool_evidence)},
+        )
+        message = AgentMessageSentDetail(
+            **detail, content_preview=compact_text(episode_result_content(outcome)),
+        )
+        await self.emit_trace(
+            ObservationEventKind.AGENT_MESSAGE_SENT, session_id=session_id,
+            node_key=attempt.node_key, execution_id=execution_id, trace_id=outcome.trace_id,
+            actor=actor, detail=message.model_dump(mode="json", exclude_none=True),
         )
 
     async def invoke_child_episode(

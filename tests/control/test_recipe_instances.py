@@ -94,9 +94,21 @@ async def _decision(service, session_id, proposal, *, cancel=()):
 
 
 async def _started(service, session_id, key="pack/read", *, abort=True):
-    attempt = await ControlPlane(service).open_node_execution(session_id, key, harness_id="recipe-test", lease_mode=ExecutionLeaseMode.NO_LEASE)
+    from hydramind.mas import AgentSpec
+    session = await service.get_session(session_id)
+    spec = session.workflow_blueprint.node_spec(key)
+    request = {
+        "agent": AgentSpec(id=spec.role, role=spec.role, instructions="recipe work").model_dump(mode="json"),
+        "messages": [{"role": "user", "content": "work", "name": spec.role}],
+        "model_role": spec.role, "model_hint": "balanced", "max_tokens": None, "tools": [],
+    }
+    attempt = await ControlPlane(service).open_node_execution(
+        session_id, key, harness_id="recipe-test", lease_mode=ExecutionLeaseMode.LEASED,
+        request_payload=request, lease_owner="recipe-test-host", trace_id=f"recipe-{key}",
+    )
     if abort:
-        await service.abort_node_execution(session_id, attempt.id, lease_token=None, reason="same-task crash")
+        await service.abort_node_execution(session_id, attempt.id, lease_token=attempt.lease_token,
+                                          reason="same-task crash")
     return attempt
 
 

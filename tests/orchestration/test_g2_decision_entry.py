@@ -302,5 +302,5 @@ def test_disposition_permission_lives_only_in_the_control_table() -> None:
                 if name in permission_names:
                     orchestration_refs.append(f"{relative}:{name}")
     assert table_defs == ["control/gate_routes.py"]
-    assert sorted(set(refusal_callers)) == ["control/session_decisions.py"]
+    assert sorted(set(refusal_callers)) == ["control/session_decisions.py", "control/session_execution.py"]
     assert orchestration_refs == []

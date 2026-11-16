@@ -46,7 +46,6 @@ from tests.orchestration.plan001_wp0r_support import (
 from tests.orchestration.test_goal_repair_runtime import (
     _DIGEST,
     CountingPlanner,
-    _autonomous_session_with_decision,
     _verifier_gate_fn,
 )
 from tests.orchestration.test_runtime_error_abort import _install_refused_child_adapter
@@ -101,12 +100,46 @@ def _passing_registry() -> GateRegistry:
 
 
 async def _r5a_stop():  # type: ignore[no-untyped-def]
-    control, session_id, decision = await _autonomous_session_with_decision(
-        registry=_passing_registry(), report_error=_REASON
+    from hydramind.control import (
+        ExecutionLeaseMode,
+        GoalWorkflowProposal,
+        WorkflowBlueprint,
+        WorkflowNodeSpec,
     )
+    from tests.goal_control import goal_execution_profile
+    from tests.orchestration.test_goal_repair_runtime import _policy_for
+
+    # An execution FAIL has no delivery to accept. This fixture declares no
+    # artifact proof obligation instead of injecting an unrelated failed proof
+    # from the delivery-review fixtures, which would correctly make it R2.
+    registry = _passing_registry()
+    service = SessionService(InMemorySessionStore(), goal_workflow_admission=lambda _: None)
+    control = ControlPlane(service, gate_fn=registry.to_gate_fn())
+    session = await service.create_goal_session(GoalWorkflowProposal(
+        goal={"objective": "dispose an actual failed execution"},
+        blueprint=WorkflowBlueprint(name="actual-execution-failure", nodes=(WorkflowNodeSpec(
+            key="work", role="writer", gate_policy=_policy_for(registry),
+        ),)),
+    ), orchestration=SessionOrchestration.AUTONOMOUS,
+       effective_execution_profile=goal_execution_profile())
+    attempt = await control.open_node_execution(session.id, "work", harness_id="failure-test-harness",
+        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="failure-trace")
+    outcome = ExecutionEpisodeOutcome(
+        session_id=session.id, node_key="work", execution_id=attempt.id,
+        trace_id=attempt.trace_id, harness_id=attempt.harness_id,
+        report=AgentReport(node_key="work", agent_id="writer", execution_id=attempt.id,
+            trace_id=attempt.trace_id, harness_id=attempt.harness_id, error=_REASON),
+        failure=FailureCategory.MODEL_ERROR,
+        proposed_transitions=(ProposedStateTransition(node_key="work",
+            kind=ProposedTransitionKind.FAIL, reason=_REASON),),
+    )
+    decision = await control.consume_execution_outcome(session.id, outcome)
     assert decision.kind is RuntimeDecisionKind.AWAIT_GATE
+    assert decision.gate_route is GateRoute.EXECUTION_FAILED_AUTONOMOUS
     assert decision.gate is not None
-    return control, session_id, decision.gate
+    assert all(check.status is CheckStatus.PASSED for check in decision.gate.result.evaluator_results)
+    assert decision.gate.result.subject.outcome_digest == outcome.canonical_digest()
+    return control, session.id, decision.gate
 
 
 def _execution_failed_decision(
@@ -278,7 +311,7 @@ async def test_r5a_admits_no_human_decision(resolution: NodeResolution) -> None:
 
 
 @pytest.mark.asyncio
-async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_retired_child_adapter_does_not_intercept_actual_subagent_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_refused_child_adapter(monkeypatch)
     from hydramind.control import (
         BUILTIN_NO_GATE_POLICY,
@@ -306,13 +339,11 @@ async def test_recorded_child_refusal_in_an_autonomous_session_stops_at_r5a(monk
     first = await host.run_once(timeout=0)
 
     assert first.delivery_action is WorkerDeliveryAction.ACK
-    assert first.decision_kind == RuntimeDecisionKind.AWAIT_GATE.value
+    assert first.decision_kind == RuntimeDecisionKind.READY_SET_EMPTY.value
     assert await queue.dead_letters() == ()
     stored = await service.get_session(session.id)
-    assert stored.status is SessionStatus.WAITING_GATE
+    assert stored.status is SessionStatus.RUNNING
     node = stored.nodes[NODE_KEY]
-    assert node.status is NodeStatus.PENDING_GATE
-    gate = node.latest_gate()
-    assert gate is not None and gate.execution_failed
-    assert "was not authorized" in (gate.result.subject.proposal.reason or "")  # type: ignore[union-attr]
-
+    assert node.status is NodeStatus.COMPLETED and node.latest_gate() is None
+    assert node.latest_attempt().episode_receipt is not None
+    assert stored.durable_interactions == {}

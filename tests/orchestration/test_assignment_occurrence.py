@@ -72,16 +72,17 @@ async def _committed_child_before_parent_crash():
         await agent.run_session(session.id)
     assert raised.value is control.error
     stored = await service.get_session(session.id)
-    interaction = next(iter(stored.durable_interactions.values()))
-    assert interaction.turns[0].admitted_outcome is not None
-    assert interaction.messages[0].content == OLD_CONTENT
+    actual = stored.nodes["work"].latest_attempt()
+    assert actual.episode_receipt is not None
+    assert actual.episode_receipt.result.invocation.content == OLD_CONTENT
+    assert actual.admitted_outcome is None and stored.durable_interactions == {}
     control.crash = False
-    return service, control, stored, interaction
+    return service, control, stored, actual
 
 
 @pytest.mark.asyncio
 async def test_legally_revised_assignment_can_still_execute_as_child() -> None:
-    service, control, before, old_interaction = await _committed_child_before_parent_crash()
+    service, control, before, old_execution = await _committed_child_before_parent_crash()
     revised = _workflow("subagent", NEW_ACTOR)
     await service.apply_workflow_revision(before.id, WorkflowRevision(
         expected_base_digest=before.workflow_digest, revised_blueprint=revised,
@@ -94,15 +95,18 @@ async def test_legally_revised_assignment_can_still_execute_as_child() -> None:
     assert after.status is SessionStatus.COMPLETED
     assert len(provider.invocations) == 1
     assert after.nodes["work"].latest_attempt().output == {"text": NEW_CONTENT}
-    assert after.durable_interactions[old_interaction.id] == old_interaction
-    assert len(after.durable_interactions) == 2
-    fresh = next(i for i in after.durable_interactions.values() if i.id != old_interaction.id)
-    assert fresh.messages[0].content == NEW_CONTENT
+    assert after.durable_interactions == {}
+    assert after.nodes["work"].attempts[0].episode_receipt == old_execution.episode_receipt
+    assert after.nodes["work"].attempts[0].node_spec_snapshot == old_execution.node_spec_snapshot
+    assert len(after.nodes["work"].attempts) == 2
+    fresh = after.nodes["work"].latest_attempt()
+    assert fresh.id != old_execution.id and fresh.assignment_id != old_execution.assignment_id
+    assert fresh.episode_receipt.result.invocation.content == NEW_CONTENT
 
 
 @pytest.mark.asyncio
 async def test_revised_direct_result_does_not_mix_old_child_facts_in_main_input() -> None:
-    service, control, before, old_interaction = await _committed_child_before_parent_crash()
+    service, control, before, old_execution = await _committed_child_before_parent_crash()
     revised = _workflow("direct", NEW_ACTOR)
     await service.apply_workflow_revision(before.id, WorkflowRevision(
         expected_base_digest=before.workflow_digest, revised_blueprint=revised,
@@ -111,7 +115,9 @@ async def test_revised_direct_result_does_not_mix_old_child_facts_in_main_input(
     provider = MockProvider(scripted=[ScriptedTurn(content=NEW_CONTENT)])
     await OrchestratorAgent(provider, control, revised).run_session(before.id)
     after = await service.get_session(before.id)
-    assert after.durable_interactions[old_interaction.id] == old_interaction
+    assert after.durable_interactions == {}
+    assert after.nodes["work"].attempts[0].episode_receipt == old_execution.episode_receipt
+    assert after.nodes["work"].attempts[0].node_spec_snapshot == old_execution.node_spec_snapshot
     facts = returned_node_facts(after)
     goal = GoalSpec(objective="Interpret the current assignment's submitted result")
     plan = ExecutionPlan(name=revised.name, goal=goal, tasks=(PlanTaskSpec(
@@ -192,26 +198,24 @@ async def test_same_spec_admitted_redo_cannot_redeliver_old_successful_effect() 
 
 @pytest.mark.asyncio
 async def test_same_assignment_crash_reuses_child_without_changing_committed_source() -> None:
-    service, control, before, old_interaction = await _committed_child_before_parent_crash()
+    service, control, before, old_execution = await _committed_child_before_parent_crash()
     provider = MockProvider(scripted=[])
     await OrchestratorAgent(provider, control, before.workflow_blueprint).run_session(before.id)
     after = await service.get_session(before.id)
     assert after.status is SessionStatus.COMPLETED
     assert provider.invocations == []
-    assert len(after.nodes["work"].attempts) == 2
-    old, fresh = after.nodes["work"].attempts
-    assert old.id != fresh.id
-    assert old.assignment_id == fresh.assignment_id == after.nodes["work"].assignment_id
-    retained = after.durable_interactions[old_interaction.id]
-    assert retained.execution_id == old_interaction.execution_id == old.id
-    assert retained.turns == old_interaction.turns
-    assert retained.messages == old_interaction.messages
-    assert retained.assignment_id == old.assignment_id
+    assert len(after.nodes["work"].attempts) == 1
+    actual = after.nodes["work"].latest_attempt()
+    assert actual.id == old_execution.id
+    assert actual.assignment_id == old_execution.assignment_id == after.nodes["work"].assignment_id
+    assert actual.episode_receipt == old_execution.episode_receipt
+    assert actual.episode_receipt_digest == old_execution.episode_receipt_digest
+    assert actual.trace_id == old_execution.trace_id
 
 
 @pytest.mark.asyncio
 async def test_formal_feedback_uses_selected_historical_attempt_after_task_rotates() -> None:
-    service, control, before, old_interaction = await _committed_child_before_parent_crash()
+    service, control, before, old_execution = await _committed_child_before_parent_crash()
     await OrchestratorAgent(MockProvider(scripted=[]), control, before.workflow_blueprint).run_session(before.id)
     completed = await service.get_session(before.id)
     old = completed.nodes["work"].latest_attempt()
@@ -227,24 +231,36 @@ async def test_formal_feedback_uses_selected_historical_attempt_after_task_rotat
     assert len(facts) == 1
     assert facts[0].assignment_id == old.assignment_id
     assert OLD_CONTENT in facts[0].output_summary
-    assert facts[0].turn_facts[0].agent_id == OLD_ACTOR
-    assert rotated.durable_interactions[old_interaction.id].turns == old_interaction.turns
+    assert facts[0].turn_facts == () and facts[0].actor_id == OLD_ACTOR
+    assert facts[0].execution_id == old.id and facts[0].trace_id == old.trace_id
+    assert rotated.nodes["work"].attempts[0].episode_receipt == old_execution.episode_receipt
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field,value", [
     ("id", "wrong-address-446"), ("session_id", "wrong-session-447"),
+    ("trace_id", "wrong-trace-447"),
     ("node_key", "wrong-node-448"), ("assignment_id", "wrong-assignment-449"),
 ])
-async def test_formal_feedback_rejects_corrupt_interaction_scope(field, value) -> None:
-    service, control, before, old_interaction = await _committed_child_before_parent_crash()
+async def test_formal_feedback_rejects_corrupt_execution_scope(field, value) -> None:
+    service, control, before, _old_execution = await _committed_child_before_parent_crash()
     await OrchestratorAgent(MockProvider(scripted=[]), control, before.workflow_blueprint).run_session(before.id)
     completed = await service.get_session(before.id)
-    completed.durable_interactions[old_interaction.id] = completed.durable_interactions[
-        old_interaction.id
-    ].model_copy(update={field: value})
-    with pytest.raises(RuntimeError, match="feedback interaction assignment binding conflicts"):
-        returned_node_facts(completed)
+    revised = _workflow("direct", NEW_ACTOR)
+    await service.apply_workflow_revision(before.id, WorkflowRevision(
+        expected_base_digest=completed.workflow_digest, revised_blueprint=revised,
+        reason="rotate task before testing historical source corruption",
+    ))
+    historical = await service.get_session(before.id)
+    original = historical.nodes["work"].attempts[0]
+    if field == "session_id":
+        original.episode_receipt = original.episode_receipt.model_copy(update={
+            "trace": original.episode_receipt.trace.model_copy(update={"session_id": value}),
+        })
+    else:
+        historical.nodes["work"].attempts[0] = original.model_copy(update={field: value})
+    with pytest.raises(RuntimeError):
+        returned_node_facts(historical)
 
 
 @pytest.mark.asyncio
@@ -264,7 +280,8 @@ async def test_legally_revised_child_does_not_inherit_old_permission_refusal() -
         await agent.run_session(session.id)
     assert raised.value is control.error
     before = await service.get_session(session.id)
-    refused = next(iter(before.durable_interactions.values()))
+    refused = before.nodes["work"].latest_attempt()
+    assert refused.episode_receipt is not None
     revised = workflow.model_copy(update={"nodes": (
         workflow.nodes[0].model_copy(update={"role": "new-authorized-child-450"}),
     )})
@@ -278,13 +295,14 @@ async def test_legally_revised_child_does_not_inherit_old_permission_refusal() -
     after = await service.get_session(session.id)
     assert after.status is SessionStatus.COMPLETED
     assert len(provider.invocations) == 1 and calls == []
-    assert after.durable_interactions[refused.id] == refused
-    assert len(after.durable_interactions) == 2
+    assert after.durable_interactions == {}
+    assert after.nodes["work"].attempts[0].episode_receipt == refused.episode_receipt
+    assert len(after.nodes["work"].attempts) == 2
     assert after.nodes["work"].attempts[0].assignment_id != after.nodes["work"].attempts[1].assignment_id
 
 
 @pytest.mark.asyncio
-async def test_foreign_parent_assignment_in_current_refusal_is_unverifiable_not_absent() -> None:
+async def test_foreign_assignment_in_current_receipt_refuses_before_recovery() -> None:
     from tests.orchestration.test_tool_permission_facts import _call, _gate, _start, _turn
     from tests.orchestration.test_tool_permission_facts import _workflow as permission_workflow
 
@@ -304,17 +322,17 @@ async def test_foreign_parent_assignment_in_current_refusal_is_unverifiable_not_
     await store.put(before)
     control.crash = False
     provider = MockProvider(scripted=[ScriptedTurn(content="must not execute-453")])
-    await OrchestratorAgent(provider, control, workflow, tool_provider=tools, tool_runner=tools).run_session(session.id)
-    after = await service.get_session(session.id)
-    assert after.status is SessionStatus.WAITING_GATE
+    unchanged = (await service.get_session(session.id)).model_dump_json()
+    with pytest.raises(RuntimeError):
+        await OrchestratorAgent(provider, control, workflow,
+            tool_provider=tools, tool_runner=tools).run_session(session.id)
+    assert (await service.get_session(session.id)).model_dump_json() == unchanged
     assert provider.invocations == [] and calls == []
-    assert any(fact.reason_code == "child_legality_source_not_proven"
-               for fact in after.nodes["work"].latest_attempt().committed_gate_result.evaluator_results)
 
 
 @pytest.mark.asyncio
 async def test_revised_child_result_does_not_mix_old_child_facts_in_main_input() -> None:
-    service, control, before, old_interaction = await _committed_child_before_parent_crash()
+    service, control, before, old_execution = await _committed_child_before_parent_crash()
     revised = _workflow("subagent", NEW_ACTOR)
     await service.apply_workflow_revision(before.id, WorkflowRevision(
         expected_base_digest=before.workflow_digest, revised_blueprint=revised,
@@ -325,8 +343,8 @@ async def test_revised_child_result_does_not_mix_old_child_facts_in_main_input()
     after = await service.get_session(before.id)
     facts = returned_node_facts(after)
     assert facts[0].assignment_id == after.nodes["work"].latest_attempt().assignment_id
-    assert facts[0].assignment_id != old_interaction.assignment_id
-    assert [turn.agent_id for turn in facts[0].turn_facts] == [NEW_ACTOR]
+    assert facts[0].assignment_id != old_execution.assignment_id
+    assert facts[0].turn_facts == () and facts[0].actor_id == NEW_ACTOR
     goal = GoalSpec(objective="Interpret the revised child assignment result")
     plan = ExecutionPlan(name=revised.name, goal=goal, tasks=(PlanTaskSpec(
         key="work", role=NEW_ACTOR, execution_mode="subagent",

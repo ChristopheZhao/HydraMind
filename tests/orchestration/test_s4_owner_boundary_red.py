@@ -36,6 +36,7 @@ from hydramind.harness import (
 )
 from hydramind.harness.provider import ModelProvider
 from hydramind.mas import AgentSpec, TeamSpec
+from hydramind.orchestration.agent import OrchestratorAgent
 from hydramind.orchestration.agent_execution import AgentExecutionRuntime
 from hydramind.orchestration.collaboration import (
     CollaborationExecutionRequest,
@@ -44,7 +45,6 @@ from hydramind.orchestration.collaboration import (
 from hydramind.orchestration.execution_harness import (
     HydraMindExecutionHarness,
     ProviderExecutionHarnessRuntime,
-    SubagentSpawnRequest,
 )
 from hydramind.orchestration.subagent_spawn import SubagentSpawner
 
@@ -143,7 +143,7 @@ def _team(*, team_id: str = "s4-team") -> TeamSpec:
 
 async def _make_control(
     store: InMemorySessionStore | None = None,
-    *, team: TeamSpec | None = None,
+    *, team: TeamSpec | None = None, subagent: bool = False,
 ) -> tuple[ControlPlane, SessionService, str]:
     service = SessionService(store or InMemorySessionStore())
     control = ControlPlane(
@@ -153,7 +153,12 @@ async def _make_control(
             profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_blueprint(team), orchestration=SessionOrchestration.DECLARED)
+    workflow = _blueprint(team)
+    if subagent:
+        workflow = workflow.model_copy(update={"nodes": (workflow.nodes[0].model_copy(update={
+            "role": "writer", "config": {"execution_mode": "subagent", "tools": []},
+        }),)})
+    session = await service.create_session(workflow, orchestration=SessionOrchestration.DECLARED)
     return control, service, session.id
 
 
@@ -271,58 +276,19 @@ async def test_s4_red_team_child_has_control_claim_before_provider_effect() -> N
 
 @pytest.mark.asyncio
 async def test_s4_red_subagent_child_has_control_claim_before_provider_effect() -> None:
-    """The SUBAGENT entry must admit the same child facts before spawn/effect."""
-
-    control, service, session_id = await _make_control()
-
+    """The actual SUBAGENT has one atomic Control claim before any provider work."""
+    control, service, session_id = await _make_control(subagent=True)
     async def assert_pre_effect_claim(_role: str) -> None:
-        interaction = await control.get_durable_interaction(
-            session_id,
-            durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id),
-        )
-        assert interaction is not None
-        assert interaction.interaction_kind == "subagent"
-        turn = interaction.turn_by_index(0)
-        assert turn is not None
-        assert turn.status is TurnStatus.PENDING
-        assert turn.parent_execution_id is not None
-        assert turn.harness_id == "HydraMindExecutionHarness"
-        assert turn.request_digest
-        assert turn.turn_lease_token is not None
-        assert turn.turn_lease_owner == parent.id
-
+        session = await service.get_session(session_id)
+        actual = session.nodes[NODE_KEY].latest_attempt()
+        assert actual is not None and actual.node_spec_snapshot.role == "writer"
+        assert actual.harness_id == "HydraMindExecutionHarness"
+        assert actual.request_digest and actual.lease_token and actual.lease_owner
+        assert actual.lease_expires_at is not None and actual.episode_receipt is None
+        assert session.durable_interactions == {}
     provider = _CallbackProvider(assert_pre_effect_claim)
-    runtime = AgentExecutionRuntime(
-        provider=provider,
-        subagent_spawner=SubagentSpawner.from_runtime(
-            ProviderExecutionHarnessRuntime(provider)
-        ),
-        control=control,
-        emitter=None,
-        model_hint=ModelHint.BALANCED,
-    )
-    harness = HydraMindExecutionHarness(provider=provider, max_tool_rounds=2)
-    parent = await control.open_node_execution(
-        session_id,
-        NODE_KEY,
-        harness_id=harness.name,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-s4-subagent-red",
-    )
-    await runtime.invoke_subagent(
-        session_id=session_id,
-        node_key=NODE_KEY,
-        execution_id=parent.id,
-        assignment_id=parent.assignment_id,
-        trace_id="trace-s4-subagent-red",
-        messages=[Message(role="user", content="work")],
-        system="system",
-        tools=None,
-        role="writer",
-        harness_id="HydraMindExecutionHarness",
-        node_config={"execution_mode": "subagent"},
-        child_harness=harness,
-    )
+    agent = OrchestratorAgent(provider, control, (await service.get_session(session_id)).workflow_blueprint)
+    await agent.run_session(session_id)
 
 
 @pytest.mark.asyncio
@@ -459,72 +425,23 @@ async def test_s4_red_cancel_rejects_late_child_success() -> None:
 async def test_s4_child_episode_heartbeats_the_same_control_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    control, service, session_id = await _make_control()
-    heartbeats: list[tuple[str, int, str]] = []
-    original = control.heartbeat_turn_lease
-
-    async def record_heartbeat(
-        target_session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        lease_token: str,
-        ttl_seconds: int = 120,
-    ):
-        heartbeats.append((interaction_id, turn_index, lease_token))
-        return await original(
-            target_session_id,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            lease_token=lease_token,
-            ttl_seconds=ttl_seconds,
-        )
-
-    monkeypatch.setattr(control, "heartbeat_turn_lease", record_heartbeat)
-
+    control, service, session_id = await _make_control(subagent=True)
+    heartbeats = []
+    original = control.heartbeat_node_execution_lease
+    async def record_heartbeat(target_session_id, execution_id, *, lease_token, ttl_seconds=300):
+        heartbeats.append((target_session_id, execution_id, lease_token))
+        return await original(target_session_id, execution_id,
+                              lease_token=lease_token, ttl_seconds=ttl_seconds)
+    monkeypatch.setattr(control, "heartbeat_node_execution_lease", record_heartbeat)
     async def slow_provider(_role: str) -> None:
         await asyncio.sleep(0.06)
-
-    provider = _CallbackProvider(slow_provider)
-    runtime = AgentExecutionRuntime(
-        provider=provider,
-        subagent_spawner=SubagentSpawner.from_runtime(
-            ProviderExecutionHarnessRuntime(provider)
-        ),
-        control=control,
-        emitter=None,
-        model_hint=ModelHint.BALANCED,
-        child_lease_ttl_seconds=1,
-        child_lease_heartbeat_interval_seconds=0.01,
-    )
-    harness = HydraMindExecutionHarness(provider=provider, max_tool_rounds=2)
-    parent = await control.open_node_execution(
-        session_id,
-        NODE_KEY,
-        harness_id=harness.name,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-heartbeat",
-    )
-
-    await runtime.invoke_subagent(
-        session_id=session_id,
-        node_key=NODE_KEY,
-        execution_id=parent.id,
-        assignment_id=parent.assignment_id,
-        trace_id="trace-heartbeat",
-        messages=[Message(role="user", content="work")],
-        system="system",
-        tools=None,
-        role="writer",
-        harness_id=harness.name,
-        node_config={"execution_mode": "subagent"},
-        child_harness=harness,
-    )
-
+    agent = OrchestratorAgent(_CallbackProvider(slow_provider), control,
+                              (await service.get_session(session_id)).workflow_blueprint)
+    await agent.run_session(session_id, lease_ttl_seconds=1, lease_heartbeat_interval_seconds=0.01)
+    actual = (await service.get_session(session_id)).nodes[NODE_KEY].latest_attempt()
     assert len(heartbeats) >= 2
-    assert {item[:2] for item in heartbeats} == {
-        (durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id), 0)
-    }
+    assert {(item[0], item[1]) for item in heartbeats} == {(session_id, actual.id)}
+    assert len({item[2] for item in heartbeats}) == 1
 
 
 def test_s4_raw_interaction_success_mutators_are_not_public_authority() -> None:
@@ -544,50 +461,16 @@ def test_s4_raw_interaction_success_mutators_are_not_public_authority() -> None:
 async def test_s4_child_heartbeat_failure_cancels_local_episode_before_more_effects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    control, service, session_id = await _make_control()
-    provider = _CallbackProvider()
-    runtime = AgentExecutionRuntime(
-        provider=provider,
-        subagent_spawner=SubagentSpawner.from_runtime(
-            ProviderExecutionHarnessRuntime(provider)
-        ),
-        control=control,
-        emitter=None,
-        model_hint=ModelHint.BALANCED,
-        child_lease_ttl_seconds=1,
-        child_lease_heartbeat_interval_seconds=0.01,
-    )
+    control, service, session_id = await _make_control(subagent=True)
     harness = _BlockingChildHarness()
-    parent = await control.open_node_execution(
-        session_id,
-        NODE_KEY,
-        harness_id=harness.name,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-heartbeat-failure",
-    )
-
     async def fail_heartbeat(*_: Any, **__: Any) -> None:
         raise RuntimeError("injected child heartbeat failure")
-
-    monkeypatch.setattr(control, "heartbeat_turn_lease", fail_heartbeat)
-
+    monkeypatch.setattr(control, "heartbeat_node_execution_lease", fail_heartbeat)
+    agent = OrchestratorAgent(_CallbackProvider(), control,
+        (await service.get_session(session_id)).workflow_blueprint,
+        execution_harness_factory=lambda _deps: harness)
     with pytest.raises(RuntimeError, match="injected child heartbeat failure"):
-        await runtime.invoke_child_episode(
-            session_id=session_id,
-            node_key=NODE_KEY,
-            parent_execution_id=parent.id,
-            node_config={"execution_mode": "subagent"},
-            interaction_id=durable_interaction_id(session_id, NODE_KEY, (await service.get_session(session_id)).nodes[NODE_KEY].assignment_id),
-            interaction_kind="subagent",
-            turn_index=0,
-            actor_id="writer",
-            spawn_request=SubagentSpawnRequest(
-                role="writer",
-                instructions="work",
-            ),
-            child_trace_id="trace-heartbeat-failure:child:0:writer",
-            child_harness=harness,  # type: ignore[arg-type]
-        )
-
-    assert harness.started.is_set()
-    assert harness.cancelled.is_set()
+        await agent.run_session(session_id, lease_ttl_seconds=1, lease_heartbeat_interval_seconds=0.01)
+    assert harness.started.is_set() and harness.cancelled.is_set()
+    actual = (await service.get_session(session_id)).nodes[NODE_KEY].latest_attempt()
+    assert actual.status.value == "aborted" and actual.episode_receipt is None

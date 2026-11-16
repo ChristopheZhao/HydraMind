@@ -86,9 +86,10 @@ async def _consume_node(
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id=trace_id,
     )
+    assert execution.node_spec_snapshot is not None
     report = AgentReport(
         node_key="a",
-        agent_id="agent-a",
+        agent_id=execution.node_spec_snapshot.role,
         harness_id=execution.harness_id,
         execution_id=execution.id,
         trace_id=trace_id,
@@ -313,9 +314,10 @@ async def test_gate_and_decision_emit_events() -> None:
         lease_mode=ExecutionLeaseMode.NO_LEASE,
         trace_id="trace-gate",
     )
+    assert execution.node_spec_snapshot is not None
     report = AgentReport(
         node_key="a",
-        agent_id="agent-a",
+        agent_id=execution.node_spec_snapshot.role,
         harness_id="observability-test-harness",
         execution_id=execution.id,
         trace_id="trace-gate",
