@@ -171,10 +171,24 @@ def load_workflow_blueprint(path: str | Path) -> WorkflowBlueprint:
         raise TypeError(f"workflow YAML at {path} name must be a string")
     if not isinstance(version, str):
         raise TypeError(f"workflow YAML at {path} version must be a string")
+    raw_result_nodes = raw.get("result_nodes")
+    result_nodes: tuple[str, ...] | None = None
+    if raw_result_nodes is not None:
+        if isinstance(raw_result_nodes, str) or not isinstance(raw_result_nodes, (list, tuple)):
+            raise TypeError(f"workflow YAML at {path} result_nodes must be a list of node keys")
+        parsed_results: list[str] = []
+        for index, item in enumerate(raw_result_nodes):
+            if not isinstance(item, str):
+                raise TypeError(
+                    f"workflow YAML at {path} result_nodes[{index}] must be a string"
+                )
+            parsed_results.append(item)
+        result_nodes = tuple(parsed_results)
     return WorkflowBlueprint(
         name=name,
         version=version,
         nodes=tuple(_node_from_dict(item) for item in nodes),
+        result_nodes=result_nodes,
     )
 
 
@@ -234,12 +248,16 @@ def _node_from_dict(raw: Any) -> WorkflowNodeSpec:
     gate_policy = _node_gate_policy(raw.get("gate_policy"), node_key=node_key)
     if gate_policy is None:
         gate_policy = _derived_gate_policy(normalized_config, node_key=node_key)
+    tools_declared = (
+        ("tools" in raw and raw.get("tools") is not None)
+        or ("tools" in config and config.get("tools") is not None)
+    )
     declared_tools = _workflow_node_declared_tools(
         raw=raw,
         config=normalized_config,
         node_key=node_key,
     )
-    if declared_tools:
+    if tools_declared:
         normalized_config["tools"] = list(declared_tools)
     else:
         normalized_config.pop("tools", None)

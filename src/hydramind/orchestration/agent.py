@@ -29,7 +29,12 @@ from hydramind.control.states import (
     SessionOrchestration,
     SessionStatus,
 )
-from hydramind.control.workflow_contract import workflow_blueprint_digest
+from hydramind.control.workflow_contract import (
+    declared_result_nodes as admitted_declared_result_nodes,
+)
+from hydramind.control.workflow_contract import (
+    workflow_blueprint_digest,
+)
 from hydramind.harness.base import ModelHint
 from hydramind.harness.provider import ModelProvider
 from hydramind.observability import (
@@ -422,13 +427,12 @@ class OrchestratorAgent:
 
     @staticmethod
     def declared_result_nodes(blueprint: WorkflowBlueprint) -> tuple[str, ...]:
-        """A declared recipe's results are its DAG sinks, in blueprint order.
+        """A declared workflow's results are its admitted result_nodes or DAG sinks.
 
-        This is fixed by the admitted recipe's structure, never by run timing.
+        This is fixed by the admitted blueprint, never by run timing.
         """
 
-        required = {key for spec in blueprint.nodes for key in spec.requires}
-        return tuple(spec.key for spec in blueprint.nodes if spec.key not in required)
+        return admitted_declared_result_nodes(blueprint)
 
     @staticmethod
     def session_completion_proposal(

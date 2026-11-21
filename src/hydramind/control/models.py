@@ -96,6 +96,7 @@ class WorkflowBlueprint(BaseModel):
     name: str
     version: str = "1"
     nodes: tuple[WorkflowNodeSpec, ...]
+    result_nodes: tuple[str, ...] | None = None
 
     def node_spec(self, key: str) -> WorkflowNodeSpec:
         for n in self.nodes:

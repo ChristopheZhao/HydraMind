@@ -74,6 +74,19 @@ def workflow_blueprint_digest(blueprint: WorkflowBlueprint) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def declared_result_nodes(blueprint: WorkflowBlueprint) -> tuple[str, ...]:
+    """Return the admitted result node keys for a root DECLARED workflow.
+
+    Explicitly admitted ``blueprint.result_nodes`` override the default DAG sinks;
+    omission preserves blueprint-ordered sinks.
+    """
+
+    if blueprint.result_nodes is not None:
+        return blueprint.result_nodes
+    required = {key for spec in blueprint.nodes for key in spec.requires}
+    return tuple(spec.key for spec in blueprint.nodes if spec.key not in required)
+
+
 def validate_workflow_blueprint(blueprint: WorkflowBlueprint) -> None:
     """Reject an invalid workflow proposal without inventing missing semantics."""
 
@@ -102,6 +115,17 @@ def validate_workflow_blueprint(blueprint: WorkflowBlueprint) -> None:
             raise WorkflowAdmissionError(f"node {node.key!r} requires unknown node(s): {missing}")
         dependencies[node.key] = node.requires
     _reject_cycle(dependencies)
+    if blueprint.result_nodes is not None:
+        results = _string_sequence(blueprint.result_nodes, owner="workflow result_nodes")
+        if keys and not results:
+            raise WorkflowAdmissionError("workflow result_nodes must not be empty")
+        if not keys and results:
+            raise WorkflowAdmissionError("empty workflow cannot declare result_nodes")
+        unknown = [key for key in results if key not in keys]
+        if unknown:
+            raise WorkflowAdmissionError(
+                f"workflow result_nodes contains unknown node(s): {unknown}"
+            )
 
 
 def _validate_node_config(node: WorkflowNodeSpec) -> None:
@@ -281,6 +305,7 @@ __all__ = [
     "GoalWorkflowAdmission",
     "NodeExecutionMode",
     "WorkflowAdmissionError",
+    "declared_result_nodes",
     "validate_quality_proof_capability",
     "validate_workflow_blueprint",
     "workflow_blueprint_digest",

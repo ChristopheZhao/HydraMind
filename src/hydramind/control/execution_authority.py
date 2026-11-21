@@ -35,6 +35,10 @@ def validate_node_execution_authority(
 def validate_workflow_execution_authority(
     blueprint: WorkflowBlueprint, orchestration: SessionOrchestration,
 ) -> None:
+    if orchestration is SessionOrchestration.AUTONOMOUS and blueprint.result_nodes is not None:
+        raise WorkflowAdmissionError(
+            "autonomous workflow blueprints must not declare result_nodes"
+        )
     for node in blueprint.nodes:
         validate_node_execution_authority(node, orchestration)
 

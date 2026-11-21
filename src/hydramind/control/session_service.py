@@ -111,6 +111,7 @@ from hydramind.control.workflow_contract import (
     CONTROL_OWNED_PLAN_METADATA_KEYS,
     GoalWorkflowAdmission,
     WorkflowAdmissionError,
+    declared_result_nodes,
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
@@ -2293,6 +2294,12 @@ class SessionService:
         unknown = [key for key in results if key not in blueprint_keys]
         if unknown:
             raise DecisionRefusedError(f"result nodes {unknown} are not in the workflow")
+        if session.orchestration is SessionOrchestration.DECLARED:
+            expected_results = declared_result_nodes(session.workflow_blueprint)
+            if results != expected_results:
+                raise DecisionRefusedError(
+                    "declared completion result_nodes must match the admitted workflow"
+                )
 
     @staticmethod
     def _committed_node_transition_refs(

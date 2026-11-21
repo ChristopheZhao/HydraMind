@@ -284,6 +284,10 @@ class ExecutionPlan(BaseModel):
         plan_annotations: dict[str, Any],
         recipe_instances: tuple[RecipeInstanceBinding, ...] = (),
     ) -> ExecutionPlan:
+        if blueprint.result_nodes is not None:
+            raise WorkflowAdmissionError(
+                "autonomous workflow blueprints must not declare result_nodes"
+            )
         unknown = sorted(set(plan_annotations).difference({"rationale", "metadata"}))
         if unknown:
             raise WorkflowAdmissionError(f"goal plan annotations contain unknown field(s): {unknown}")

@@ -33,6 +33,8 @@ def validate_recipe_sources(goal: GoalSpec) -> None:
     for source in goal.recipes:
         if source.name in names or not source.nodes:
             raise WorkflowAdmissionError("recipes must have unique names and non-empty nodes")
+        if source.result_nodes is not None:
+            raise WorkflowAdmissionError("recipe sources must not declare result_nodes")
         names.add(source.name)
         validate_workflow_blueprint(source)
         for node in source.nodes:
@@ -55,6 +57,8 @@ def expand_recipe_instances(
         source = sources.get(request.recipe_name)
         if source is None:
             raise WorkflowAdmissionError(f"unknown recipe {request.recipe_name!r}")
+        if source.result_nodes is not None:
+            raise WorkflowAdmissionError("recipe sources must not declare result_nodes")
         binding = recipe_membership(source, request.instance_id)
         entries = {node.key for node in source.nodes if not node.requires}
         if set(request.entry_requires) - entries:
@@ -88,6 +92,8 @@ def validate_recipe_expansion(
         source = sources.get(binding.recipe_name)
         if source is None or binding != recipe_membership(source, binding.instance_id):
             raise WorkflowAdmissionError("recipe binding does not match its user-declared source")
+        if source.result_nodes is not None:
+            raise WorkflowAdmissionError("recipe sources must not declare result_nodes")
         if owned.intersection(binding.node_keys):
             raise WorkflowAdmissionError("recipe instances overlap")
         owned.update(binding.node_keys)
