@@ -220,6 +220,7 @@ def _build_fixture_session_with_secret() -> RuntimeSession:
         ),
     )
     return RuntimeSession(
+        runtime_format="node-execution-1",
         id="sess-fixture",
         workflow_name="goal_driven_session",
         workflow_blueprint=blueprint,

@@ -45,6 +45,7 @@ def _session(contract: TaskContract) -> RuntimeSession:
         ),
     )
     return RuntimeSession(
+        runtime_format="node-execution-1",
         id="session-verifier-test",
         workflow_name=blueprint.name,
         workflow_blueprint=blueprint,

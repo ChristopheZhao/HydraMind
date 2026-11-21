@@ -160,7 +160,7 @@ async def test_actual_main_can_replace_stopped_member_by_explicitly_cancelling_w
     assert any(proof.proof_status is VerifierProofStatus.FAILED
                for proof in old_attempt.admitted_outcome.verifier_evidence)
     assert old_attempt.committed_gate_result == after.nodes["pack/work"].gates[0].result
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
     assert old_attempt.episode_receipt is not None
     assert old_attempt.admitted_outcome.source_receipt_digest == old_attempt.episode_receipt_digest
     assert len(after.decisions) == 3

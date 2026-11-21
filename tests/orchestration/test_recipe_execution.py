@@ -125,7 +125,7 @@ async def test_recipe_child_tools_and_visibility_survive_sqlite_main_rebuild(tmp
     writer_input = _messages(first_provider.invocations[-1])
     assert (worker_marker in writer_input) is pipeline
     assert all(node.config["execution_mode"] == "subagent" for node in before.workflow_blueprint.nodes)
-    assert before.durable_interactions == {}
+    assert before.runtime_format == "node-execution-1"
     assert all(len(node.attempts) == 1 and node.latest_attempt().episode_receipt is not None
                for node in before.nodes.values())
     research = before.nodes["chosen/research"].latest_attempt()
@@ -149,7 +149,7 @@ async def test_recipe_child_tools_and_visibility_survive_sqlite_main_rebuild(tmp
     restored = await reopened.get(session.id)
     assert restored is not None
     assert restored.recipe_instances == before.recipe_instances
-    assert restored.durable_interactions == before.durable_interactions
+    assert restored.runtime_format == before.runtime_format == "node-execution-1"
     assert restored.nodes == before.nodes
     assert restored.effect_requests == before.effect_requests
     main_provider = MockProvider(scripted=[ScriptedTurn(content=json.dumps({
@@ -170,7 +170,7 @@ async def test_recipe_child_tools_and_visibility_survive_sqlite_main_rebuild(tmp
     assert after.decision_rounds_used == 2
     assert [fact.actor_kind for fact in after.decisions] == [DecisionActorKind.ORCHESTRATOR] * 2
     assert after.recipe_instances == before.recipe_instances
-    assert after.durable_interactions == before.durable_interactions
+    assert after.runtime_format == before.runtime_format == "node-execution-1"
     assert after.effect_requests == before.effect_requests
     assert all(len(node.attempts) == 1 for node in after.nodes.values())
     assert [node.latest_attempt().admitted_outcome for node in after.nodes.values()] == [
@@ -220,7 +220,7 @@ async def test_default_main_adds_declared_recipe_from_committed_member_feedback(
     assert [fact.kind.value for fact in after.decisions] == ["plan", "revise", "complete"]
     assert {binding.instance_id for binding in after.recipe_instances} == {"first", "second"}
     assert after.workflow_blueprint.node_spec("second/research").requires == ("first/write",)
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
     assert len(after.nodes) == 4
     assert all(node.latest_attempt().episode_receipt is not None for node in after.nodes.values())
     assert all(len(node.attempts) == 1 for node in after.nodes.values())

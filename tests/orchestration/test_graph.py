@@ -75,6 +75,7 @@ def test_unknown_dependency_rejected() -> None:
 def test_ready_nodes_respects_requires() -> None:
     g = WorkflowGraph(_diamond())
     session = RuntimeSession(
+        runtime_format="node-execution-1",
         workflow_name="diamond",
         workflow_blueprint=g.blueprint,
         workflow_digest=workflow_blueprint_digest(g.blueprint),
@@ -93,6 +94,7 @@ def test_ready_nodes_respects_requires() -> None:
 def test_ready_nodes_returns_merge_when_both_branches_done() -> None:
     g = WorkflowGraph(_diamond())
     session = RuntimeSession(
+        runtime_format="node-execution-1",
         workflow_name="diamond",
         workflow_blueprint=g.blueprint,
         workflow_digest=workflow_blueprint_digest(g.blueprint),
@@ -111,6 +113,7 @@ def test_ready_nodes_returns_merge_when_both_branches_done() -> None:
 def test_ready_nodes_empty_when_all_done() -> None:
     g = WorkflowGraph(_linear())
     session = RuntimeSession(
+        runtime_format="node-execution-1",
         workflow_name="linear",
         workflow_blueprint=g.blueprint,
         workflow_digest=workflow_blueprint_digest(g.blueprint),

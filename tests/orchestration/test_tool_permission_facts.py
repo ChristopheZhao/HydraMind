@@ -24,7 +24,6 @@ from hydramind.control.session_service import InvalidTransitionError
 from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness import StopReason, ToolCall
-from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.orchestration import OrchestratorAgent
 from hydramind.orchestration.execution_harness import (
     HydraMindExecutionHarness,
@@ -42,11 +41,6 @@ def _gate():
 
 def _workflow(mode):
     config = {"execution_mode": mode, "tools": ["test.echo"]}
-    if mode == "team":
-        config["mas_team"] = TeamSpec(
-            id="permission", members=(AgentSpec(id="worker", role="worker"),),
-            protocol={"topology": "pipeline"},
-        ).model_dump(mode="json")
     return WorkflowBlueprint(name="permission", nodes=(WorkflowNodeSpec(
         key="work", role="worker", gate_policy=BUILTIN_NO_GATE_POLICY, config=config,
     ),))
@@ -72,7 +66,7 @@ async def _start(service, workflow, autonomous):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["direct", "subagent", "team"])
+@pytest.mark.parametrize("mode", ["direct", "subagent"])
 @pytest.mark.parametrize("boundary", ["normal", "empty", "no-executor", "zero-budget", "custom-report"])
 async def test_unauthorized_batch_is_a_legality_fact(mode, boundary):
     executed = []
@@ -98,7 +92,7 @@ async def test_unauthorized_batch_is_a_legality_fact(mode, boundary):
         max_tool_rounds=0 if boundary == "zero-budget" else 1,
         report_builder=erase_report if boundary == "custom-report" else None,
     )
-    session = await _start(service, workflow, autonomous=mode != "team")
+    session = await _start(service, workflow, autonomous=True)
     decision = await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.FAILED
@@ -110,10 +104,6 @@ async def test_unauthorized_batch_is_a_legality_fact(mode, boundary):
     assert parent.admitted_outcome is not None and parent.committed_gate_result is not None
     assert gate_route(parent.committed_gate_result, stored.orchestration) is GateRoute.LEGALITY_FAILED
     origin = parent.admitted_outcome
-    if mode == "team":
-        child = next(iter(stored.durable_interactions.values())).turns[0]
-        assert gate_route(child.committed_gate_result, stored.orchestration) is GateRoute.LEGALITY_FAILED
-        origin = child.admitted_outcome
     assert origin is not None
     facts = origin.tool_permission_violations
     assert [fact.tool_name for fact in facts] == (
@@ -126,7 +116,7 @@ async def test_unauthorized_batch_is_a_legality_fact(mode, boundary):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["direct", "subagent", "team"])
+@pytest.mark.parametrize("mode", ["direct", "subagent"])
 async def test_prior_effects_survive_rejected_last_round_with_repeated_call_id(mode):
     executed = []
     tools = _echo_registry(executed)
@@ -145,8 +135,6 @@ async def test_prior_effects_survive_rejected_last_round_with_repeated_call_id(m
     assert executed == [1] and len(stored.effect_requests) == 1
     assert len(provider.invocations) == 2
     origin = stored.nodes["work"].latest_attempt().admitted_outcome
-    if mode == "team":
-        origin = next(iter(stored.durable_interactions.values())).turns[0].admitted_outcome
     assert len(origin.model_invocations) == 2
     assert len(origin.tool_evidence) == 1
     [fact] = origin.tool_permission_violations
@@ -165,82 +153,50 @@ class _CrashAfterChildCommit(ControlPlane):
             raise self.error
         return result
 
-    async def consume_child_execution_outcome(self, *args, **kwargs):
-        result = await super().consume_child_execution_outcome(*args, **kwargs)
-        if self.crash:
-            raise self.error
-        return result
-
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["subagent", "team"])
 @pytest.mark.parametrize("tamper", [None, "digest", "parent"])
-async def test_child_legality_survives_parent_crash_without_reexecuting(mode, tamper):
+async def test_child_legality_survives_parent_crash_without_reexecuting(tamper):
     executed = []
     tools = _echo_registry(executed)
     store = InMemorySessionStore()
     service = SessionService(store, goal_workflow_admission=lambda _: None)
     control = _CrashAfterChildCommit(service, gate_fn=_gate())
-    workflow = _workflow(mode)
+    workflow = _workflow("subagent")
     provider = MockProvider(scripted=[_turn(_call("not.allowed"))])
     agent = OrchestratorAgent(provider, control, workflow, tool_provider=tools, tool_runner=tools)
-    session = await _start(service, workflow, autonomous=mode != "team")
+    session = await _start(service, workflow, autonomous=True)
     with pytest.raises(RuntimeError) as raised:
         await agent.run_session(session.id)
     assert raised.value is control.error
     before = await service.get_session(session.id)
-    if mode == "subagent":
-        actual = before.nodes["work"].latest_attempt()
-        assert actual.episode_receipt.result.tool_permission_violations
-        assert actual.admitted_outcome is None and before.durable_interactions == {}
-        if tamper == "digest":
-            actual.episode_receipt_digest = "sha256:" + "0" * 64
-        elif tamper == "parent":
-            actual.episode_receipt = actual.episode_receipt.model_copy(update={
-                "trace": actual.episode_receipt.trace.model_copy(update={"execution_id": "another-task-attempt"})})
-        if tamper is not None:
-            await store.put(before)
-        control.crash = False
-        next_provider = MockProvider(scripted=[ScriptedTurn(content="must not run")])
-        rebuilt = OrchestratorAgent(next_provider, control, workflow,
-                                    tool_provider=tools, tool_runner=tools)
-        if tamper is not None:
-            untouched = (await service.get_session(session.id)).model_dump_json()
-            with pytest.raises(RuntimeError):
-                await rebuilt.run_session(session.id)
-            assert (await service.get_session(session.id)).model_dump_json() == untouched
-        else:
-            await rebuilt.run_session(session.id)
-            after = await service.get_session(session.id)
-            assert after.status is SessionStatus.FAILED
-            assert len(after.nodes["work"].attempts) == 1
-            assert gate_route(after.nodes["work"].latest_attempt().committed_gate_result,
-                              after.orchestration) is GateRoute.LEGALITY_FAILED
-        assert next_provider.invocations == [] and executed == []
-        return
-    child = next(iter(before.durable_interactions.values())).turns[0]
-    assert child.admitted_outcome is not None
-    assert gate_route(child.committed_gate_result, before.orchestration) is GateRoute.LEGALITY_FAILED
-    assert before.nodes["work"].latest_attempt().admitted_outcome is None
+    actual = before.nodes["work"].latest_attempt()
+    assert actual.episode_receipt.result.tool_permission_violations
+    assert actual.admitted_outcome is None and before.runtime_format == "node-execution-1"
+    if tamper == "digest":
+        actual.episode_receipt_digest = "sha256:" + "0" * 64
+    elif tamper == "parent":
+        actual.episode_receipt = actual.episode_receipt.model_copy(update={
+            "trace": actual.episode_receipt.trace.model_copy(update={"execution_id": "another-task-attempt"})})
     if tamper is not None:
-        child = child.model_copy(update=(
-            {"admitted_outcome_digest": "sha256:" + "0" * 64}
-            if tamper == "digest" else {"parent_execution_id": "another-task-attempt"}
-        ))
-        interaction = next(iter(before.durable_interactions.values()))
-        before.durable_interactions[interaction.id] = interaction.model_copy(update={"turns": (child,)})
         await store.put(before)
     control.crash = False
     next_provider = MockProvider(scripted=[ScriptedTurn(content="must not run")])
     rebuilt = OrchestratorAgent(next_provider, control, workflow,
                                 tool_provider=tools, tool_runner=tools)
-    await rebuilt.run_session(session.id)
-    after = await service.get_session(session.id)
-    assert after.status is (SessionStatus.FAILED if tamper is None else SessionStatus.WAITING_GATE)
+    if tamper is not None:
+        untouched = (await service.get_session(session.id)).model_dump_json()
+        with pytest.raises(RuntimeError):
+            await rebuilt.run_session(session.id)
+        assert (await service.get_session(session.id)).model_dump_json() == untouched
+    else:
+        await rebuilt.run_session(session.id)
+        after = await service.get_session(session.id)
+        assert after.status is SessionStatus.FAILED
+        assert len(after.nodes["work"].attempts) == 1
+        assert gate_route(after.nodes["work"].latest_attempt().committed_gate_result,
+                          after.orchestration) is GateRoute.LEGALITY_FAILED
     assert next_provider.invocations == [] and executed == []
-    assert next(iter(after.durable_interactions.values())).turns[0] == child
-    assert gate_route(after.nodes["work"].latest_attempt().committed_gate_result,
-                      after.orchestration) is (GateRoute.LEGALITY_FAILED if tamper is None else GateRoute.UNVERIFIABLE)
 
 
 class _BypassGateComposition(ControlPlane):
@@ -249,16 +205,6 @@ class _BypassGateComposition(ControlPlane):
         forged = await _gate()(session, session.nodes[outcome.node_key], outcome)
         return await self._service.commit_execution_outcome(
             session_id, outcome, forged, expected_session_version=session.version,
-        )
-
-    async def consume_child_execution_outcome(self, session_id, *, interaction_id,
-                                               turn_index, outcome, decision=None):
-        session = await self._service.get_session(session_id)
-        forged = await _gate()(session, session.nodes[outcome.node_key], outcome)
-        return await self._service.commit_child_execution_outcome(
-            session_id, interaction_id=interaction_id, turn_index=turn_index,
-            outcome=outcome, gate_result=forged, expected_session_version=session.version,
-            decision=decision,
         )
 
 
@@ -317,7 +263,7 @@ async def test_revised_node_does_not_inherit_another_task_child_violation():
     assert raised.value is control.error
     before = await service.get_session(session.id)
     child = before.nodes["work"].latest_attempt()
-    assert child.episode_receipt is not None and before.durable_interactions == {}
+    assert child.episode_receipt is not None and before.runtime_format == "node-execution-1"
     revised = _workflow("direct")
     await service.apply_workflow_revision(session.id, WorkflowRevision(
         expected_base_digest=before.workflow_digest, revised_blueprint=revised,
@@ -328,7 +274,7 @@ async def test_revised_node_does_not_inherit_another_task_child_violation():
     await rebuilt.run_session(session.id)
     after = await service.get_session(session.id)
     assert after.status is SessionStatus.COMPLETED and len(provider.invocations) == 1
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
     assert after.nodes["work"].attempts[0].episode_receipt == child.episode_receipt
     first, second = after.nodes["work"].attempts
     assert first.node_spec_digest != second.node_spec_digest

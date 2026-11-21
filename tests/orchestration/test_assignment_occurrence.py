@@ -75,7 +75,7 @@ async def _committed_child_before_parent_crash():
     actual = stored.nodes["work"].latest_attempt()
     assert actual.episode_receipt is not None
     assert actual.episode_receipt.result.invocation.content == OLD_CONTENT
-    assert actual.admitted_outcome is None and stored.durable_interactions == {}
+    assert actual.admitted_outcome is None and stored.runtime_format == "node-execution-1"
     control.crash = False
     return service, control, stored, actual
 
@@ -95,7 +95,7 @@ async def test_legally_revised_assignment_can_still_execute_as_child() -> None:
     assert after.status is SessionStatus.COMPLETED
     assert len(provider.invocations) == 1
     assert after.nodes["work"].latest_attempt().output == {"text": NEW_CONTENT}
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
     assert after.nodes["work"].attempts[0].episode_receipt == old_execution.episode_receipt
     assert after.nodes["work"].attempts[0].node_spec_snapshot == old_execution.node_spec_snapshot
     assert len(after.nodes["work"].attempts) == 2
@@ -115,7 +115,7 @@ async def test_revised_direct_result_does_not_mix_old_child_facts_in_main_input(
     provider = MockProvider(scripted=[ScriptedTurn(content=NEW_CONTENT)])
     await OrchestratorAgent(provider, control, revised).run_session(before.id)
     after = await service.get_session(before.id)
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
     assert after.nodes["work"].attempts[0].episode_receipt == old_execution.episode_receipt
     assert after.nodes["work"].attempts[0].node_spec_snapshot == old_execution.node_spec_snapshot
     facts = returned_node_facts(after)
@@ -295,7 +295,7 @@ async def test_legally_revised_child_does_not_inherit_old_permission_refusal() -
     after = await service.get_session(session.id)
     assert after.status is SessionStatus.COMPLETED
     assert len(provider.invocations) == 1 and calls == []
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
     assert after.nodes["work"].attempts[0].episode_receipt == refused.episode_receipt
     assert len(after.nodes["work"].attempts) == 2
     assert after.nodes["work"].attempts[0].assignment_id != after.nodes["work"].attempts[1].assignment_id

@@ -77,7 +77,8 @@ async def test_receipt_sqlite_resume_keeps_actual_identity_and_successful_effect
     assert attempt.episode_receipt is not None and attempt.episode_receipt_digest
     assert attempt.admitted_outcome is None and attempt.committed_gate_result is None
     assert attempt.lease_token is None
-    assert paused.durable_interactions == {}
+    assert paused.runtime_format == "node-execution-1"
+    assert not hasattr(paused, "durable_interactions")
     assert len(provider.invocations) == 2 and len(effects) == 1
     assert all(item.execution_id == attempt.id for item in attempt.tool_executions)
     receipt_json = attempt.episode_receipt.model_dump_json()
@@ -215,7 +216,7 @@ async def test_normal_chain_builds_report_once_and_keeps_rich_receipt_values(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["subagent", "direct", "team"])
+@pytest.mark.parametrize("mode", ["subagent", "direct"])
 async def test_single_claim_heartbeat_covers_slow_final_gate(tmp_path, monkeypatch, mode):
     import asyncio
     from datetime import UTC, datetime, timedelta
@@ -237,11 +238,7 @@ async def test_single_claim_heartbeat_covers_slow_final_gate(tmp_path, monkeypat
             await asyncio.wait_for(barrier.wait(), timeout=10)
         return await base(session, node, outcome)
     provider = MockProvider(scripted=[ScriptedTurn(content="completed")])
-    from hydramind.mas import AgentSpec, TeamSpec
     config = {"execution_mode": mode, "tools": []}
-    if mode == "team":
-        config["mas_team"] = TeamSpec(id="declared", members=(AgentSpec(id="member", role="worker"),),
-            protocol={"topology": "pipeline"}).model_dump(mode="json")
     workflow = WorkflowBlueprint(name="slow-final", nodes=(WorkflowNodeSpec(
         key="work", role="worker", config=config, gate_policy=BUILTIN_NO_GATE_POLICY),))
     agent, control = _wire(tmp_path / "heartbeat.sqlite", provider, gate_fn=slow_gate, workflow=workflow)

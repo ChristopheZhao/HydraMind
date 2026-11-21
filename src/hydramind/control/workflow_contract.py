@@ -20,9 +20,9 @@ from hydramind.control.verifier_contracts import (
     required_verifier_refs,
     task_contract_has_verification_obligation,
 )
-from hydramind.mas import AgentSpec, TeamSpec, require_executed_team
+from hydramind.mas import AgentSpec
 
-_ModelT = TypeVar("_ModelT", AgentSpec, TeamSpec)
+_ModelT = TypeVar("_ModelT", bound=AgentSpec)
 
 
 class WorkflowAdmissionError(Exception):
@@ -44,7 +44,6 @@ class NodeExecutionMode(StrEnum):
 
     DIRECT = "direct"
     SUBAGENT = "subagent"
-    TEAM = "team"
 
 
 RESERVED_NODE_CONFIG_FIELDS = frozenset(
@@ -134,7 +133,7 @@ def _validate_node_config(node: WorkflowNodeSpec) -> None:
     if not isinstance(raw_mode, str):
         raise WorkflowAdmissionError(f"node {node.key!r} execution_mode must be a string")
     try:
-        mode = NodeExecutionMode(raw_mode)
+        NodeExecutionMode(raw_mode)
     except ValueError as exc:
         valid = "|".join(item.value for item in NodeExecutionMode)
         raise WorkflowAdmissionError(
@@ -142,17 +141,12 @@ def _validate_node_config(node: WorkflowNodeSpec) -> None:
         ) from exc
 
     tools = _string_sequence(config.get("tools"), owner=f"node {node.key!r} tools")
+    if "mas_team" in config:
+        raise WorkflowAdmissionError(
+            f"node {node.key!r} mas_team execution is retired; "
+            "express declared multi-agent work as explicit DAG leaves"
+        )
     agent = _model_from_config(config, "mas_agent", AgentSpec, node.key)
-    team = _model_from_config(config, "mas_team", TeamSpec, node.key)
-    if agent is not None and team is not None:
-        raise WorkflowAdmissionError(f"node {node.key!r} cannot declare both mas_agent and mas_team")
-    if team is not None:
-        require_executed_team(team)
-        if mode is not NodeExecutionMode.TEAM:
-            raise WorkflowAdmissionError(f"node {node.key!r} mas_team requires execution_mode='team'")
-        _require_tools_within_node(team.declared_tools(), tools, owner=f"team {team.id!r}")
-    elif mode is NodeExecutionMode.TEAM:
-        raise WorkflowAdmissionError(f"node {node.key!r} execution_mode='team' requires mas_team")
     if agent is not None:
         if agent.role != node.role:
             raise WorkflowAdmissionError(f"agent {agent.id!r} role must match node {node.key!r} role")

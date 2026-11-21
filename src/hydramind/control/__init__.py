@@ -64,17 +64,6 @@ from hydramind.control.gate_contracts import (
     SessionGateSubject,
 )
 from hydramind.control.gate_routes import DecisionRefusedError, GateRoute
-from hydramind.control.interaction_state import (
-    DurableInteraction,
-    DurableMessage,
-    DurableProtocolOutcome,
-    DurableTurn,
-    durable_interaction_id,
-)
-from hydramind.control.interaction_turn_lease import (
-    RecoveredDurableTurn,
-    TurnLeaseError,
-)
 from hydramind.control.models import (
     AgentReport,
     DecisionFact,
@@ -148,10 +137,6 @@ __all__ = [
     "DecisionActorKind",
     "DecisionFact",
     "DecisionRefusedError",
-    "DurableInteraction",
-    "DurableMessage",
-    "DurableProtocolOutcome",
-    "DurableTurn",
     "EffectRequest",
     "EffectRequestError",
     "EffectRequestScope",
@@ -196,7 +181,6 @@ __all__ = [
     "ProposedStateTransition",
     "ProposedTransitionKind",
     "RecipeInstanceBinding",
-    "RecoveredDurableTurn",
     "RecoverySignal",
     "RecoverySignalKind",
     "RuntimeDecision",
@@ -220,13 +204,11 @@ __all__ = [
     "TransitionAuthorization",
     "TransitionAuthorizationScope",
     "TransitionAuthorizationSource",
-    "TurnLeaseError",
     "VerifierProofStatus",
     "VerifierResult",
     "WorkflowBlueprint",
     "WorkflowNodeSpec",
     "WorkflowRevision",
-    "durable_interaction_id",
     "is_valid_attempt_transition",
     "is_valid_node_transition",
     "is_valid_session_transition",

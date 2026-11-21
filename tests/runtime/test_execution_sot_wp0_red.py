@@ -202,7 +202,7 @@ def _durable_effect_snapshot(session: RuntimeSession) -> dict[str, Any]:
             for key, node in sorted(session.nodes.items())
         },
         "effect_requests": tuple(sorted(session.effect_requests)),
-        "durable_interactions": tuple(sorted(session.durable_interactions)),
+        "runtime_format": session.runtime_format,
         "interaction_log_ids": tuple(
             item.get("id")
             for item in session.metadata.get("interaction_log", ())

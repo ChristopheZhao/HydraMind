@@ -30,10 +30,6 @@ from hydramind.mas import AgentSpec
 from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind, compact_text
 
 
-class ChildExecutionRefusedError(RuntimeError):
-    """Control committed a child turn without authorizing it (a recorded refusal)."""
-
-
 class CompactionResult(BaseModel):
     """Outcome of a context-compaction request owned by the execution harness."""
 

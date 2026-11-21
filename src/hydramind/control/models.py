@@ -39,7 +39,6 @@ from hydramind.control.gate_contracts import (
     canonical_contract_digest,
 )
 from hydramind.control.gate_routes import GateRoute
-from hydramind.control.interaction_state import DurableInteraction
 from hydramind.control.states import (
     AttemptStatus,
     DecisionActorKind,
@@ -574,6 +573,7 @@ class RuntimeSession(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    runtime_format: Literal["node-execution-1"]
     id: str = Field(default_factory=lambda: _new_id("sess"))
     orchestration: SessionOrchestration
     workflow_name: str
@@ -623,17 +623,6 @@ class RuntimeSession(BaseModel):
         description=(
             "Durable Control-owned effect request identity and lifecycle truth. "
             "Keys are opaque request ids; raw tool arguments are never stored."
-        ),
-    )
-    durable_interactions: dict[str, DurableInteraction] = Field(
-        default_factory=dict,
-        description=(
-            "Durable, control-owned authoritative native MAS interaction state "
-            "(S5a). Maps interaction id -> DurableInteraction with full-content "
-            "authoritative turns/messages + typed protocol outcome and a "
-            "version/append sequence. This is the AUTHORITATIVE durable form; "
-            "metadata['interaction_log'] (InteractionLogRecord) stays a bounded "
-            "preview projection. Only SessionService mutates this."
         ),
     )
     committed_session_transition: SessionTransitionCommit | None = None

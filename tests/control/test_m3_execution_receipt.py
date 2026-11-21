@@ -23,7 +23,6 @@ from hydramind.control import (
     SqliteSessionStore,
     WorkflowBlueprint,
     WorkflowNodeSpec,
-    durable_interaction_id,
 )
 from hydramind.control.episode_contracts import (
     AgentExecutionTrace,
@@ -32,7 +31,6 @@ from hydramind.control.episode_contracts import (
     ToolCallEvidence,
 )
 from hydramind.control.session_execution import ExecutionLeaseError
-from hydramind.control.session_service import InvalidTransitionError
 from hydramind.control.states import AttemptStatus, NodeStatus, SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness.base import (
@@ -125,7 +123,8 @@ async def test_sqlite_receipt_reclaims_same_attempt_and_commits_only_final_autho
     assert captured.episode_receipt.result.invocation.reasoning_content == "reasoning"
     before = await service.get_session(sid)
     assert before.nodes["work"].status is NodeStatus.RUNNING
-    assert not before.durable_interactions
+    assert before.runtime_format == "node-execution-1"
+    assert not hasattr(before, "durable_interactions")
     await plane.abort_node_execution(sid, attempt.id, lease_token=attempt.lease_token, reason="verifier crash")
     rebuilt_service = SessionService(SqliteSessionStore(path))
     rebuilt = ControlPlane(rebuilt_service, gate_fn=plane._gate_fn)
@@ -239,18 +238,10 @@ async def test_exact_dispatched_late_completion_does_not_require_current_lease()
 
 
 async def test_raw_single_agent_interaction_and_child_admission_are_closed_without_write():
-    service, plane, sid, attempt = await _runtime()
-    interaction_id = durable_interaction_id(sid, "work", attempt.assignment_id)
-    version = (await service.get_session(sid)).version
-    with pytest.raises(InvalidTransitionError, match="declared TEAM"):
-        await plane.start_interaction(sid, interaction_id=interaction_id, node_key="work", execution_id=attempt.id,
-                                      interaction_kind="subagent", team_id=None, protocol_mode=None, topology=None)
-    with pytest.raises(InvalidTransitionError, match="declared TEAM"):
-        await plane.admit_child_execution(sid, interaction_id=interaction_id, node_key="work", execution_id=attempt.id,
-                                          interaction_kind="subagent", turn_index=0, actor_id="writer",
-                                          request_payload={}, harness_id="actual-harness", trace_id="child-trace",
-                                          lease_owner="fake-parent")
-    assert (await service.get_session(sid)).version == version
+    service, plane, _sid, _attempt = await _runtime()
+    for retired in ("start_interaction", "admit_child_execution", "consume_child_execution_outcome"):
+        assert not hasattr(plane, retired)
+        assert not hasattr(service, retired)
 
 
 @pytest.mark.parametrize("corruption", ["assignment", "gate", "role", "authorization_proposal"])

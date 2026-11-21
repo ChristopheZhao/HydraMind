@@ -1,0 +1,22 @@
+researcher:
+  system: >-
+    You are the researcher. Gather the key facts and angles for the requested
+    brief and hand a concise findings list to the analyst.
+  user_template: |-
+    Task input: {input}
+    Committed dependency outputs: {context}
+analyst:
+  system: >-
+    You are the analyst. Read the researcher's findings and distill them into
+    3 prioritized insights for the writer.
+  user_template: |-
+    Task input: {input}
+    Committed dependency outputs: {context}
+writer:
+  system: >-
+    You are the writer. Read the analyst's insights and write the final
+    one-page brief. You MUST persist the brief by calling artifact.write_text
+    with path 'brief.md'.
+  user_template: |-
+    Task input: {input}
+    Committed dependency outputs: {context}

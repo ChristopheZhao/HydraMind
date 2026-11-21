@@ -63,8 +63,7 @@ def _event(content: str = PREVIEW, *, session_id: str = "old-session") -> Observ
     return ObservationEvent(
         kind=ObservationEventKind.AGENT_MESSAGE_SENT,
         session_id=session_id, node_key="work", actor="worker", source="orchestration",
-        detail={"interaction_id": "old-interaction", "turn_index": 0,
-                "role": "writer", "content_preview": content},
+        detail={"schema_version": 2, "role": "writer", "content_preview": content},
     )
 
 
@@ -217,22 +216,41 @@ async def test_custom_retriever_is_checked_at_actual_framework_consumption() -> 
 
 @pytest.mark.asyncio
 async def test_real_committed_member_preview_does_not_replace_control_feedback() -> None:
-    from tests.orchestration.test_team_feedback_authority import _agent, _pipeline
-    from tests.orchestration.test_turn_limit_ends_loop import _echo_registry
+    from hydramind.observability import Emitter
 
-    _, workflow = _pipeline()
+    workflow = WorkflowBlueprint(
+        name="declared-dag-pipeline",
+        nodes=(
+            WorkflowNodeSpec(
+                key="first",
+                role="first",
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+                config={"execution_mode": "subagent"},
+            ),
+            WorkflowNodeSpec(
+                key="second",
+                role="second",
+                requires=("first",),
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+                config={"execution_mode": "subagent"},
+            ),
+        ),
+    )
     store = InMemoryMemoryStore()
     observer = AgentTurnMemoryObserver(MemoryWriteAuthority(store))
+    emitter = Emitter([observer])
     provider = MockProvider(scripted=[ScriptedTurn(content=PREVIEW), ScriptedTurn(content="done")])
-    service = SessionService(InMemorySessionStore())
-    agent = _agent(provider, service, workflow, _echo_registry([]), observer)
+    service = SessionService(InMemorySessionStore(), emitter=emitter)
+    agent = OrchestratorAgent(
+        provider, _no_gate_control(service), workflow, emitter=emitter
+    )
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
-    interaction = next(iter(stored.durable_interactions.values()))
-    message = next(item for item in interaction.messages if item.sender == "first")
-    assert message.content == PREVIEW
-    assert next(item.content for item in provider.invocations[-1]["messages"] if item.name == "first") == PREVIEW
+    assert stored.nodes["first"].latest_attempt().output == {"text": PREVIEW}
+    assert PREVIEW in json.dumps(
+        [m.model_dump(mode="json") for m in provider.invocations[-1]["messages"]]
+    )
     assert (await store.scan(MemoryScope.AGENT, "first"))[0].value["content_preview"] == PREVIEW
 
     later_provider = MockProvider(scripted=[_plan(), ScriptedTurn(content='{"done":true}'),

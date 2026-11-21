@@ -140,7 +140,8 @@ async def test_same_main_chooses_members_and_rebuilds_from_control_without_repla
         assert assistant.reasoning_content == f"worker-round-{index}"
         assert assistant.tool_calls[0].id == result.tool_results[0].tool_call_id == f"call-{index}"
         assert json.loads(result.tool_results[0].content)["result"] == {"echo": index}
-    assert before.durable_interactions == {}
+    assert before.runtime_format == "node-execution-1"
+    assert not hasattr(before, "durable_interactions")
     actual = before.nodes["work"].latest_attempt()
     child = actual.admitted_outcome
     assert actual.episode_receipt is not None
@@ -168,9 +169,10 @@ async def test_same_main_chooses_members_and_rebuilds_from_control_without_repla
         assert event.actor == chosen
         assert event.session_id == before.id and event.node_key == "work"
         assert event.execution_id == child.execution_id and event.trace_id == child.trace_id
-        assert detail.interaction_id is None and detail.turn_index is None
+        assert detail.schema_version == 2
         assert detail.assignment_id == actual.assignment_id
-        assert detail.team_id is None and detail.topology is None
+        for retired_key in ("interaction_id", "turn_index", "team_id", "topology", "workspace_id"):
+            assert retired_key not in event.detail
     assert AgentMessageSentDetail.from_event_detail(worker_events[-1].detail).content_preview == worker_text
     records = await memory.scan(MemoryScope.AGENT, chosen)
     assert len(records) == 1 and records[0].origin.kind is MemoryOriginKind.OBSERVATION_MESSAGE
@@ -204,7 +206,8 @@ async def test_same_main_chooses_members_and_rebuilds_from_control_without_repla
     assert [fact.kind.value for fact in after.decisions] == ["plan", "revise", "complete"]
     assert all(fact.actor == "orchestrator" for fact in after.decisions)
     assert after.effect_requests == before.effect_requests
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
+    assert not hasattr(after, "durable_interactions")
     assert all(len(node.attempts) == 1 for node in after.nodes.values())
     assert all(spec.config["execution_mode"] == "subagent" for spec in after.workflow_blueprint.nodes)
     assert calls == list(range(tool_rounds))
@@ -292,7 +295,8 @@ async def test_explicit_application_delivery_gate_and_real_harness_reach_r3_then
     assert stop.gate_route is GateRoute.DELIVERY_FAILED_AUTONOMOUS
     before = await agent._control.service.get_session(session.id)
     assert before.status is SessionStatus.WAITING_GATE and before.decision_rounds_used == 1
-    assert before.durable_interactions == {}
+    assert before.runtime_format == "node-execution-1"
+    assert not hasattr(before, "durable_interactions")
     actual = before.nodes["work"].latest_attempt()
     assert actual.episode_receipt is not None
     assert actual.admitted_outcome.harness_id == HydraMindExecutionHarness.name
@@ -333,7 +337,8 @@ async def test_explicit_application_delivery_gate_and_real_harness_reach_r3_then
     assert main_input["decision"]["trigger"] == "acceptance_failed"
     assert "declared_exact_output_differs" in json.dumps(main_input["node_facts"])
     assert "not ready" in json.dumps(main_input["node_facts"])
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
+    assert not hasattr(after, "durable_interactions")
     assert not any(event.kind is ObservationEventKind.AGENT_HANDOFF for event in observer.events)
     if resolution != "fail_session":
         assert after.status is SessionStatus.COMPLETED
@@ -341,7 +346,7 @@ async def test_explicit_application_delivery_gate_and_real_harness_reach_r3_then
         assert len([event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]) == 2
     else:
         assert after.status is SessionStatus.FAILED
-        assert len(provider.invocations) == 3 and len(after.durable_interactions) == 0
+        assert len(provider.invocations) == 3 and after.runtime_format == "node-execution-1"
 
 
 @pytest.mark.asyncio
@@ -375,7 +380,8 @@ async def test_parent_commit_crash_reuses_child_without_reemitting_agent_memory(
     actual = before.nodes["work"].latest_attempt()
     assert actual.status.value == "running" and actual.lease_token is None
     assert actual.episode_receipt is not None and actual.admitted_outcome is None
-    assert before.durable_interactions == {}
+    assert before.runtime_format == "node-execution-1"
+    assert not hasattr(before, "durable_interactions")
     assert calls == [91] and len(before.effect_requests) == 1
     first_events = [event for event in observer.events if event.kind in {
         ObservationEventKind.AGENT_TURN_STARTED,
@@ -395,7 +401,8 @@ async def test_parent_commit_crash_reuses_child_without_reemitting_agent_memory(
     assert after.nodes["work"].assignment_id == before.nodes["work"].assignment_id
     assert [attempt.status.value for attempt in after.nodes["work"].attempts] == ["succeeded"]
     assert after.nodes["work"].latest_attempt().id == actual.id
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
+    assert not hasattr(after, "durable_interactions")
     assert after.effect_requests == before.effect_requests and calls == [91]
     assert [call["role"] for call in rebuilt_provider.invocations] == ["planner"]
     assert [event for event in observer.events if event.kind in {
@@ -430,7 +437,8 @@ async def test_subagent_observation_is_the_committed_canonical_message(tmp_path,
     assert (await agent.run_session(session.id)).kind is RuntimeDecisionKind.COMPLETE
     after = await agent._control.service.get_session(session.id)
     from hydramind.control.episode_contracts import episode_result_content
-    assert after.durable_interactions == {}
+    assert after.runtime_format == "node-execution-1"
+    assert not hasattr(after, "durable_interactions")
     outcome = after.nodes["work"].latest_attempt().admitted_outcome
     [event] = [event for event in observer.events if event.kind is ObservationEventKind.AGENT_MESSAGE_SENT]
     [record] = await memory.scan(MemoryScope.AGENT, "worker-a")

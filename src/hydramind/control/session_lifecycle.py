@@ -6,7 +6,6 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
 from hydramind.control.models import (
     EffectiveExecutionProfile,
@@ -46,6 +45,7 @@ def create_runtime_session(
     nodes = {node.key: NodeState(key=node.key, assignment_id=assignment_id)
              for node in blueprint.nodes}
     return RuntimeSession(
+        runtime_format="node-execution-1",
         orchestration=orchestration,
         workflow_name=blueprint.name,
         workflow_version=blueprint.version,
@@ -91,8 +91,6 @@ def transition_session(
     session.updated_at = now
     if to_ in _TERMINAL_SESSION_STATUSES:
         execution_bookkeeping.clear_session_execution_leases(session)
-    if to_ is SessionStatus.CANCELLED:
-        turn_lease_bookkeeping.clear_session_turn_leases(session, now=now)
 
 
 __all__ = [

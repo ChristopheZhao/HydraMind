@@ -38,7 +38,7 @@ def _agent_event(
         trace_id=f"trace-agent-{turn_index}",
         execution_id=f"exec-agent-{turn_index}",
         actor=actor,
-        detail={"turn_index": turn_index, "interaction_id": "interaction-exec-1"},
+        detail={"schema_version": 2, "role": actor},
     )
 
 
@@ -131,8 +131,7 @@ async def test_agent_turn_observer_writes_agent_scope_entry() -> None:
             node_key="collaborate",
             actor="writer",
             detail={
-                "turn_index": 0,
-                "interaction_id": "interaction-exec-1",
+                "schema_version": 2,
                 "role": "writer",
                 "content_preview": "draft-text",
             },

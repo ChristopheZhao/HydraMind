@@ -39,17 +39,14 @@ from hydramind.queue import InMemoryQueueAdapter
 from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
 from tests.gate_facts import FixedFactEvaluator
-from tests.orchestration.plan001_wp0r_support import (
-    NODE_KEY,
-    WORKER_A,
-)
 from tests.orchestration.test_goal_repair_runtime import (
     _DIGEST,
     CountingPlanner,
     _verifier_gate_fn,
 )
-from tests.orchestration.test_runtime_error_abort import _install_refused_child_adapter
 
+NODE_KEY = "work"
+WORKER_A = "worker_a"
 _REASON = "provider returned 500"
 
 
@@ -311,8 +308,7 @@ async def test_r5a_admits_no_human_decision(resolution: NodeResolution) -> None:
 
 
 @pytest.mark.asyncio
-async def test_retired_child_adapter_does_not_intercept_actual_subagent_execution(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_refused_child_adapter(monkeypatch)
+async def test_retired_child_adapter_does_not_intercept_actual_subagent_execution() -> None:
     from hydramind.control import (
         BUILTIN_NO_GATE_POLICY,
         GoalWorkflowProposal,
@@ -320,14 +316,20 @@ async def test_retired_child_adapter_does_not_intercept_actual_subagent_executio
         WorkflowNodeSpec,
     )
     from tests.goal_control import goal_execution_profile
-    from tests.orchestration.plan001_wp0r_support import gate_fn
+
     workflow = WorkflowBlueprint(name="single-child-r5a", nodes=(WorkflowNodeSpec(
         key=NODE_KEY, role=WORKER_A, gate_policy=BUILTIN_NO_GATE_POLICY, config={"execution_mode": "subagent"},
     ),))
     service = SessionService(InMemorySessionStore(), goal_workflow_admission=lambda _: None)
-    control = ControlPlane(service, gate_fn=gate_fn())
+    control = ControlPlane(
+        service,
+        gate_fn=GateRegistry(
+            profile_ref=BUILTIN_NO_GATE_POLICY.profile_ref,
+            profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
+        ).to_gate_fn(),
+    )
     session = await service.create_goal_session(
-        GoalWorkflowProposal(goal={"objective": "single child failure"}, blueprint=workflow),
+        GoalWorkflowProposal(goal={"objective": "single child execution"}, blueprint=workflow),
         orchestration=SessionOrchestration.AUTONOMOUS,
         effective_execution_profile=goal_execution_profile(),
     )
@@ -343,7 +345,8 @@ async def test_retired_child_adapter_does_not_intercept_actual_subagent_executio
     assert await queue.dead_letters() == ()
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.RUNNING
+    assert stored.runtime_format == "node-execution-1"
     node = stored.nodes[NODE_KEY]
     assert node.status is NodeStatus.COMPLETED and node.latest_gate() is None
     assert node.latest_attempt().episode_receipt is not None
-    assert stored.durable_interactions == {}
+    assert not hasattr(stored, "durable_interactions")

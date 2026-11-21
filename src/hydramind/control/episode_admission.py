@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
 from hydramind.control.episode_contracts import (
     ExecutionEpisodeOutcome,
@@ -15,14 +14,12 @@ from hydramind.control.episode_contracts import (
     ToolCallEvidence,
     VerifierProofStatus,
 )
-from hydramind.control.interaction_state import TurnStatus, durable_interaction_id
 from hydramind.control.models import NodeAttempt, RuntimeSession
 from hydramind.control.states import (
     AttemptStatus,
     EffectRequestStatus,
     ExecutionLeaseMode,
     NodeStatus,
-    SessionStatus,
     ToolExecutionStatus,
 )
 
@@ -47,19 +44,6 @@ class EpisodeAdmissionResult:
     status: EpisodeAdmissionStatus
     snapshot: ExecutionEpisodeOutcome
     attempt_id: str
-    digest: str
-
-
-@dataclass(frozen=True)
-class ChildEpisodeAdmissionResult:
-    """Validated child occurrence bound to one durable interaction turn."""
-
-    status: EpisodeAdmissionStatus
-    snapshot: ExecutionEpisodeOutcome
-    interaction_id: str
-    turn_index: int
-    attempt_id: str
-    parent_attempt_id: str
     digest: str
 
 
@@ -130,143 +114,6 @@ def validate_episode_outcome(
         attempt_id=attempt.id,
         digest=digest,
     )
-
-
-def validate_child_episode_outcome(
-    session: RuntimeSession,
-    interaction_id: str,
-    turn_index: int,
-    outcome: ExecutionEpisodeOutcome,
-    *,
-    as_of: datetime,
-) -> ChildEpisodeAdmissionResult:
-    """Validate one child Harness outcome without mutating durable state."""
-
-    snapshot = ExecutionEpisodeOutcome.model_validate_json(outcome.canonical_json())
-    interaction = session.durable_interactions.get(interaction_id)
-    if interaction is None or interaction.session_id != session.id:
-        raise EpisodeAdmissionError(
-            f"child interaction {interaction_id!r} is missing from session"
-        )
-    turn = interaction.turn_by_index(turn_index)
-    if turn is None or turn.attempt_id is None or turn.parent_execution_id is None:
-        raise EpisodeAdmissionError(
-            f"child turn {interaction_id!r}:{turn_index} has no admitted occurrence"
-        )
-    try:
-        parent_attempt, node = execution_bookkeeping.find_attempt_by_id(
-            session, turn.parent_execution_id,
-        )
-    except execution_bookkeeping.ExecutionLeaseError as exc:
-        raise EpisodeAdmissionError(str(exc)) from exc
-    if (
-        interaction.assignment_id is None or parent_attempt.assignment_id is None
-        or interaction.assignment_id != parent_attempt.assignment_id
-        or interaction.id != interaction_id or interaction.node_key != node.key
-        or interaction.id != durable_interaction_id(
-            session.id, node.key, parent_attempt.assignment_id,
-        )
-    ):
-        raise EpisodeAdmissionError("child interaction assignment binding conflicts")
-    digest = snapshot.canonical_digest()
-    if turn.admitted_outcome_digest is not None:
-        if turn.admitted_outcome_digest != digest or turn.admitted_outcome is None:
-            raise EpisodeAdmissionConflictError(
-                f"child execution {turn.attempt_id!r} already admitted "
-                "a different or incomplete outcome"
-            )
-        if turn.admitted_outcome.canonical_digest() != digest:
-            raise EpisodeAdmissionConflictError(
-                f"child execution {turn.attempt_id!r} stored outcome is inconsistent"
-            )
-        return ChildEpisodeAdmissionResult(
-            status=EpisodeAdmissionStatus.DUPLICATE,
-            snapshot=ExecutionEpisodeOutcome.model_validate_json(
-                turn.admitted_outcome.canonical_json()
-            ),
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            attempt_id=turn.attempt_id,
-            parent_attempt_id=turn.parent_execution_id,
-            digest=digest,
-        )
-
-    if snapshot.session_id != session.id:
-        raise EpisodeAdmissionError("child outcome targets a different session")
-    if snapshot.node_key != interaction.node_key:
-        raise EpisodeAdmissionError("child outcome targets a different node")
-    if snapshot.execution_id != turn.attempt_id:
-        raise EpisodeAdmissionError("child outcome targets a different attempt")
-    if snapshot.harness_id != turn.harness_id:
-        raise EpisodeAdmissionError("child outcome harness does not match admission")
-    if snapshot.trace_id != turn.trace_id:
-        raise EpisodeAdmissionError("child outcome trace does not match admission")
-    if session.status in {
-        SessionStatus.COMPLETED,
-        SessionStatus.FAILED,
-        SessionStatus.CANCELLED,
-    }:
-        raise EpisodeAdmissionError(
-            f"child outcome cannot commit while session is {session.status.value}"
-        )
-    try:
-        parent_attempt, node = execution_bookkeeping.find_attempt_by_id(
-            session,
-            turn.parent_execution_id,
-        )
-    except execution_bookkeeping.ExecutionLeaseError as exc:
-        raise EpisodeAdmissionError(str(exc)) from exc
-    if node.key != interaction.node_key or parent_attempt.node_key != snapshot.node_key:
-        raise EpisodeAdmissionError("child parent execution belongs to a different node")
-    if node.assignment_id is None or parent_attempt.assignment_id != node.assignment_id:
-        raise EpisodeAdmissionError("child parent assignment binding is stale")
-    if node.status is not NodeStatus.RUNNING:
-        raise EpisodeAdmissionError("child parent node is not running")
-    if parent_attempt.status is not AttemptStatus.RUNNING:
-        raise EpisodeAdmissionError("child parent execution is not running")
-    if turn.status is not TurnStatus.PENDING:
-        raise EpisodeAdmissionError("child turn is not pending")
-    if snapshot.lease_token is None:
-        raise EpisodeAdmissionError("child outcome requires its turn lease token")
-    try:
-        turn_lease_bookkeeping.assert_durable_turn_lease(
-            turn,
-            snapshot.lease_token,
-            as_of=as_of,
-        )
-    except turn_lease_bookkeeping.TurnLeaseError as exc:
-        raise EpisodeAdmissionError(str(exc)) from exc
-    _validate_child_report_identity(snapshot)
-    _validate_proposal(snapshot)
-    _validate_model_and_verifier_evidence(snapshot)
-    _validate_tool_evidence(session, parent_attempt, snapshot)
-    return ChildEpisodeAdmissionResult(
-        status=EpisodeAdmissionStatus.ADMITTED,
-        snapshot=snapshot,
-        interaction_id=interaction_id,
-        turn_index=turn_index,
-        attempt_id=turn.attempt_id,
-        parent_attempt_id=turn.parent_execution_id,
-        digest=digest,
-    )
-
-
-def _validate_child_report_identity(outcome: ExecutionEpisodeOutcome) -> None:
-    report = outcome.report
-    nested_identity = {
-        "node_key": (report.node_key, outcome.node_key),
-        "execution_id": (report.execution_id, outcome.execution_id),
-        "trace_id": (report.trace_id, outcome.trace_id),
-        "harness_id": (report.harness_id, outcome.harness_id),
-        "lease_token": (report.lease_token, outcome.lease_token),
-    }
-    mismatched = [
-        name for name, (nested, envelope) in nested_identity.items() if nested != envelope
-    ]
-    if mismatched:
-        raise EpisodeAdmissionError(
-            "child report identity does not match outcome: " + ", ".join(mismatched)
-        )
 
 
 def _validate_occurrence_identity(
@@ -493,11 +340,9 @@ def validate_tool_result_evidence(
 
 
 __all__ = [
-    "ChildEpisodeAdmissionResult",
     "EpisodeAdmissionConflictError",
     "EpisodeAdmissionError",
     "EpisodeAdmissionResult",
     "EpisodeAdmissionStatus",
-    "validate_child_episode_outcome",
     "validate_episode_outcome",
 ]

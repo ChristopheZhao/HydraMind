@@ -20,9 +20,6 @@ from hydramind.control import (
     ControlPlane,
     DecisionActorKind,
     DecisionRefusedError,
-    DurableInteraction,
-    DurableProtocolOutcome,
-    DurableTurn,
     EffectiveExecutionProfile,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
@@ -56,12 +53,6 @@ from hydramind.control import (
     VerifierResult,
     WorkflowBlueprint,
     WorkflowNodeSpec,
-    durable_interaction_id,
-)
-from hydramind.control.interaction_state import (
-    InteractionStatus,
-    TurnStatus,
-    canonical_child_request_digest,
 )
 from hydramind.control.verifier_contracts import (
     ARTIFACT_PROFILE_REF,
@@ -76,7 +67,6 @@ from hydramind.gating import (
     VerifierFeedbackEvaluator,
 )
 from hydramind.harness import ProviderFailure, ProviderFailureKind, ProviderInvocationError
-from hydramind.mas import CoordinatorOutcome
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
     ExecutionPlan,
@@ -89,8 +79,6 @@ from hydramind.orchestration import (
 )
 from hydramind.orchestration.builtin_prompts.planner import render_revise_plan_prompt
 from hydramind.orchestration.goal_repair import (
-    COORDINATOR_SUMMARY_MAX_CHARS,
-    MAX_TURN_FACTS,
     NODE_OUTPUT_SUMMARY_MAX_CHARS,
     TRUNCATION_MARKER,
     DecisionRequest,
@@ -1358,15 +1346,14 @@ async def test_replan_feedback_comes_from_gate_facts_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() -> None:
+async def test_replan_facts_come_from_admitted_gate_facts_not_wire_payload() -> None:
     store = InMemorySessionStore()
     wire = {"aggregation": {"summary": "WIRE CONCLUSION"}, "results": ["raw transcript"]}
     control, session_id, gate = await _session_with_gate(
-        "write the missing report", team_turns=3,
+        "write the missing report",
         output={"collaboration": wire, "text": "node text"},
         store=store,
     )
-    await _seed_team_interaction(store, session_id, gate, summary="DURABLE CONCLUSION", gated_turns=2)
     before = node_facts_for_replan(await control.service.get_session(session_id), gate)
     before_returned = returned_node_facts(await control.service.get_session(session_id))
     _tamper_wire_payload(store, session_id, gate)
@@ -1382,25 +1369,17 @@ async def test_replan_facts_come_from_durable_team_outcome_not_wire_payload() ->
         ("failed_verifier", "delivery", "failed"),
     ]
     assert before.failed_verifiers == ("artifact.exists",)
-    assert before.coordinator_summary == "DURABLE CONCLUSION"
-    assert [
-        [check.status for check in item.gate_checks] for item in before.turn_facts
-    ] == [
-        ["failed"],
-        ["failed"],
-        [],
-    ]
+    assert before.coordinator_summary is None
+    assert before.turn_facts == ()
     assert before.output_summary == '{"text": "node text"}'
     assert "WIRE" not in before.model_dump_json()
     assert "raw transcript" not in before.model_dump_json()
-    goal = GoalSpec(objective="team work")
+    goal = GoalSpec(objective="work")
     plan = ExecutionPlan(name="p", goal=goal, tasks=(PlanTaskSpec(key="work", role="writer"),))
     assert render_revise_plan_prompt(
         goal, plan, (), node_facts=(before,)
     ) == render_revise_plan_prompt(goal, plan, (), node_facts=(after,))
 
-    # This is a retained declared TEAM history, whose R4 stop belongs to a
-    # human. Wire-cache corruption cannot change its formally admitted result.
     await control.submit_decision(session_id, HumanDecision(
         gate_id=gate.id, resolution=NodeResolution.ACCEPT,
         accepted_checks=("failed_verifier",), actor="operator",
@@ -1431,27 +1410,15 @@ async def test_replan_facts_are_bounded_and_mark_truncation() -> None:
     _control, session_id, gate = await _session_with_gate(
         "too long",
         output={"text": "x" * (NODE_OUTPUT_SUMMARY_MAX_CHARS * 3)},
-        store=store, team_turns=MAX_TURN_FACTS + 5,
-    )
-    await _seed_team_interaction(
-        store,
-        session_id,
-        gate,
-        summary="s" * (COORDINATOR_SUMMARY_MAX_CHARS * 3),
-        gated_turns=MAX_TURN_FACTS + 4,
+        store=store,
     )
 
     facts = node_facts_for_replan(store._sessions[session_id], gate)
 
     assert len(facts.output_summary) == NODE_OUTPUT_SUMMARY_MAX_CHARS
     assert facts.output_summary.endswith(TRUNCATION_MARKER) and facts.output_truncated
-    assert facts.coordinator_summary is not None
-    assert len(facts.coordinator_summary) == COORDINATOR_SUMMARY_MAX_CHARS
-    assert facts.coordinator_summary.endswith(TRUNCATION_MARKER)
-    assert facts.coordinator_summary_truncated
-    assert len(facts.turn_facts) == MAX_TURN_FACTS
-    assert facts.turn_facts_omitted == 5
-    assert facts.turn_facts[-1].turn_index == MAX_TURN_FACTS + 4
+    assert facts.coordinator_summary is None
+    assert facts.turn_facts == ()
 
 
 # ---- G2 decision facts (ADR-0015 D3) ---------------------------------------------
@@ -1583,18 +1550,12 @@ async def test_every_decision_authorization_resolves_to_its_fact() -> None:
 
 
 
-def _delivery_config(evaluator_ref: str = "artifact.exists", *, team_turns: int | None = None) -> dict[str, Any]:
-    config: dict[str, Any] = {"task_contract": TaskContract(
+def _delivery_config(evaluator_ref: str = "artifact.exists") -> dict[str, Any]:
+    del evaluator_ref
+    return {"task_contract": TaskContract(
         expected_artifacts=("report.md",),
         verifier_refs=(),
     ).model_dump(mode="json")}
-    if team_turns is not None:
-        config.update(execution_mode="team", mas_team={
-            "id": "historical-declared-team",
-            "members": [{"id": f"member-{index}", "role": "writer"} for index in range(team_turns)],
-            "protocol": {"orchestration": "declared", "mode": "team", "topology": "broadcast"},
-        })
-    return config
 
 def _goal_proposal() -> GoalWorkflowProposal:
     registry = _failed_verifier_registry()
@@ -1728,53 +1689,6 @@ def _decision(session_id: str, kind: RuntimeDecisionKind) -> RuntimeDecision:
     )
 
 
-async def _seed_team_interaction(
-    store: InMemorySessionStore, session_id: str, gate: Gate, *, summary: str, gated_turns: int,
-) -> None:
-    """Load explicit retained declared TEAM facts; this never admits or invokes old work."""
-
-    session = store._sessions[session_id]
-    parent = session.nodes["work"].attempts[-1]
-    spec = parent.node_spec_snapshot
-    assert session.orchestration is SessionOrchestration.DECLARED
-    assert spec is not None and spec.config["execution_mode"] == "team"
-    team = spec.config["mas_team"]
-    members = tuple(member["id"] for member in team["members"])
-    assert len(members) == gated_turns + 1
-    interaction_id = durable_interaction_id(session_id, "work", parent.assignment_id)
-    turns = []
-    for index, actor_id in enumerate(members):
-        execution_id = f"historical-child-{index}"
-        trace_id = f"{parent.trace_id}:historical:{index}"
-        child = ExecutionEpisodeOutcome(
-            session_id=session_id, node_key="work", execution_id=execution_id, trace_id=trace_id,
-            harness_id=parent.harness_id,
-            report=AgentReport(node_key="work", agent_id=spec.role, harness_id=parent.harness_id,
-                               execution_id=execution_id, trace_id=trace_id, output={"text": f"turn {index}"}),
-            proposed_transitions=(ProposedStateTransition(node_key="work", kind=ProposedTransitionKind.COMPLETE),),
-        )
-        child_gate = (await _failed_verifier_registry().to_gate_fn()(session, session.nodes["work"], child)
-                      if index < gated_turns else None)
-        turns.append(DurableTurn(
-            id=f"turn-{index}", interaction_id=interaction_id, turn_index=index, agent_id=actor_id,
-            attempt_id=execution_id, parent_execution_id=parent.id, harness_id=parent.harness_id,
-            trace_id=trace_id, gate_policy=spec.gate_policy,
-            request_digest=canonical_child_request_digest({
-                "role": spec.role, "instructions": "historical declared member", "tools": [], "parent_context": None,
-            }),
-            admitted_outcome=child if child_gate is not None else None,
-            admitted_outcome_digest=child.canonical_digest() if child_gate is not None else None,
-            committed_gate_result=child_gate,
-            status=TurnStatus.FAILED if child_gate is not None else TurnStatus.PENDING,
-        ))
-    session.durable_interactions[interaction_id] = DurableInteraction(
-        id=interaction_id, session_id=session_id, node_key="work", execution_id=parent.id,
-        assignment_id=parent.assignment_id, interaction_kind="team", team_id=team["id"],
-        protocol_mode=team["protocol"]["mode"], topology=team["protocol"]["topology"], member_ids=members,
-        status=InteractionStatus.FAILED, turns=tuple(turns),
-        outcome=DurableProtocolOutcome(coordinator=CoordinatorOutcome(summary=summary)),
-    )
-
 def _tamper_wire_payload(store: InMemorySessionStore, session_id: str, gate: Gate) -> None:
     attempt = store._sessions[session_id].nodes[gate.node_key].attempts[-1]
     tampered = {"aggregation": {"summary": "TAMPERED"}, "results": ["forged"]}
@@ -1812,7 +1726,6 @@ async def _session_with_gate(
     proof_status: VerifierProofStatus = VerifierProofStatus.FAILED,
     output: dict[str, object] | None = None,
     store: InMemorySessionStore | None = None,
-    team_turns: int | None = None,
 ) -> tuple[ControlPlane, str, Gate]:
     service = SessionService(store or InMemorySessionStore())
     registry = _failed_verifier_registry()
@@ -1825,7 +1738,7 @@ async def _session_with_gate(
                     key="work",
                     role="writer",
                     gate_policy=_policy_for(registry),
-                    config=_delivery_config(evaluator_ref, team_turns=team_turns),
+                    config=_delivery_config(evaluator_ref),
                 ),
             ),
         ),

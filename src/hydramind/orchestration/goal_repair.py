@@ -24,7 +24,6 @@ from hydramind.control import (
     OrchestratorDecisionTrigger,
     RuntimeSession,
     VerifierProofStatus,
-    durable_interaction_id,
 )
 from hydramind.control.session_execution import committed_execution_facts
 from hydramind.mas import AgentSpec
@@ -169,45 +168,6 @@ def _node_facts(
         _output_text(attempt),
         NODE_OUTPUT_SUMMARY_MAX_CHARS,
     )
-    coordinator_summary: str | None = None
-    coordinator_truncated = False
-    turn_facts: tuple[ReplanTurnFact, ...] = ()
-    omitted = 0
-    interaction = None
-    if (attempt is not None and attempt.node_spec_snapshot is not None
-        and attempt.node_spec_snapshot.config.get("execution_mode") == "team"):
-        if attempt.assignment_id is None or attempt.node_key != node_key:
-            raise RuntimeError("feedback execution assignment binding is missing or inconsistent")
-        interaction_id = durable_interaction_id(session.id, node_key, attempt.assignment_id)
-        interaction = session.durable_interactions.get(interaction_id)
-        if interaction is not None and (
-            interaction.id != interaction_id or interaction.session_id != session.id
-            or interaction.node_key != node_key
-            or interaction.assignment_id != attempt.assignment_id
-        ):
-            raise RuntimeError("feedback interaction assignment binding conflicts")
-    if interaction is not None:
-        outcome = interaction.outcome
-        if outcome is not None and outcome.coordinator is not None:
-            coordinator_summary, coordinator_truncated = _bounded(
-                outcome.coordinator.summary,
-                COORDINATOR_SUMMARY_MAX_CHARS,
-            )
-        turns = interaction.turns
-        omitted = max(0, len(turns) - MAX_TURN_FACTS)
-        turn_facts = tuple(
-            ReplanTurnFact(
-                turn_index=turn.turn_index,
-                agent_id=turn.agent_id,
-                status=turn.status.value,
-                gate_checks=(
-                    _check_facts(turn.committed_gate_result)
-                    if turn.committed_gate_result is not None
-                    else ()
-                ),
-            )
-            for turn in turns[omitted:]
-        )
     return ReplanNodeFacts(
         node_key=node_key,
         assignment_id=attempt.assignment_id if attempt is not None else None,
@@ -226,10 +186,10 @@ def _node_facts(
         ),
         output_summary=output_summary,
         output_truncated=output_truncated,
-        coordinator_summary=coordinator_summary,
-        coordinator_summary_truncated=coordinator_truncated,
-        turn_facts=turn_facts,
-        turn_facts_omitted=omitted,
+        coordinator_summary=None,
+        coordinator_summary_truncated=False,
+        turn_facts=(),
+        turn_facts_omitted=0,
     )
 
 

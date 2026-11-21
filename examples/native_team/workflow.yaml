@@ -1,77 +1,89 @@
 name: native_team_brief
 version: "1"
 
-# A medium-complexity native-team MAS example (DoD-2 capstone).
+# Declared multi-agent pipeline on the unified session substrate (M3).
 #
-# ONE workflow node (`collaborate`) declares a native MAS team via
-# `config.mas_team`. The loader carries `config.mas_team` verbatim;
-# `execution_mode: team` makes the typed dispatch contract explicit; the
-# kernel scheduler then drives the members as scheduled agent turns.
-#
-# Topology: PIPELINE (researcher -> analyst -> writer). Each member reads the
-# accumulated output of its predecessors (the kernel PipelineStrategy threads a
-# peer's prior turn into the next member's context, speaker-attributed). The
-# WRITER is the last member and produces the final deliverable AND writes it to
-# the file artifact `brief.md` via an `artifact.write_text` tool call. The
-# tool-drain executes that write under `--artifact-root`.
-#
-# Verification: `config.task_contract.expected_artifacts` declares `brief.md`;
-# the workflow runtime wires the same safety/boundary verifier stack the goal
-# path uses, so `TaskContractVerifierRunner` (artifact existence + path safety)
-# and `ArtifactContainmentVerifierRunner` (artifact-root containment) verify the
-# produced artifact.
+# Topology: PIPELINE (researcher -> analyst -> writer) expressed as explicit
+# DAG leaves with per-leaf contracts, instructions, and permitted tools.
+# Each leaf runs as an actual SUBAGENT NodeAttempt; downstream leaves read all
+# committed ancestor outputs from Control facts. Only the writer declares
+# `expected_artifacts: [brief.md]` and persists `brief.md` via
+# `artifact.write_text`. `result_nodes` exposes all three leaf outputs in
+# `summary_output` without a separate TEAM container or DurableInteraction.
+result_nodes:
+  - researcher
+  - analyst
+  - writer
+
 nodes:
-  - key: collaborate
-    role: coordinator
-    description: >-
-      Run a research -> analysis -> writing pipeline that produces a verified
-      one-page brief artifact.
-    gate_policy:
-      mode: required
-      profile_ref: hydramind.gate-profile.required-verifier
-      profile_version: "1"
-      profile_digest: sha256:db0ef8db25f95bcb795ddf267dc4a45ff214a31829ef4d7ebcc21f3ae97b821f
-    # Tools available to this node's members. `artifact.write_text` lets the
-    # writer persist the deliverable under the artifact root.
+  - key: researcher
+    role: researcher
+    description: Gather key facts and angles for the requested brief.
+    tools: []
+    config:
+      execution_mode: subagent
+      mas_agent:
+        id: researcher
+        role: researcher
+        instructions: >-
+          You are the researcher. Gather the key facts and angles for the
+          requested brief and hand a concise findings list to the analyst.
+        tools: []
+      task_contract:
+        objective: Deliver research findings for the requested brief.
+        acceptance_criteria: []
+        expected_artifacts: []
+        negative_cases: []
+        verifier_refs: []
+        metadata: {}
+        quality_contract: null
+  - key: analyst
+    role: analyst
+    description: Distill committed research findings into prioritized insights.
+    requires:
+      - researcher
+    tools: []
+    config:
+      execution_mode: subagent
+      mas_agent:
+        id: analyst
+        role: analyst
+        instructions: >-
+          You are the analyst. Read the researcher's findings and distill
+          them into 3 prioritized insights for the writer.
+        tools: []
+      task_contract:
+        objective: Deliver 3 prioritized insights grounded in the research.
+        acceptance_criteria: []
+        expected_artifacts: []
+        negative_cases: []
+        verifier_refs: []
+        metadata: {}
+        quality_contract: null
+  - key: writer
+    role: writer
+    description: Write the final one-page brief and persist brief.md.
+    requires:
+      - analyst
     tools:
       - artifact.write_text
     config:
-      execution_mode: team
-      # The native MAS team. `mas_team` is the first-class TeamSpec the loader
-      # carries through to NativeTeamExecutor._team_spec_from_config.
-      mas_team:
-        id: brief-team
-        # PIPELINE topology: members act in declared order; member N reads the
-        # output of members 1..N-1.
-        protocol:
-          mode: team
-          topology: pipeline
-          aggregation: collect
-        # The team-level tool allowlist; each member further narrows it.
+      execution_mode: subagent
+      mas_agent:
+        id: writer
+        role: writer
         tools:
           - artifact.write_text
-        members:
-          - id: researcher
-            role: researcher
-            instructions: >-
-              You are the researcher. Gather the key facts and angles for the
-              requested brief and hand a concise findings list to the analyst.
-          - id: analyst
-            role: analyst
-            instructions: >-
-              You are the analyst. Read the researcher's findings and distill
-              them into 3 prioritized insights for the writer.
-          - id: writer
-            role: writer
-            # Only the writer may write the artifact.
-            tools:
-              - artifact.write_text
-            instructions: >-
-              You are the writer. Read the analyst's insights and write the
-              final one-page brief. You MUST persist the brief by calling
-              artifact.write_text with path 'brief.md'.
-      # Delivery contract verified by the runtime's verifier stack.
+        instructions: >-
+          You are the writer. Read the researcher's findings and the analyst's
+          insights and write the final one-page brief. You MUST persist the
+          brief by calling artifact.write_text with path 'brief.md'.
       task_contract:
         objective: Produce a verified one-page brief artifact.
+        acceptance_criteria: []
         expected_artifacts:
           - brief.md
+        negative_cases: []
+        verifier_refs: []
+        metadata: {}
+        quality_contract: null

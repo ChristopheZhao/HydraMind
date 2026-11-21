@@ -11,9 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import hydramind.control.effect_requests as effect_request_bookkeeping
-import hydramind.control.interaction_turn_lease as turn_lease_bookkeeping
 import hydramind.control.session_decisions as decision_bookkeeping
-import hydramind.control.session_durable_interactions as durable_interaction_bookkeeping
 import hydramind.control.session_execution as execution_bookkeeping
 import hydramind.control.session_gates as gate_bookkeeping
 import hydramind.control.session_interactions as interaction_bookkeeping
@@ -23,10 +21,8 @@ import hydramind.control.session_observability as session_observability
 import hydramind.control.session_persistence as session_persistence
 import hydramind.control.session_workflow as workflow_bookkeeping
 from hydramind.control.episode_admission import (
-    ChildEpisodeAdmissionResult,
     EpisodeAdmissionResult,
     EpisodeAdmissionStatus,
-    validate_child_episode_outcome,
     validate_episode_outcome,
 )
 from hydramind.control.episode_checks import mandatory_episode_checks, node_spec_digest
@@ -55,19 +51,6 @@ from hydramind.control.gate_routes import (
     DecisionRefusedError,
     GateRoute,
     gate_route,
-)
-from hydramind.control.interaction_state import (
-    CoordinationDecision,
-    DurableInteraction,
-    DurableInteractionKind,
-    DurableTurn,
-    InteractionStatus,
-    TurnStatus,
-    canonical_child_request_digest,
-    durable_interaction_id,
-)
-from hydramind.control.interaction_turn_lease import (
-    RecoveredDurableTurn,
 )
 from hydramind.control.models import (
     DecisionFact,
@@ -115,7 +98,6 @@ from hydramind.control.workflow_contract import (
     validate_workflow_blueprint,
     workflow_blueprint_digest,
 )
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome
 from hydramind.observability.emitter import Emitter
 
 
@@ -147,14 +129,6 @@ class ExecutionOutcomePreview:
     """One validated occurrence bound to the exact session snapshot gated."""
 
     admission: EpisodeAdmissionResult
-    session: RuntimeSession
-
-
-@dataclass(frozen=True)
-class ChildExecutionOutcomePreview:
-    """Validated child occurrence bound to the exact session snapshot gated."""
-
-    admission: ChildEpisodeAdmissionResult
     session: RuntimeSession
 
 
@@ -722,8 +696,8 @@ class SessionService:
         """Abort a running execution on a runtime error, as lease expiry would.
 
         The attempt is ABORTED, its node QUEUED, its dispatched effects UNKNOWN
-        and its child-turn leases reverted for resume. No gate, decision or
-        session status is written. An execution no longer running is a no-op.
+        and its execution lease released. No gate, decision or session status
+        is written. An execution no longer running is a no-op.
         """
 
         session = await self.get_session(session_id)
@@ -763,25 +737,9 @@ class SessionService:
         )
         if aborted is None:
             raise InvalidTransitionError(f"execution {execution_id!r} did not abort")
-        turns = turn_lease_bookkeeping.recover_execution_turn_leases(
-            session,
-            execution_id=execution_id,
-            now=now,
-        )
-        turn_execution_ids = {
-            turn.attempt_id
-            for item in turns
-            if (
-                turn := session.durable_interactions[
-                    item.interaction_id
-                ].turn_by_index(item.turn_index)
-            )
-            is not None
-            and turn.attempt_id is not None
-        }
         effect_request_bookkeeping.mark_dispatched_requests_unknown(
             session,
-            {execution_id, *turn_execution_ids},
+            {execution_id},
             now=now,
         )
         session.updated_at = now
@@ -932,458 +890,6 @@ class SessionService:
         )
         await self._sessions.put(session)
         return recorded
-
-    # ---- durable interaction state (authoritative, control-owned, S5a) -----
-
-    @staticmethod
-    def _require_declared_team_interaction(session: RuntimeSession, node_key: str) -> None:
-        spec = session.workflow_blueprint.node_spec(node_key)
-        require_node_execution_authority(session, node_key)
-        if spec.config.get("execution_mode") != "team" or spec.config.get("mas_team") is None:
-            raise InvalidTransitionError("durable child execution is reserved for declared TEAM")
-
-    async def start_interaction(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        node_key: str,
-        execution_id: str,
-        interaction_kind: DurableInteractionKind = "team",
-        team_id: str | None,
-        protocol_mode: str | None,
-        topology: str | None,
-        member_ids: tuple[str, ...] = (),
-        workspace_id: str | None = None,
-    ) -> DurableInteraction:
-        """Create the authoritative durable interaction aggregate (S5a).
-
-        This is the AUTHORITATIVE durable form of native MAS interaction state —
-        distinct from the ``InteractionLogRecord`` preview projection. Only
-        ``SessionService`` writes it (single-writer). Idempotent: a replayed
-        start returns the existing aggregate without resetting it.
-        """
-
-        session = await self.get_session(session_id)
-        parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
-        if (
-            node.key != node_key or parent.node_key != node_key or parent.assignment_id is None
-            or parent.assignment_id != self._require_assignment(node)
-        ):
-            raise InvalidTransitionError("interaction parent assignment binding conflicts")
-        if interaction_id not in session.durable_interactions and (
-            parent.status is not AttemptStatus.RUNNING
-            or node.status is not NodeStatus.RUNNING
-            or node.latest_attempt() is not parent
-        ):
-            raise InvalidTransitionError("interaction parent is not the current running execution")
-        existed = interaction_id in session.durable_interactions
-        if not existed:
-            self._require_declared_team_interaction(session, node_key)
-            if interaction_kind != "team":
-                raise InvalidTransitionError("new single-agent interactions are retired")
-        interaction = durable_interaction_bookkeeping.start_durable_interaction(
-            session,
-            interaction_id=interaction_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            interaction_kind=interaction_kind,
-            team_id=team_id,
-            protocol_mode=protocol_mode,
-            topology=topology,
-            member_ids=member_ids,
-            workspace_id=workspace_id,
-            now=_now(),
-        )
-        if not existed:
-            await self._sessions.put(session)
-        return interaction
-
-    async def admit_child_execution(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        node_key: str,
-        execution_id: str,
-        interaction_kind: DurableInteractionKind,
-        turn_index: int,
-        actor_id: str,
-        request_payload: dict[str, Any],
-        harness_id: str,
-        trace_id: str,
-        lease_owner: str,
-        lease_ttl_seconds: int = 120,
-        lease_token: str | None = None,
-        team_id: str | None = None,
-        protocol_mode: str | None = None,
-        topology: str | None = None,
-        member_ids: tuple[str, ...] = (),
-        workspace_id: str | None = None,
-    ) -> DurableInteraction:
-        """Persist one child occurrence and lease before any child side effect."""
-
-        session = await self.get_session(session_id)
-        if session.status in {
-            SessionStatus.COMPLETED,
-            SessionStatus.FAILED,
-            SessionStatus.CANCELLED,
-        }:
-            raise InvalidTransitionError(
-                f"session {session_id!r}: cannot admit child execution "
-                f"while {session.status.value}"
-            )
-        if node_key not in session.nodes:
-            raise NodeNotFoundError(
-                f"node {node_key!r} not found in session {session_id!r}"
-            )
-        # ADR-0013: sub-agents are leaf executors. Only the orchestrator's node
-        # execution may admit a child; a child episode's own attempt id can
-        # never be the requesting parent, so it cannot spawn or assign.
-        if any(
-            turn.attempt_id == execution_id
-            for interaction in session.durable_interactions.values()
-            for turn in interaction.turns
-        ):
-            raise InvalidTransitionError(
-                "child execution admission conflict: a sub-agent episode "
-                f"{execution_id!r} may not spawn or assign; only the orchestrator's "
-                "node execution admits children"
-            )
-        try:
-            parent_attempt, parent_node = execution_bookkeeping.find_attempt_by_id(
-                session,
-                execution_id,
-            )
-        except ExecutionLeaseError as exc:
-            raise InvalidTransitionError(
-                f"parent execution {execution_id!r} not found"
-            ) from exc
-        if parent_node.key != node_key:
-            raise InvalidTransitionError(
-                "child execution admission conflict: parent execution belongs "
-                f"to node {parent_node.key!r}, not {node_key!r}"
-            )
-        if (
-            parent_attempt.status is not AttemptStatus.RUNNING
-            or parent_node.status is not NodeStatus.RUNNING
-            or parent_node.latest_attempt() is not parent_attempt
-        ):
-            raise InvalidTransitionError(
-                "child execution admission conflict: parent execution is not "
-                "the current running node execution"
-            )
-        if parent_attempt.harness_id != harness_id:
-            raise InvalidTransitionError(
-                "child execution admission conflict: selected Harness differs "
-                "from the parent execution"
-            )
-        if (
-            parent_attempt.assignment_id is None
-            or parent_attempt.assignment_id != self._require_assignment(parent_node)
-        ):
-            raise InvalidTransitionError("child parent assignment binding is missing or stale")
-        existing_interaction = session.durable_interactions.get(interaction_id)
-        existing_turn = None if existing_interaction is None else existing_interaction.turn_by_index(turn_index)
-        if existing_turn is None or existing_turn.status is not TurnStatus.COMPLETED:
-            self._require_declared_team_interaction(session, node_key)
-            if interaction_kind != "team":
-                raise InvalidTransitionError("new single-agent child admission is retired")
-        request_digest = canonical_child_request_digest(request_payload)
-        interaction, changed = (
-            durable_interaction_bookkeeping.admit_durable_child_execution(
-                session,
-                interaction_id=interaction_id,
-                node_key=node_key,
-                execution_id=execution_id,
-                interaction_kind=interaction_kind,
-                turn_index=turn_index,
-                actor_id=actor_id,
-                request_digest=request_digest,
-                harness_id=harness_id,
-                trace_id=trace_id,
-                lease_owner=lease_owner,
-                lease_token=lease_token,
-                lease_ttl_seconds=lease_ttl_seconds,
-                team_id=team_id,
-                protocol_mode=protocol_mode,
-                topology=topology,
-                member_ids=member_ids,
-                workspace_id=workspace_id,
-                now=_now(),
-            )
-        )
-        if changed:
-            await self._sessions.put(session)
-        return interaction
-
-    async def commit_interaction_result(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        execution_id: str,
-        coordinator: CoordinatorOutcome | None = None,
-    ) -> DurableInteraction:
-        """Atomically complete a team from its fully gated child facts."""
-
-        session = await self.get_session(session_id)
-        interaction = session.durable_interactions.get(interaction_id)
-        if interaction is None:
-            raise InvalidTransitionError(
-                f"durable interaction {interaction_id!r} is missing"
-            )
-        parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
-        if (
-            interaction.id != interaction_id or interaction.session_id != session.id
-            or parent.node_key != interaction.node_key
-            or parent.assignment_id is None
-            or interaction.assignment_id != parent.assignment_id
-            or parent.assignment_id != self._require_assignment(node)
-        ):
-            raise InvalidTransitionError("interaction parent assignment binding conflicts")
-        if interaction.status is InteractionStatus.COMPLETED:
-            return durable_interaction_bookkeeping.commit_durable_interaction_result(
-                session,
-                interaction_id=interaction_id,
-                coordinator=coordinator,
-                now=_now(),
-            )
-        if session.status in {
-            SessionStatus.COMPLETED,
-            SessionStatus.FAILED,
-            SessionStatus.CANCELLED,
-        }:
-            raise InvalidTransitionError(
-                f"session {session_id!r}: cannot complete interaction "
-                f"while {session.status.value}"
-            )
-        try:
-            parent_attempt, parent_node = execution_bookkeeping.find_attempt_by_id(
-                session,
-                execution_id,
-            )
-        except ExecutionLeaseError as exc:
-            raise InvalidTransitionError(
-                f"interaction parent execution {execution_id!r} not found"
-            ) from exc
-        if (
-            parent_node.key != interaction.node_key
-            or parent_attempt.status is not AttemptStatus.RUNNING
-            or parent_node.status is not NodeStatus.RUNNING
-            or parent_node.latest_attempt() is not parent_attempt
-        ):
-            raise InvalidTransitionError(
-                "interaction parent execution is not the current running "
-                "node execution"
-            )
-        interaction = (
-            durable_interaction_bookkeeping.commit_durable_interaction_result(
-                session,
-                interaction_id=interaction_id,
-                coordinator=coordinator,
-                now=_now(),
-            )
-        )
-        await self._sessions.put(session)
-        return interaction
-
-    async def fail_interaction(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        error: str,
-    ) -> DurableInteraction:
-        """Persist conservative team failure through the Control single writer."""
-
-        session = await self.get_session(session_id)
-        interaction = durable_interaction_bookkeeping.fail_durable_interaction(
-            session,
-            interaction_id=interaction_id,
-            error=error,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        return interaction
-
-    async def get_durable_interaction(
-        self, session_id: str, interaction_id: str
-    ) -> DurableInteraction | None:
-        """Read the authoritative durable interaction aggregate (S5a)."""
-
-        session = await self.get_session(session_id)
-        return session.durable_interactions.get(interaction_id)
-
-    async def list_durable_interactions(
-        self, session_id: str
-    ) -> tuple[DurableInteraction, ...]:
-        """Read all authoritative durable interaction aggregates (S5a)."""
-
-        session = await self.get_session(session_id)
-        return tuple(session.durable_interactions.values())
-
-    async def find_resumable_interaction(
-        self, session_id: str, node_key: str, *, execution_id: str
-    ) -> DurableInteraction | None:
-        """Find an in-progress durable interaction for ``(session, node)`` (S5b).
-
-        The durable interaction belongs to the admitted assignment:
-        ``interaction_id`` is keyed by ``(session_id, node_key, assignment_id)``
-        (see ``durable_interaction_id``), so a fresh node attempt (new
-        ``execution_id``, after the prior attempt's node lease expired and the
-        node requeued) can locate the prior interaction and CONTINUE it. Returns
-        the interaction only when it is RUNNING with at least one completed turn
-        (i.e. there is recorded progress worth resuming); otherwise ``None`` so
-        the caller starts fresh.
-        """
-
-        session = await self.get_session(session_id)
-        parent, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
-        if (
-            node.key != node_key or parent.node_key != node_key or parent.assignment_id is None
-            or parent.assignment_id != self._require_assignment(node)
-        ):
-            raise InvalidTransitionError("resumable interaction assignment binding conflicts")
-        interaction_id = durable_interaction_id(session_id, node_key, parent.assignment_id)
-        interaction = session.durable_interactions.get(interaction_id)
-        if interaction is None:
-            return None
-        if (
-            interaction.id != interaction_id or interaction.session_id != session_id
-            or interaction.node_key != node_key
-            or interaction.assignment_id != parent.assignment_id
-        ):
-            raise InvalidTransitionError("stored interaction assignment binding conflicts")
-        if interaction.status is not InteractionStatus.RUNNING:
-            return None
-        has_completed = any(
-            turn.status is TurnStatus.COMPLETED for turn in interaction.turns
-        )
-        if not has_completed:
-            return None
-        return interaction
-
-    async def mark_interaction_resumed(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        recovered_from_turn_index: int,
-    ) -> DurableInteraction:
-        """Stamp the recovery marker when resuming from durable state (S5b)."""
-
-        session = await self.get_session(session_id)
-        interaction = durable_interaction_bookkeeping.mark_durable_interaction_resumed(
-            session,
-            interaction_id=interaction_id,
-            recovered_from_turn_index=recovered_from_turn_index,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        return interaction
-
-    # ---- durable turn lease (control-owned, S5b) ---------------------------
-
-    async def grant_turn_lease(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        agent_id: str,
-        owner: str,
-        ttl_seconds: int = 120,
-        lease_token: str | None = None,
-    ) -> DurableInteraction:
-        """Grant a worker ownership of one durable interaction turn (S5b).
-
-        Mirrors ``grant_execution_lease`` at turn granularity: a completed turn
-        or one with a live lease cannot be re-granted.
-        """
-
-        session = await self.get_session(session_id)
-        existing = session.durable_interactions.get(interaction_id)
-        if existing is None:
-            raise InvalidTransitionError("interaction is missing")
-        self._require_declared_team_interaction(session, existing.node_key)
-        interaction = turn_lease_bookkeeping.grant_durable_turn_lease(
-            session,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            agent_id=agent_id,
-            owner=owner,
-            ttl_seconds=ttl_seconds,
-            lease_token=lease_token,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        return interaction
-
-    async def heartbeat_turn_lease(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        lease_token: str,
-        ttl_seconds: int = 120,
-    ) -> DurableInteraction:
-        """Refresh a worker's turn lease while it runs the turn (S5b)."""
-
-        session = await self.get_session(session_id)
-        interaction = turn_lease_bookkeeping.heartbeat_durable_turn_lease(
-            session,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            lease_token=lease_token,
-            ttl_seconds=ttl_seconds,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        return interaction
-
-    async def recover_expired_turn_leases(
-        self,
-        session_id: str,
-        *,
-        as_of: datetime | None = None,
-    ) -> tuple[RecoveredDurableTurn, ...]:
-        """Recover expired turn leases and mark interactions resumable (S5b).
-
-        Mirrors ``recover_expired_node_executions``: an expired turn lease (a
-        crashed worker) is reverted to PENDING and its interaction's
-        ``recovered_from_turn_index`` is set to the lowest not-yet-completed turn
-        index. A still-live lease is left untouched.
-        """
-
-        session = await self.get_session(session_id)
-        now = as_of or _now()
-        recovered = turn_lease_bookkeeping.recover_expired_durable_turn_leases(
-            session,
-            now=now,
-        )
-        if not recovered:
-            return ()
-        recovered_execution_ids = {
-            turn.attempt_id
-            for item in recovered
-            if (
-                turn := session.durable_interactions[
-                    item.interaction_id
-                ].turn_by_index(item.turn_index)
-            )
-            is not None
-            and turn.attempt_id is not None
-        }
-        effect_request_bookkeeping.mark_dispatched_requests_unknown(
-            session,
-            recovered_execution_ids,
-            now=now,
-        )
-        session.updated_at = now
-        await self._sessions.put(session)
-        return recovered
 
     # ---- execution lease ---------------------------------------------------
 
@@ -1898,96 +1404,6 @@ class SessionService:
             session=session.model_copy(deep=True),
         )
 
-    async def validate_child_execution_outcome(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        outcome: ExecutionEpisodeOutcome,
-    ) -> ChildExecutionOutcomePreview:
-        """Validate a child occurrence and freeze the snapshot used by Gate."""
-
-        session = await self.get_session(session_id)
-        admission = validate_child_episode_outcome(
-            session,
-            interaction_id,
-            turn_index,
-            outcome,
-            as_of=_now(),
-        )
-        return ChildExecutionOutcomePreview(
-            admission=admission,
-            session=session.model_copy(deep=True),
-        )
-
-    async def commit_child_execution_outcome(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        outcome: ExecutionEpisodeOutcome,
-        gate_result: GateResult,
-        expected_session_version: int,
-        decision: CoordinationDecision | None = None,
-    ) -> DurableTurn:
-        """Commit one child outcome, GateResult, result message, and turn once.
-
-        ``decision`` (PLAN-20260809-001 WP2a) is the coordinator's typed
-        coordination decision; it is validated and appended by the durable
-        bookkeeping in the same write as the turn.
-        """
-
-        session = await self.get_session(session_id)
-        if session.version != expected_session_version:
-            raise SessionStoreConflictError(
-                f"session {session_id!r} changed after child gate evaluation: "
-                f"expected={expected_session_version}, stored={session.version}"
-            )
-        admission = validate_child_episode_outcome(
-            session,
-            interaction_id,
-            turn_index,
-            outcome,
-            as_of=_now(),
-        )
-        interaction = session.durable_interactions[interaction_id]
-        turn = interaction.turn_by_index(turn_index)
-        if turn is None:
-            raise InvalidTransitionError("validated child turn disappeared")
-        if admission.status is EpisodeAdmissionStatus.DUPLICATE:
-            if turn.committed_gate_result != gate_result:
-                raise InvalidTransitionError(
-                    "duplicate child outcome supplied a different GateResult"
-                )
-            return turn.model_copy(deep=True)
-        node = session.nodes[admission.snapshot.node_key]
-        self._validate_child_gate_result_binding(
-            session,
-            node,
-            admission,
-            gate_result,
-        )
-        committed, changed = (
-            durable_interaction_bookkeeping.commit_durable_child_execution(
-                session,
-                interaction_id=interaction_id,
-                turn_index=turn_index,
-                outcome=admission.snapshot,
-                outcome_digest=admission.digest,
-                gate_result=gate_result,
-                now=_now(),
-                decision=decision,
-            )
-        )
-        if changed:
-            await self._sessions.put(session)
-        committed_turn = committed.turn_by_index(turn_index)
-        if committed_turn is None:
-            raise InvalidTransitionError("child commit omitted its durable turn")
-        return committed_turn.model_copy(deep=True)
-
     async def commit_execution_outcome(
         self, session_id: str, outcome: ExecutionEpisodeOutcome, gate_result: GateResult, *,
         expected_session_version: int, expected_session_snapshot: RuntimeSession | None = None,
@@ -2364,39 +1780,6 @@ class SessionService:
         if result.gate_policy != persisted_policy:
             raise InvalidTransitionError(
                 "GateResult policy does not match the persisted node policy"
-            )
-
-    def _validate_child_gate_result_binding(
-        self,
-        session: RuntimeSession,
-        node: NodeState,
-        admission: ChildEpisodeAdmissionResult,
-        result: GateResult,
-    ) -> None:
-        self._validate_mandatory_checks(session, node, admission.snapshot, result)
-        proposal = admission.snapshot.proposed_transitions[0]
-        subject = result.subject
-        expected = (
-            isinstance(subject, EpisodeGateSubject)
-            and subject.session_id == session.id
-            and subject.node_key == node.key
-            and subject.execution_id == admission.attempt_id
-            and subject.trace_id == admission.snapshot.trace_id
-            and subject.outcome_digest == admission.digest
-            and subject.proposal == proposal
-            and result.proposal_digest == proposal.canonical_digest()
-        )
-        if not expected:
-            raise InvalidTransitionError(
-                "GateResult identity does not match the child outcome proposal"
-            )
-        interaction = session.durable_interactions[admission.interaction_id]
-        turn = interaction.turn_by_index(admission.turn_index)
-        if turn is None:
-            raise InvalidTransitionError("child GateResult turn disappeared")
-        if result.gate_policy != turn.gate_policy:
-            raise InvalidTransitionError(
-                "GateResult policy does not match the persisted child policy"
             )
 
     @staticmethod

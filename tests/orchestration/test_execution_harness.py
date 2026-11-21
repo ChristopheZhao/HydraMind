@@ -42,7 +42,7 @@ from hydramind.control.models import VerifierResult
 from hydramind.control.states import SessionOrchestration
 from hydramind.gating import GateRegistry
 from hydramind.harness.base import InvocationResult, StopReason, ToolCall
-from hydramind.mas import AgentSpec, TeamSpec
+from hydramind.mas import AgentSpec
 from hydramind.orchestration import OrchestratorAgent
 from hydramind.orchestration.agent import ExecutionHarnessDependencies
 from hydramind.orchestration.execution_harness import (
@@ -570,36 +570,25 @@ async def test_default_harness_threads_verifier_failure_as_evidence_not_failure(
 
 
 @pytest.mark.asyncio
-async def test_default_team_mode_threads_verifier_failure_as_evidence_not_failure() -> None:
-    team = TeamSpec(
-        id="default-team",
-        members=(
-            AgentSpec(id="researcher", role="researcher"),
-            AgentSpec(id="writer", role="writer"),
-        ),
-        protocol={"topology": "pipeline"},
-    )
+async def test_default_subagent_mode_threads_verifier_failure_as_evidence_not_failure() -> None:
+    from hydramind.orchestration.agent_invocation import execution_request_payload
+
     node_config = {
-        "execution_mode": "team",
-        "mas_team": team.model_dump(mode="json"),
+        "execution_mode": "subagent",
+        "mas_agent": AgentSpec(id="writer", role="writer").model_dump(mode="json"),
     }
-    provider = MockProvider(
-        scripted=[
-            ScriptedTurn(content="research done"),
-            ScriptedTurn(content="writer done"),
-        ]
-    )
+    provider = MockProvider(scripted=[ScriptedTurn(content="writer done")])
     service = SessionService(InMemorySessionStore())
     control = _no_gate_control(service)
     agent = OrchestratorAgent(
         provider=provider,
         control=control,
         workflow=WorkflowBlueprint(
-            name="default-team-flow",
+            name="default-subagent-flow",
             nodes=(
                 WorkflowNodeSpec(
-                    key="collaborate",
-                    role="coordinator",
+                    key="write",
+                    role="writer",
                     gate_policy=BUILTIN_NO_GATE_POLICY,
                     config=node_config,
                 ),
@@ -608,22 +597,29 @@ async def test_default_team_mode_threads_verifier_failure_as_evidence_not_failur
         verifier_runner=_FailingVerifier(),
     )
     session = await agent.start_session(orchestration=SessionOrchestration.DECLARED)
+    prepared = await agent._node_invoker.prepare_request(
+        session=session, node_key="write", trace_id="trace-default-subagent-fail"
+    )
     execution = await control.open_node_execution(
         session.id,
-        "collaborate",
+        "write",
         harness_id=HydraMindExecutionHarness.name,
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-default-team-fail",
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id="trace-default-subagent-fail",
+        request_payload=execution_request_payload(prepared),
+        lease_owner="test-owner",
     )
     snapshot = await service.get_session(session.id)
 
     outcome = await agent._invoke_for_node(
         session=snapshot,
-        node_key="collaborate",
-        agent_role="coordinator",
+        node_key="write",
+        agent_role="writer",
         node_config=node_config,
         execution_id=execution.id,
-        trace_id="trace-default-team-fail",
+        trace_id="trace-default-subagent-fail",
+        lease_token=execution.lease_token,
+        prepared_request=prepared,
     )
 
     assert outcome.report.harness_id == HydraMindExecutionHarness.name
@@ -708,20 +704,8 @@ async def test_default_harness_emits_the_admission_envelope_contract() -> None:
 
 
 @pytest.mark.asyncio
-async def test_default_harness_admits_all_team_member_tool_evidence() -> None:
+async def test_default_harness_admits_all_subagent_dag_tool_evidence() -> None:
     harness_id = HydraMindExecutionHarness.name
-    team = TeamSpec(
-        id="tool-team",
-        members=(
-            AgentSpec(id="researcher", role="researcher"),
-            AgentSpec(id="writer", role="writer"),
-        ),
-        protocol={"topology": "pipeline"},
-    )
-    node_config = {
-        "execution_mode": "team",
-        "mas_team": team.model_dump(mode="json"),
-    }
     research_final = "research done"
     writer_final = "writer done"
     provider = MockProvider(
@@ -770,13 +754,20 @@ async def test_default_harness_admits_all_team_member_tool_evidence() -> None:
         provider=provider,
         control=control,
         workflow=WorkflowBlueprint(
-            name="team-tool-envelope",
+            name="subagent-dag-tool-envelope",
             nodes=(
                 WorkflowNodeSpec(
-                    key="collaborate",
-                    role="coordinator",
+                    key="researcher",
+                    role="researcher",
                     gate_policy=BUILTIN_NO_GATE_POLICY,
-                    config=node_config,
+                    config={"execution_mode": "subagent", "tools": ["test.echo"]},
+                ),
+                WorkflowNodeSpec(
+                    key="writer",
+                    role="writer",
+                    requires=("researcher",),
+                    gate_policy=BUILTIN_NO_GATE_POLICY,
+                    config={"execution_mode": "subagent", "tools": ["test.echo"]},
                 ),
             ),
         ),
@@ -788,30 +779,22 @@ async def test_default_harness_admits_all_team_member_tool_evidence() -> None:
     assert decision.kind is RuntimeDecisionKind.COMPLETE
 
     stored = await service.get_session(session.id)
-    attempt = stored.nodes["collaborate"].latest_attempt()
-    assert attempt is not None
-    assert attempt.harness_id == harness_id
-    assert attempt.admitted_outcome is not None
-    outcome = attempt.admitted_outcome
-    assert outcome.model_invocations == ()
-    assert outcome.tool_evidence == ()
-
-    interaction = next(iter(stored.durable_interactions.values()))
-    child_outcomes = tuple(turn.admitted_outcome for turn in interaction.turns)
-    assert all(item is not None for item in child_outcomes)
-    assert all(turn.committed_gate_result is not None for turn in interaction.turns)
-    assert sum(len(item.model_invocations) for item in child_outcomes if item) == 4
-    child_tool_evidence = tuple(
+    attempts = [stored.nodes[key].latest_attempt() for key in ("researcher", "writer")]
+    assert all(attempt is not None and attempt.harness_id == harness_id for attempt in attempts)
+    outcomes = tuple(attempt.admitted_outcome for attempt in attempts if attempt is not None)
+    assert all(item is not None for item in outcomes)
+    assert sum(len(item.model_invocations) for item in outcomes if item) == 4
+    tool_evidence = tuple(
         evidence
-        for item in child_outcomes
+        for item in outcomes
         if item is not None
         for evidence in item.tool_evidence
     )
-    assert [item.tool_call_id for item in child_tool_evidence] == [
+    assert [item.tool_call_id for item in tool_evidence] == [
         "provider-reused-id",
         "provider-reused-id",
     ]
-    request_ids = [item.effect_request_id for item in child_tool_evidence]
+    request_ids = [item.effect_request_id for item in tool_evidence]
     assert all(item is not None for item in request_ids)
     assert len(set(request_ids)) == 2
     assert set(request_ids) == set(stored.effect_requests)

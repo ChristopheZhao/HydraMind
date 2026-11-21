@@ -21,14 +21,10 @@ from hydramind.control import (
     EffectRequestStatus,
     ExecutionEpisodeOutcome,
     ExecutionLeaseMode,
-    FailureCategory,
-    GateDisposition,
     GatePolicyMode,
     InMemorySessionStore,
     NodeGatePolicy,
     NodeStatus,
-    ProposedStateTransition,
-    ProposedTransitionKind,
     RuntimeDecisionKind,
     SessionService,
     SessionStatus,
@@ -39,7 +35,6 @@ from hydramind.control import (
     WorkflowNodeSpec,
 )
 from hydramind.control.gate_contracts import GateEvaluatorResult
-from hydramind.control.interaction_state import InteractionStatus, TurnStatus
 from hydramind.control.session_execution import ExecutionLeaseError
 from hydramind.control.states import SessionOrchestration
 from hydramind.control.store import SessionStoreConflictError
@@ -51,19 +46,11 @@ from hydramind.harness import (
     ProviderInvocationError,
 )
 from hydramind.harness.base import InvocationResult
-from hydramind.mas import AgentSpec, CollaborationProtocol, TeamSpec
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import OrchestratorAgent
 from hydramind.queue import InMemoryQueueAdapter
 from hydramind.runtime_worker import QueueExecutionHost, WorkerDeliveryAction
 from hydramind.testing import MockProvider, ScriptedTurn
-from tests.orchestration.plan001_wp0r_support import (
-    NODE_KEY,
-    WORKER_A,
-    blueprint,
-    open_hub_session,
-    run_attempt,
-)
 
 
 class _FailingProvider(MockProvider):
@@ -335,107 +322,6 @@ async def test_persistent_runtime_error_dead_letters_without_a_fabricated_termin
         AttemptStatus.ABORTED,
         AttemptStatus.ABORTED,
     ]
-
-
-def _explode(_messages: list[Message]) -> str:
-    raise RuntimeError("model service timed out")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("owners", [(None, None), ("attempt-1", "attempt-2")], ids=["no-lease", "leased"])
-async def test_team_member_runtime_error_resumes_on_the_next_attempt(
-    owners: tuple[str | None, str | None],
-) -> None:
-    hub = await open_hub_session(TeamSpec(id="mechanical-recovery", members=(AgentSpec(id=WORKER_A, role=WORKER_A), AgentSpec(id="worker_b", role="worker_b")), protocol=CollaborationProtocol(topology="pipeline")))
-
-    first = await run_attempt(
-        hub,
-        script={WORKER_A: [_explode]},
-        owner=owners[0],
-    )
-
-    assert first.error is None and first.decision is None
-    assert str(first.runtime_error) == "model service timed out"
-    assert await hub.node_status() is NodeStatus.QUEUED
-    interaction = await hub.interaction()
-    assert interaction is not None
-    assert interaction.status is InteractionStatus.RUNNING
-    assert interaction.error is None
-    worker_turn = interaction.turn_by_index(0)
-    assert worker_turn is not None
-    assert worker_turn.status is TurnStatus.PENDING
-    assert worker_turn.turn_lease_token is None
-    assert interaction.recovered_from_turn_index == 0
-
-    resumed = await run_attempt(hub, script={}, owner=owners[1])
-
-    assert resumed.error is None and resumed.runtime_error is None
-    assert resumed.decision is not None
-    assert resumed.decision.kind is RuntimeDecisionKind.COMPLETE
-    assert resumed.log.model_actors() == (WORKER_A, "worker_b")
-    completed = await hub.interaction()
-    assert completed is not None and completed.status is InteractionStatus.COMPLETED
-
-
-def _install_refused_child_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
-    import hydramind.orchestration.agent_execution as execution_module
-
-    original = execution_module.node_execution_outcome
-
-    def refused(binding, report, result):
-        outcome = original(binding, report, result)
-        return outcome.model_copy(update={
-            "report": outcome.report.model_copy(update={"error": "child gave up"}),
-            "failure": FailureCategory.UNKNOWN,
-            "proposed_transitions": (ProposedStateTransition(
-                node_key=binding.node_key, kind=ProposedTransitionKind.FAIL,
-            ),),
-        })
-
-    monkeypatch.setattr(execution_module, "node_execution_outcome", refused)
-
-
-@pytest.mark.asyncio
-async def test_recorded_child_refusal_ends_the_node_once_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_refused_child_adapter(monkeypatch)
-    # A recorded child refusal is an execution result: a FAIL proposal the gate
-    # authorizes; in this declared session the failed node ends the session.
-    # Never an abort that redelivery would turn into a conflict.
-    hub = await open_hub_session(TeamSpec(id="mechanical-recovery", members=(AgentSpec(id=WORKER_A, role=WORKER_A), AgentSpec(id="worker_b", role="worker_b")), protocol=CollaborationProtocol(topology="pipeline")))
-    agent = OrchestratorAgent(
-        MockProvider(scripted=[ScriptedTurn(content="worker tried")]),
-        hub.control,
-        blueprint(hub.team),
-    )
-    queue = InMemoryQueueAdapter(max_delivery_attempts=3)
-    await queue.enqueue(hub.session_id)
-    host = QueueExecutionHost(queue=queue, orchestrator=agent, worker_id="worker-1")
-
-    first = await host.run_once(timeout=0)
-    second = await host.run_once(timeout=0)
-
-    assert first.delivery_action is WorkerDeliveryAction.ACK
-    assert first.decision_kind == RuntimeDecisionKind.FAIL.value
-    assert second.delivery_action is WorkerDeliveryAction.IDLE
-    assert await queue.dead_letters() == ()
-    stored = await hub.service.get_session(hub.session_id)
-    assert stored.status is SessionStatus.FAILED
-    node = stored.nodes[NODE_KEY]
-    assert node.status is NodeStatus.FAILED
-    assert len(node.attempts) == 1
-    outcome = node.attempts[0].admitted_outcome
-    assert outcome is not None
-    assert outcome.failure is FailureCategory.NONE
-    assert outcome.report.error is None
-    [proposal] = outcome.proposed_transitions
-    assert proposal.kind is ProposedTransitionKind.FAIL
-    assert "was not authorized" in proposal.reason
-    gate_result = node.attempts[0].committed_gate_result
-    assert gate_result is not None
-    assert gate_result.disposition is GateDisposition.AUTHORIZE_PROPOSAL
-    assert "was not authorized" in (stored.error_message or "")
-    interaction = await hub.interaction()
-    assert interaction is not None and interaction.status is InteractionStatus.FAILED
 
 
 class _BrokenCheck:

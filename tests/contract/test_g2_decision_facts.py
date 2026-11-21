@@ -164,6 +164,7 @@ def test_retired_decision_names_are_absent_from_src() -> None:
 def _stored_session_payload() -> dict[str, object]:
     blueprint = WorkflowBlueprint(name="w", nodes=(WorkflowNodeSpec(key="work", role="writer"),))
     session = RuntimeSession(
+        runtime_format="node-execution-1",
         orchestration=SessionOrchestration.DECLARED,
         workflow_name="w",
         workflow_blueprint=blueprint,

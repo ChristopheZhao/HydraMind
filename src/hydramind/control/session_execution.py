@@ -262,31 +262,9 @@ def find_effect_execution_owner(
     session: RuntimeSession,
     execution_id: str,
 ) -> tuple[NodeAttempt, NodeState]:
-    """Locate the node-attempt ledger that owns a node or child tool occurrence."""
+    """Locate the actual NodeAttempt ledger that owns a tool occurrence."""
 
-    try:
-        return find_attempt_by_id(session, execution_id)
-    except ExecutionLeaseError:
-        pass
-    matches = [
-        (interaction, turn)
-        for interaction in session.durable_interactions.values()
-        for turn in interaction.turns
-        if turn.attempt_id == execution_id
-    ]
-    if len(matches) != 1:
-        raise ExecutionLeaseError(f"execution {execution_id!r} not found")
-    interaction, turn = matches[0]
-    if turn.parent_execution_id is None:
-        raise ExecutionLeaseError(
-            f"child execution {execution_id!r} has no parent execution"
-        )
-    parent, node = find_attempt_by_id(session, turn.parent_execution_id)
-    if interaction.node_key != node.key or parent.node_key != node.key:
-        raise ExecutionLeaseError(
-            f"child execution {execution_id!r} parent/node binding is inconsistent"
-        )
-    return parent, node
+    return find_attempt_by_id(session, execution_id)
 
 
 def find_tool_execution(
@@ -521,11 +499,6 @@ def assert_execution_effect_claim(
     if not any(spec.key == node.key for spec in session.workflow_blueprint.nodes):
         raise ExecutionLeaseError("effect assignment is no longer in the admitted workflow")
     require_node_execution_authority(session, node.key)
-    if execution_id != attempt.id:
-        spec = session.workflow_blueprint.node_spec(node.key)
-        if spec.config.get("execution_mode") != "team" or spec.config.get("mas_team") is None:
-            raise ExecutionLeaseError("old child effects are reserved for declared TEAM execution")
-        return
     validate_execution_snapshot(session, attempt, require_current=True)
     if (session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}
             or node.status is not NodeStatus.RUNNING

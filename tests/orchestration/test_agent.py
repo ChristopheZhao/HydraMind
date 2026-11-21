@@ -21,7 +21,6 @@ from hydramind.control import (
     GatePolicyMode,
     HumanDecision,
     InMemorySessionStore,
-    InteractionLogEventKind,
     NodeGatePolicy,
     NodeResolution,
     NodeStatus,
@@ -38,7 +37,6 @@ from hydramind.control.states import SessionOrchestration
 from hydramind.control.workflow_contract import WorkflowAdmissionError
 from hydramind.gating import GateContract, GateRegistry
 from hydramind.harness.base import StopReason, ToolCall, ToolSpec
-from hydramind.mas import AgentSpec, CollaborationProtocol, SharedWorkspace, TeamSpec
 from hydramind.memory import InMemoryMemoryStore, MemoryScope
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
@@ -46,7 +44,6 @@ from hydramind.orchestration import (
     MemoryContextQuery,
     NodeExecutionMode,
     OrchestratorAgent,
-    PlanTaskSpec,
     PromptLibrary,
     PromptTemplate,
     PromptTemplateVariableError,
@@ -1101,7 +1098,6 @@ async def test_unknown_execution_mode_fails_closed() -> None:
 
 def test_resolve_node_execution_mode_routes_typed() -> None:
     """Typed dispatch parses config to the right NodeExecutionMode (DEV-09)."""
-    from hydramind.orchestration import NodeExecutionMode
     from hydramind.orchestration.planning_contracts import resolve_node_execution_mode
 
     assert resolve_node_execution_mode({}) is NodeExecutionMode.DIRECT
@@ -1112,12 +1108,7 @@ def test_resolve_node_execution_mode_routes_typed() -> None:
         resolve_node_execution_mode({"execution_mode": "subagent"})
         is NodeExecutionMode.SUBAGENT
     )
-    assert resolve_node_execution_mode({"execution_mode": "team"}) is NodeExecutionMode.TEAM
-    assert (
-        resolve_node_execution_mode({"mas_team": {}, "execution_mode": "team"})
-        is NodeExecutionMode.TEAM
-    )
-    for bad in ("subagent_group", "bogus", "DIRECT"):
+    for bad in ("team", "subagent_group", "bogus", "DIRECT"):
         with pytest.raises(ValueError, match="unknown node execution_mode"):
             resolve_node_execution_mode({"execution_mode": bad})
 
@@ -1168,7 +1159,8 @@ async def test_subagent_tool_call_records_child_origin(tmp_path) -> None:
     parent_attempt = stored.nodes["delegate"].latest_attempt()
     assert parent_attempt is not None
     ledger = parent_attempt.tool_executions
-    assert stored.durable_interactions == {}
+    assert stored.runtime_format == "node-execution-1"
+    assert not hasattr(stored, "durable_interactions")
     assert parent_attempt.episode_receipt is not None
     assert parent_attempt.admitted_outcome is not None
     child_execution_id = parent_attempt.id
@@ -1218,96 +1210,6 @@ async def test_subagent_tool_call_records_child_origin(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_native_team_spec_runs_through_team_execution_bridge() -> None:
-    service = SessionService(InMemorySessionStore())
-    observer = ListObserver()
-    team = TeamSpec(
-        id="review-team",
-        members=(
-            AgentSpec(id="writer", role="writer"),
-            AgentSpec(id="reviewer", role="reviewer"),
-        ),
-        protocol=CollaborationProtocol(),
-        workspace=SharedWorkspace(id="shared-draft"),
-    )
-    node = PlanTaskSpec(
-        key="collaborate",
-        role="coordinator",
-        team=team,
-        execution_mode=NodeExecutionMode.TEAM,
-    ).to_workflow_node()
-    agent = OrchestratorAgent(
-        provider=MockProvider(),
-        control=_control(service),
-        workflow=WorkflowBlueprint(name="native-team-flow", nodes=(node,)),
-        emitter=Emitter([observer]),
-    )
-
-    session = await agent.start_session(input_payload={"topic": "native MAS"}, orchestration=SessionOrchestration.DECLARED)
-    decision = await agent.run_session(session.id)
-    stored = await service.get_session(session.id)
-    output = stored.nodes["collaborate"].latest_attempt().output
-    collaboration = output["collaboration"]
-    started = next(
-        event
-        for event in observer.events
-        if event.kind is ObservationEventKind.MODEL_INVOKE_STARTED
-        and event.detail.get("execution_mode") == "team"
-    )
-    completed = next(
-        event
-        for event in observer.events
-        if event.kind is ObservationEventKind.MODEL_INVOKE_COMPLETED
-        and event.detail.get("execution_mode") == "team"
-    )
-
-    assert decision.kind is RuntimeDecisionKind.COMPLETE
-    assert collaboration["mode"] == "team"
-    assert collaboration["team_id"] == "review-team"
-    assert collaboration["workspace"]["id"] == "shared-draft"
-    assert [item["agent_id"] for item in collaboration["results"]] == [
-        "writer",
-        "reviewer",
-    ]
-    interaction = next(iter(stored.durable_interactions.values()))
-    child_execution_ids = {turn.attempt_id for turn in interaction.turns}
-    assert {item["subagent_id"] for item in collaboration["results"]} == (
-        child_execution_ids
-    )
-    assert {item["execution_harness"] for item in collaboration["results"]} == {
-        "HydraMindExecutionHarness"
-    }
-    assert started.detail["team_id"] == "review-team"
-    assert started.detail["protocol"]["orchestration"] == "declared"
-    assert completed.detail["workspace_id"] == "shared-draft"
-
-    interaction_log = stored.metadata["interaction_log"]["entries"]
-    assert [entry["event_kind"] for entry in interaction_log] == [
-        InteractionLogEventKind.INTERACTION_STARTED.value,
-        InteractionLogEventKind.TURN_STARTED.value,
-        InteractionLogEventKind.TURN_COMPLETED.value,
-        InteractionLogEventKind.MESSAGE_SENT.value,
-        InteractionLogEventKind.TURN_STARTED.value,
-        InteractionLogEventKind.TURN_COMPLETED.value,
-        InteractionLogEventKind.MESSAGE_SENT.value,
-        InteractionLogEventKind.INTERACTION_COMPLETED.value,
-    ]
-    assert {entry["interaction_id"] for entry in interaction_log} == {
-        interaction.id
-    }
-    assert {entry["team_id"] for entry in interaction_log} == {"review-team"}
-    assert {entry["workspace_id"] for entry in interaction_log} == {"shared-draft"}
-    assert [entry["actor"] for entry in interaction_log if entry["actor"]] == [
-        "writer",
-        "writer",
-        "writer",
-        "reviewer",
-        "reviewer",
-        "reviewer",
-    ]
-
-
-@pytest.mark.asyncio
 async def test_run_returns_complete_when_already_done() -> None:
     backend = MockProvider(scripted=[ScriptedTurn(content="{}"), ScriptedTurn(content="{}")])
     agent, _service = _wire(provider=backend)
@@ -1323,8 +1225,6 @@ async def test_subagent_path_stamps_speaker_name_and_threads_context() -> None:
     provider = MockProvider(scripted=[ScriptedTurn(content='{"captured": true}')])
     agent = OrchestratorAgent(
         provider=provider,
-        # The child turn needs a gate to be authorized; an unauthorized child
-        # now propagates instead of failing the node (ADR-0015 D6).
         control=ControlPlane(SessionService(InMemorySessionStore()), gate_fn=_default_gate_fn()),
         workflow=WorkflowBlueprint(
             name="speaker-name-flow",
@@ -1345,108 +1245,3 @@ async def test_subagent_path_stamps_speaker_name_and_threads_context() -> None:
     # DEV-33: the producer stamps the acting agent's role as Message.name on the
     # turn it sends, so multi-speaker transcripts carry agent identity.
     assert messages[-1].name == "reviewer"
-
-
-class _TurnLeaseRecoverySpyControl(ControlPlane):
-    """ControlPlane that counts how often the loop recovers expired turn leases.
-
-    S5b/S7b: proves the live scheduler loop invokes ``recover_expired_turn_leases``
-    on each scheduling pass alongside node-execution recovery, without any live
-    LLM or real lease expiry.
-    """
-
-    def __init__(self, service: SessionService) -> None:
-        super().__init__(service, gate_fn=_default_gate_fn())
-        self.turn_recovery_calls = 0
-
-    async def recover_expired_turn_leases(self, session_id: str):  # type: ignore[override]
-        self.turn_recovery_calls += 1
-        return await super().recover_expired_turn_leases(session_id)
-
-
-@pytest.mark.asyncio
-async def test_run_session_loop_invokes_expired_turn_lease_recovery() -> None:
-    # S7b GOAL 1: every scheduling pass calls turn-lease recovery so a crashed
-    # mid-interaction turn becomes resumable in the LIVE loop (not only via a
-    # direct API/test call). Deterministic + offline (MockProvider, spy control).
-    backend = MockProvider(
-        scripted=[
-            ScriptedTurn(content='{"outline": "intro,body,conclusion"}'),
-            ScriptedTurn(content='{"text": "full draft"}'),
-        ]
-    )
-    service = SessionService(InMemorySessionStore())
-    plane = _TurnLeaseRecoverySpyControl(service)
-    agent = OrchestratorAgent(
-        provider=backend,
-        control=plane,
-        workflow=_linear_blueprint(),
-    )
-
-    session = await agent.start_session(input_payload={"topic": "abstractions"}, orchestration=SessionOrchestration.DECLARED)
-    decision = await agent.run_session(session.id)
-
-    assert decision.kind is RuntimeDecisionKind.COMPLETE
-    # Two ready-node passes drive the two-node DAG; turn-lease recovery runs on
-    # each pass (at least once per node executed).
-    assert plane.turn_recovery_calls >= 2
-
-
-@pytest.mark.asyncio
-async def test_expired_turn_lease_becomes_resumable_through_run_session() -> None:
-    """Declared TEAM's real admitted member claim still recovers in scheduling."""
-    from datetime import UTC, datetime, timedelta
-
-    from hydramind.control import durable_interaction_id
-    from hydramind.control.interaction_state import TurnStatus
-    class WorkerKilled(BaseException):
-        pass
-    class KilledOnce(MockProvider):
-        first = True
-        async def complete(self, *args, **kwargs):
-            if self.first:
-                self.first = False
-                raise WorkerKilled("crashed after actual turn admission")
-            return await super().complete(*args, **kwargs)
-    backend = KilledOnce(scripted=[ScriptedTurn(content='{"outline":"ok"}'),
-                                  ScriptedTurn(content='{"text":"draft"}')])
-    store = InMemorySessionStore()
-    service = SessionService(store)
-    plane = _control(service)
-    workflow = _linear_blueprint()
-    team = TeamSpec(id="recover-team", members=(AgentSpec(id="writer", role="writer"),),
-                    protocol={"topology": "pipeline"})
-    workflow = workflow.model_copy(update={"nodes": tuple(
-        spec.model_copy(update={"config": {"execution_mode": "team",
-            "mas_team": team.model_dump(mode="json")}}) if spec.key == "plan" else spec
-        for spec in workflow.nodes)})
-    agent = OrchestratorAgent(provider=backend, control=plane, workflow=workflow)
-    session = await agent.start_session(input_payload={"topic": "X"}, orchestration=SessionOrchestration.DECLARED)
-    parent = await plane.open_node_execution(session.id, "plan", harness_id=agent._execution_harness.name,
-        lease_mode=ExecutionLeaseMode.LEASED, trace_id="prior-worker-trace")
-    parent = await plane.grant_node_execution_lease(session.id, "plan", parent.id,
-                                                  owner="dead-worker", ttl_seconds=300)
-    with pytest.raises(WorkerKilled):
-        # Invoke the real admitted member without the live host's exception
-        # cleanup, modelling process death rather than a handled runtime error.
-        await agent._invoke_for_node(session=session, node_key="plan", agent_role=workflow.nodes[0].role,
-            node_config=workflow.nodes[0].config, execution_id=parent.id,
-            trace_id=parent.trace_id, lease_token=parent.lease_token)
-    interaction_id = durable_interaction_id(session.id, "plan", session.nodes["plan"].assignment_id)
-    stored = await store.get(session.id)
-    original = stored.durable_interactions[interaction_id]
-    leased = original.turn_by_index(0)
-    assert leased.status is TurnStatus.PENDING and leased.harness_id == agent._execution_harness.name
-    assert leased.request_digest and leased.turn_lease_token
-    past = datetime.now(UTC) - timedelta(seconds=60)
-    stored.nodes["plan"].latest_attempt().lease_expires_at = past
-    stored.durable_interactions[interaction_id] = original.model_copy(update={"turns": (
-        leased.model_copy(update={"turn_lease_expires_at": past}),
-    )})
-    await store.put(stored)
-    assert (await agent.run_session(session.id)).kind is RuntimeDecisionKind.COMPLETE
-    interaction = await plane.get_durable_interaction(session.id, interaction_id)
-    assert interaction.recovered_from_turn_index == 0
-    assert interaction.turn_by_index(0).status is TurnStatus.COMPLETED
-    assert interaction.turn_by_index(0).turn_lease_token is None
-    assert len(backend.invocations) == 2

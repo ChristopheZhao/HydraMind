@@ -145,8 +145,7 @@ class StubGoalPlanner:
 
     @staticmethod
     def _default_task(goal: GoalSpec) -> PlanTaskSpec:
-        team = goal.teams[0] if len(goal.teams) == 1 else None
-        agent = goal.agents[0] if team is None and len(goal.agents) == 1 else None
+        agent = goal.agents[0] if len(goal.agents) == 1 else None
         contract = TaskContract(
             objective=goal.objective,
             acceptance_criteria=goal.success_criteria,
@@ -159,14 +158,9 @@ class StubGoalPlanner:
             role="executor",
             description=goal.objective,
             agent=agent,
-            team=team,
             contract=contract,
             tools=goal.available_tools,
-            execution_mode=(
-                NodeExecutionMode.TEAM
-                if team is not None
-                else NodeExecutionMode.DIRECT
-            ),
+            execution_mode=NodeExecutionMode.DIRECT,
         )
 
 

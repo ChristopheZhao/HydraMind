@@ -1271,12 +1271,7 @@ def test_orchestration_compaction_policy_uses_execution_harness_runtime() -> Non
     legacy ``spawn_subagent`` harness method must not be called at all.
     """
 
-    paths = (
-        ORCHESTRATION_AGENT_EXECUTION,
-        ORCHESTRATION_COLLABORATION,
-        ORCHESTRATION_COLLABORATION_TEAM,
-        ORCHESTRATION_COLLABORATION_MEMBER,
-    )
+    paths = (ORCHESTRATION_AGENT_EXECUTION,)
     violations: list[str] = []
     forbidden_capability_names = {"HarnessCapabilities", "HarnessCapability"}
     for path in paths:
@@ -1360,39 +1355,18 @@ def test_spawn_is_orchestration_owned_not_on_harness_surface() -> None:
     assert hasattr(SubagentSpawner, "spawn")
 
 
-def test_durable_interaction_recording_is_team_scoped_not_single_agent() -> None:
-    """Durable interaction recording (S5a) is TEAM-scoped, not single-agent parity.
-
-    ADR-0007 "a plain task node degrades to a single-member interaction" is a
-    scheduling-MODEL unification statement (ADR-0007 as amended by ADR-0013) — it
-    is NOT a claim that plain task nodes share the durable interaction/turn
-    RECORDING mechanism with MAS team members. In code, durable interaction recording
-    (``DurableInteractionRecorder``/``durable_recorder``) is wired only on the TEAM
-    seam (``CollaborationExecutor`` → ``collaboration_team.py``; ``agent.py`` passes
-    ``durable_recorder=self._control``); the single-agent dispatch seam
-    (``agent_invocation.py``: DIRECT/SUBAGENT) records none.
-
-    Pin BOTH halves so a future change cannot silently claim parity (wire a durable
-    recorder into single-agent dispatch) nor silently drop it from the team seam
-    without also updating ``96`` §10. See ``96`` §10 Phase-2 residual closure (B).
-    """
+def test_durable_interaction_recording_is_retired_and_absent_from_dispatch() -> None:
+    """M3-RETIRE: legacy DurableInteraction/collaboration_team substrate is retired."""
 
     durable_recorder_tokens = ("DurableInteractionRecorder", "durable_recorder")
 
-    team_src = ORCHESTRATION_COLLABORATION_TEAM.read_text(encoding="utf-8")
-    assert "DurableInteractionRecorder" in team_src, (
-        "durable interaction recording must stay wired on the team seam "
-        "(collaboration_team.py)"
-    )
+    assert not ORCHESTRATION_COLLABORATION_TEAM.exists()
+    assert not ORCHESTRATION_COLLABORATION.exists()
+    assert not ORCHESTRATION_COLLABORATION_MEMBER.exists()
 
     dispatch_src = ORCHESTRATION_AGENT_INVOCATION.read_text(encoding="utf-8")
     leaked = [token for token in durable_recorder_tokens if token in dispatch_src]
-    assert leaked == [], (
-        "single-agent dispatch seam (agent_invocation.py) must NOT record durable "
-        f"interactions (found {leaked}); 'plain node = single-member interaction' is "
-        "a scheduling-model statement, not durable-recording parity — S5a is team-scoped, "
-        "record-only. If this changes, update 96 §10 Phase-2 closure (B) too."
-    )
+    assert leaked == []
 
 
 def test_wp2c_single_builtin_harness_and_no_empty_policy_surface() -> None:
@@ -2071,121 +2045,8 @@ def test_goal_agent_delegates_agent_factory_and_tool_scope() -> None:
     assert violations == []
 
 
-def test_collaboration_delegates_native_team_execution_helpers() -> None:
-    collaboration = ORCHESTRATION_ROOT / "collaboration.py"
-    tree = _parse(collaboration)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node.name in COLLABORATION_TEAM_FORBIDDEN_DEFS:
-                violations.append(f"{_relative(collaboration)}:{node.lineno} {node.name}")
-
-    assert violations == []
-
-
-def test_native_team_executor_delegates_interaction_shaping_helpers() -> None:
-    tree = _parse(ORCHESTRATION_COLLABORATION_TEAM)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name in COLLABORATION_INTERACTION_FORBIDDEN_DEFS:
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} {node.name}"
-                )
-
-    assert violations == []
-
-
-def test_native_team_executor_delegates_member_runtime_helpers() -> None:
-    tree = _parse(ORCHESTRATION_COLLABORATION_TEAM)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name in COLLABORATION_MEMBER_RUNTIME_FORBIDDEN_DEFS:
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} {node.name}"
-                )
-
-    assert violations == []
-
-
-def test_native_team_executor_delegates_event_policy() -> None:
-    tree = _parse(ORCHESTRATION_COLLABORATION_TEAM)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        for name in _imported_names(node):
-            if name in COLLABORATION_TEAM_EVENT_FORBIDDEN_NAMES:
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} imports {name}"
-                )
-        if isinstance(node, ast.Attribute):
-            owner = node.value
-            if isinstance(owner, ast.Name) and owner.id == "ObservationEventKind":
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} references ObservationEventKind.{node.attr}"
-                )
-        if isinstance(node, ast.Call):
-            called = _called_name(node.func)
-            if called == "compact_text":
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} calls compact_text"
-                )
-
-    assert violations == []
-
-
-def test_native_team_executor_delegates_interaction_runtime() -> None:
-    tree = _parse(ORCHESTRATION_COLLABORATION_TEAM)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        for name in _imported_names(node):
-            if name in COLLABORATION_TEAM_RUNTIME_FORBIDDEN_NAMES:
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} imports {name}"
-                )
-        if isinstance(node, ast.Name) and node.id in COLLABORATION_TEAM_RUNTIME_FORBIDDEN_NAMES:
-            violations.append(
-                f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                f"{node.lineno} references {node.id}"
-            )
-        if isinstance(node, ast.Call):
-            called = _called_name(node.func)
-            if called in COLLABORATION_TEAM_RUNTIME_FORBIDDEN_NAMES:
-                violations.append(
-                    f"{_relative(ORCHESTRATION_COLLABORATION_TEAM)}:"
-                    f"{node.lineno} calls {called}"
-                )
-
-    assert violations == []
-
-
-def test_collaboration_records_interaction_log_through_control_seam() -> None:
-    violations: list[str] = []
-    for path in ORCHESTRATION_COLLABORATION_MODULES:
-        tree = _parse(path)
-        for node in ast.walk(tree):
-            for module in _imported_modules(node):
-                if module in COLLABORATION_INTERACTION_LOG_FORBIDDEN_IMPORT_MODULES:
-                    violations.append(
-                        f"{_relative(path)}:{node.lineno} imports {module}"
-                    )
-            for name in _imported_names(node):
-                if name in COLLABORATION_INTERACTION_LOG_FORBIDDEN_IMPORT_NAMES:
-                    violations.append(
-                        f"{_relative(path)}:{node.lineno} imports {name}"
-                    )
-            if isinstance(node, ast.Constant) and node.value == "interaction_log":
-                violations.append(
-                    f"{_relative(path)}:{node.lineno} references interaction_log"
-                )
-
-    assert violations == []
+def test_collaboration_modules_are_retired() -> None:
+    assert ORCHESTRATION_COLLABORATION_MODULES == ()
 
 
 def _imported_modules(node: ast.AST) -> list[str]:

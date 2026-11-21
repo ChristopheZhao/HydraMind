@@ -103,42 +103,6 @@ def node_execution_outcome(
     )
 
 
-def child_refused_outcome(
-    request: NodeEpisodeBinding,
-    *,
-    harness_id: str,
-    lease_token: str | None,
-    reason: str,
-) -> ExecutionEpisodeOutcome:
-    """Propose FAIL; mandatory Gate checks retain committed child legality facts."""
-
-    report = AgentReport(
-        node_key=request.node_key,
-        agent_id=request.agent_role,
-        harness_id=harness_id,
-        execution_id=request.execution_id,
-        trace_id=request.trace_id,
-        lease_token=lease_token,
-    )
-    return ExecutionEpisodeOutcome(
-        session_id=request.session_id,
-        node_key=request.node_key,
-        execution_id=request.execution_id,
-        trace_id=request.trace_id,
-        harness_id=harness_id,
-        lease_token=lease_token,
-        report=report,
-        trace_event_refs=(f"{request.trace_id}:child-refused:{harness_id}",),
-        proposed_transitions=(
-            ProposedStateTransition(
-                node_key=request.node_key,
-                kind=ProposedTransitionKind.FAIL,
-                reason=reason,
-            ),
-        ),
-    )
-
-
 def _final_result(report: AgentReport) -> str | None:
     """Best-effort typed final-result text from already-available report output."""
 

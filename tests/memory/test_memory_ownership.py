@@ -48,8 +48,7 @@ def _message_event(actor: str = "writer") -> ObservationEvent:
         node_key="collaborate",
         actor=actor,
         detail={
-            "turn_index": 0,
-            "interaction_id": "interaction-1",
+            "schema_version": 2,
             "role": actor,
             "content_preview": "draft-text",
         },

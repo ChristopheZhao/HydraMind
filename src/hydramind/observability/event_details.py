@@ -1,44 +1,27 @@
 """Typed, versioned contracts for load-bearing observation-event detail.
 
-``ObservationEvent.detail`` is an open ``dict[str, Any]`` used by many emit
-sites as a free-form debug/diagnostic payload. A subset of those details,
-however, is *consumed* (not merely logged) by durable, runtime-influencing
-state — today the episodic/agent memory projectors read specific keys out of
-``AGENT_MESSAGE_SENT``, ``AGENT_TURN_*``, and ``TOOL_CALL_STARTED`` details and
-write them into ``MemoryStore`` records that later feed prompts. Those keys are
-therefore a cross-layer evidence contract, not debug payload (see
-``docs/architecture/95-execution-harness-correction.md`` §3).
-
-This module gives those load-bearing details a typed Pydantic model with a
-``schema_version`` so consumers read through a stable, validated surface instead
-of bare ``detail.get(...)`` calls.
-
-Versioning choice: the ``schema_version`` lives on the *detail payload*, not on
-``ObservationEvent`` itself. The contract being stabilized is the detail wire
-shape consumed by memory/gates/recovery; ``ObservationEvent`` is an open
-envelope whose ``detail`` varies per kind, so per-detail versioning is the
-correct granularity. Each typed model carries its own ``schema_version`` default
-and validates incoming versions explicitly in ``from_event_detail``.
-
-The models are ``frozen`` and ``extra="allow"`` so that (a) emit sites may add
-extra keys without breaking parsing, and (b) unknown future keys do not crash
-older consumers. Existing detail keys are never removed — these models *add*
-typing + ``schema_version`` only.
+``AgentTurnDetail`` and ``AgentMessageSentDetail`` use strict schema version 2
+on the unified node-execution substrate (M3-RETIRE / D5 §4): legacy v1 TEAM and
+turn fields (``interaction_id``, ``turn_index``, ``team_id``, ``topology``,
+``workspace_id``) are retired. ``ToolCallStartedDetail`` remains schema version 1.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict
 
 EVENT_DETAIL_SCHEMA_VERSION = 1
-"""Current schema version for load-bearing consumed event-detail payloads."""
+"""Schema version for v1 tool-call event-detail payloads."""
+
+AGENT_EVENT_DETAIL_SCHEMA_VERSION: Literal[2] = 2
+"""Schema version for v2 agent-execution event-detail payloads."""
 
 
 class _VersionedEventDetail(BaseModel):
-    """Base for typed, versioned, load-bearing event-detail contracts."""
+    """Base for v1 typed, versioned, load-bearing event-detail contracts."""
 
     model_config = ConfigDict(frozen=True, extra="allow")
 
@@ -46,15 +29,6 @@ class _VersionedEventDetail(BaseModel):
 
     @classmethod
     def from_event_detail(cls, detail: Mapping[str, Any]) -> Self:
-        """Validate ``detail`` into the typed contract.
-
-        Accepts any payload whose ``schema_version`` is at or below the current
-        ``EVENT_DETAIL_SCHEMA_VERSION`` (a missing version is treated as the
-        current version for back-compat with pre-S3a emit sites). A *newer*
-        version is rejected loudly rather than silently mis-read — a future
-        upgrade must add an explicit migration branch here before relaxing this.
-        """
-
         version = detail.get("schema_version", EVENT_DETAIL_SCHEMA_VERSION)
         if isinstance(version, int) and version > EVENT_DETAIL_SCHEMA_VERSION:
             raise ValueError(
@@ -62,49 +36,46 @@ class _VersionedEventDetail(BaseModel):
                 f"{version} (max supported {EVENT_DETAIL_SCHEMA_VERSION}); "
                 "add an explicit migration before consuming newer payloads"
             )
-        # Future: branch per `version` here to upgrade older payloads.
         return cls.model_validate(dict(detail))
 
 
-class AgentMessageSentDetail(_VersionedEventDetail):
-    """Typed contract for ``AGENT_MESSAGE_SENT`` detail consumed by memory.
+class _AgentEventDetailV2(BaseModel):
+    """Strict v2 base for agent-execution observation event details."""
 
-    Read by ``AgentTurnMemoryObserver`` to write per-agent turn records.
-    """
+    model_config = ConfigDict(frozen=True, extra="allow")
 
-    interaction_id: str | None = None
-    turn_index: int | None = None
-    team_id: str | None = None
+    schema_version: Literal[2] = AGENT_EVENT_DETAIL_SCHEMA_VERSION
+
+    @classmethod
+    def from_event_detail(cls, detail: Mapping[str, Any]) -> Self:
+        version = detail.get("schema_version")
+        if version != AGENT_EVENT_DETAIL_SCHEMA_VERSION:
+            raise ValueError(
+                f"{cls.__name__}: unsupported event-detail schema_version "
+                f"{version!r} (expected {AGENT_EVENT_DETAIL_SCHEMA_VERSION})"
+            )
+        return cls.model_validate(dict(detail))
+
+
+class AgentMessageSentDetail(_AgentEventDetailV2):
+    """Typed v2 contract for ``AGENT_MESSAGE_SENT`` detail consumed by memory."""
+
     role: str | None = None
     assignment_id: str | None = None
     delivery_authorized: bool | None = None
-    topology: str | None = None
-    workspace_id: str | None = None
     content_preview: str | None = None
 
 
-class AgentTurnDetail(_VersionedEventDetail):
-    """Typed contract for the per-turn detail base (``team_turn_detail``).
+class AgentTurnDetail(_AgentEventDetailV2):
+    """Typed v2 contract for ``AGENT_TURN_STARTED`` / ``AGENT_TURN_COMPLETED``."""
 
-    Read by ``build_episode_summary`` / ``_agent_dimension`` for the ordered
-    agent/turn dimension (``turn_index`` per acting member).
-    """
-
-    interaction_id: str | None = None
-    turn_index: int | None = None
-    team_id: str | None = None
     role: str | None = None
     assignment_id: str | None = None
     delivery_authorized: bool | None = None
-    topology: str | None = None
-    workspace_id: str | None = None
 
 
 class ToolCallStartedDetail(_VersionedEventDetail):
-    """Typed contract for ``TOOL_CALL_STARTED`` detail consumed by memory.
-
-    Read by ``build_episode_summary`` for the episode ``tool_names`` dimension.
-    """
+    """Typed v1 contract for ``TOOL_CALL_STARTED`` detail consumed by memory."""
 
     tool_name: str | None = None
     round: int | None = None
@@ -112,6 +83,7 @@ class ToolCallStartedDetail(_VersionedEventDetail):
 
 
 __all__ = [
+    "AGENT_EVENT_DETAIL_SCHEMA_VERSION",
     "EVENT_DETAIL_SCHEMA_VERSION",
     "AgentMessageSentDetail",
     "AgentTurnDetail",

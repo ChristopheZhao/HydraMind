@@ -86,6 +86,7 @@ def _session(policy: NodeGatePolicy, orchestration: SessionOrchestration) -> Run
         nodes=(WorkflowNodeSpec(key="node", role="test", gate_policy=policy),),
     )
     return RuntimeSession(
+        runtime_format="node-execution-1",
         id="session-routes",
         workflow_name=blueprint.name,
         workflow_blueprint=blueprint,

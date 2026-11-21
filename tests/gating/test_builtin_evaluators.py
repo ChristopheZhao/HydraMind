@@ -25,6 +25,7 @@ from hydramind.gating import GateContract, SchemaCheckEvaluator
 def _session() -> RuntimeSession:
     blueprint = WorkflowBlueprint(name="t", nodes=())
     return RuntimeSession(
+        runtime_format="node-execution-1",
         id="session-builtin-gates",
         workflow_name="t",
         workflow_blueprint=blueprint,

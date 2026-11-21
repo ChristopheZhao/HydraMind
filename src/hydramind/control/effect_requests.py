@@ -11,7 +11,6 @@ from typing import Any
 
 import hydramind.control.session_execution as execution_bookkeeping
 from hydramind.control.execution_authority import require_node_execution_authority
-from hydramind.control.interaction_state import durable_interaction_id
 from hydramind.control.models import (
     EffectRequest,
     EffectRequestScope,
@@ -362,20 +361,6 @@ def _require_execution(session: RuntimeSession, execution_id: str) -> NodeAttemp
         )
     except execution_bookkeeping.ExecutionLeaseError as exc:
         raise EffectRequestError(str(exc)) from exc
-    if execution_id != attempt.id:
-        interaction = next(
-            item for item in session.durable_interactions.values()
-            if any(turn.attempt_id == execution_id for turn in item.turns)
-        )
-        if (
-            attempt.assignment_id is None or interaction.assignment_id != attempt.assignment_id
-            or interaction.session_id != session.id or interaction.node_key != attempt.node_key
-            or interaction.id != durable_interaction_id(
-                session.id, attempt.node_key, attempt.assignment_id,
-            )
-            or session.durable_interactions.get(interaction.id) is not interaction
-        ):
-            raise EffectRequestError("effect child assignment scope conflicts")
     return attempt
 
 

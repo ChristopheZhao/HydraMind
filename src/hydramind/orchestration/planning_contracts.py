@@ -50,9 +50,9 @@ def resolve_node_execution_mode(node_config: dict[str, Any]) -> NodeExecutionMod
     """Parse a node config into its typed execution mode (fail-closed).
 
     The explicit ``execution_mode`` string (default ``"direct"``) maps to a
-    :class:`NodeExecutionMode` member. Workflow admission separately requires a
-    ``mas_team`` payload and ``execution_mode="team"`` to agree; an unknown or
-    removed value raises ``ValueError`` instead of selecting a path implicitly.
+    :class:`NodeExecutionMode` member (``direct`` or ``subagent``). An unknown
+    or retired value (including ``"team"``) raises ``ValueError`` instead of
+    selecting a path implicitly.
     """
 
     raw = node_config.get("execution_mode", NodeExecutionMode.DIRECT.value)
@@ -104,13 +104,10 @@ class PlanTaskSpec(BaseModel):
         return self
 
     def to_workflow_node(self) -> WorkflowNodeSpec:
-        if self.team is not None and self.execution_mode is not NodeExecutionMode.TEAM:
+        if self.team is not None:
             raise WorkflowAdmissionError(
-                f"task {self.key!r} team requires execution_mode='team'"
-            )
-        if self.team is None and self.execution_mode is NodeExecutionMode.TEAM:
-            raise WorkflowAdmissionError(
-                f"task {self.key!r} execution_mode='team' requires a team"
+                f"task {self.key!r} TEAM execution is retired; "
+                "use single-agent tasks or explicit user-declared recipes"
             )
         shadowed = sorted(RESERVED_NODE_CONFIG_FIELDS.intersection(self.config))
         if shadowed:
@@ -120,8 +117,6 @@ class PlanTaskSpec(BaseModel):
         config = dict(self.config)
         if self.agent is not None:
             config["mas_agent"] = self.agent.model_dump(mode="json")
-        if self.team is not None:
-            config["mas_team"] = self.team.model_dump(mode="json")
         config["tools"] = list(self.tools)
         config["execution_mode"] = self.execution_mode.value
         if self.contract != TaskContract():
@@ -169,8 +164,10 @@ class PlanTaskSpec(BaseModel):
         raw_contract = config.pop("task_contract", None)
         if raw_agent is not None and not isinstance(raw_agent, dict):
             raise WorkflowAdmissionError(f"goal workflow node {node.key!r} mas_agent is invalid")
-        if raw_team is not None and not isinstance(raw_team, dict):
-            raise WorkflowAdmissionError(f"goal workflow node {node.key!r} mas_team is invalid")
+        if raw_team is not None:
+            raise WorkflowAdmissionError(
+                f"goal workflow node {node.key!r} TEAM execution is retired"
+            )
         if raw_contract is not None and not isinstance(raw_contract, dict):
             raise WorkflowAdmissionError(
                 f"goal workflow node {node.key!r} task_contract is invalid"
@@ -191,7 +188,6 @@ class PlanTaskSpec(BaseModel):
             role=node.role,
             description=node.description,
             agent=(AgentSpec.model_validate(raw_agent) if raw_agent is not None else None),
-            team=(TeamSpec.model_validate(raw_team) if raw_team is not None else None),
             requires=node.requires,
             contract=contract,
             tools=tuple(raw_tools),

@@ -22,10 +22,8 @@ from hydramind.control import (
     TransitionAuthorizationScope,
     WorkflowBlueprint,
     WorkflowNodeSpec,
-    durable_interaction_id,
 )
-from hydramind.control.interaction_state import TurnStatus
-from hydramind.control.states import SessionOrchestration
+from hydramind.control.states import AttemptStatus, SessionOrchestration
 from hydramind.gating import GateRegistry
 
 
@@ -33,27 +31,6 @@ def _blueprint() -> WorkflowBlueprint:
     return WorkflowBlueprint(
         name="sqlite-demo",
         nodes=(WorkflowNodeSpec(key="plan", role="planner"),),
-    )
-
-
-def _team_blueprint() -> WorkflowBlueprint:
-    # WP4d (G-02): a "team" interaction needs a team node its labels restate.
-    return WorkflowBlueprint(
-        name="sqlite-demo",
-        nodes=(
-            WorkflowNodeSpec(
-                key="plan",
-                role="planner",
-                config={
-                    "execution_mode": "team",
-                    "mas_team": {
-                        "id": "team-before-cancel",
-                        "members": [{"id": "writer", "role": "writer"}],
-                        "protocol": {"topology": "pipeline"},
-                    },
-                },
-            ),
-        ),
     )
 
 
@@ -74,46 +51,40 @@ async def test_sqlite_session_store_persists_runtime_session(tmp_path) -> None:
     store = SqliteSessionStore(db_path)
     service = SessionService(store)
 
-    created = await service.create_session(_team_blueprint(), input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED)
+    created = await service.create_session(
+        _blueprint(), input_payload={"topic": "x"}, orchestration=SessionOrchestration.DECLARED
+    )
     await service.mark_session_running(created.id)
     plane = ControlPlane(service)
-    parent = await plane.open_node_execution(
-        created.id, "plan", harness_id="HydraMindExecutionHarness",
-        lease_mode=ExecutionLeaseMode.NO_LEASE, trace_id="trace-before-cancel",
-    )
-    interaction_id = durable_interaction_id(created.id, "plan", created.nodes["plan"].assignment_id)
-    await plane.start_interaction(
+    execution = await plane.open_node_execution(
         created.id,
-        interaction_id=interaction_id,
-        node_key="plan",
-        execution_id=parent.id,
-        team_id="team-before-cancel",
-        protocol_mode="team",
-        topology="pipeline",
-        member_ids=("writer",),
+        "plan",
+        harness_id="HydraMindExecutionHarness",
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id="trace-before-cancel",
     )
-    leased = await plane.grant_turn_lease(
+    leased = await plane.grant_node_execution_lease(
         created.id,
-        interaction_id=interaction_id,
-        turn_index=0,
-        agent_id="writer",
+        "plan",
+        execution.id,
         owner="worker-before-cancel",
     )
-    assert leased.turn_by_index(0).turn_lease_token is not None
+    assert leased.lease_token is not None
     await service.cancel_session(created.id)
 
     reloaded_service = SessionService(SqliteSessionStore(db_path))
     reloaded = await reloaded_service.get_session(created.id)
 
+    assert reloaded.runtime_format == "node-execution-1"
     assert reloaded.status is SessionStatus.CANCELLED
     assert reloaded.input_payload == {"topic": "x"}
     assert reloaded.summary_output == {}
-    cancelled_turn = reloaded.durable_interactions[interaction_id].turn_by_index(0)
-    assert cancelled_turn is not None
-    assert cancelled_turn.status is TurnStatus.PENDING
-    assert cancelled_turn.turn_lease_token is None
-    assert cancelled_turn.turn_lease_owner is None
-    assert cancelled_turn.turn_lease_expires_at is None
+    cancelled_attempt = reloaded.nodes["plan"].latest_attempt()
+    assert cancelled_attempt is not None
+    assert cancelled_attempt.status is AttemptStatus.RUNNING
+    assert cancelled_attempt.lease_token is None
+    assert cancelled_attempt.lease_owner is None
+    assert cancelled_attempt.lease_expires_at is None
     assert await store.all_ids() == [created.id]
 
 

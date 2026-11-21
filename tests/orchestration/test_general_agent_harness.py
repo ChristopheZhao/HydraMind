@@ -17,7 +17,6 @@ from hydramind.control import (
 )
 from hydramind.control.states import SessionOrchestration
 from hydramind.harness import MessageRole, ModelHint, StopReason, ToolCall, Usage
-from hydramind.mas import AgentSpec, TeamSpec
 from hydramind.observability import Emitter, ListObserver, ObservationEventKind
 from hydramind.orchestration import (
     GoalDrivenOrchestratorAgent,
@@ -189,7 +188,7 @@ async def test_direct_and_child_share_actual_loop_preserve_reasoning_pending_and
     assert sum(item.input_tokens for item in outcome.model_invocations) == 24
     assert sum(item.output_tokens for item in outcome.model_invocations) == 8
     if mode == "subagent":
-        assert stored.durable_interactions == {}
+        assert stored.runtime_format == "node-execution-1"
         actual = stored.nodes["work"].latest_attempt()
         assert actual.episode_receipt is not None
         child = actual.admitted_outcome
@@ -202,17 +201,12 @@ async def test_direct_and_child_share_actual_loop_preserve_reasoning_pending_and
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["business field", {"business": "object"}])
-@pytest.mark.parametrize("mode", ["subagent", "team"])
+@pytest.mark.parametrize("mode", ["subagent", "direct"])
 async def test_child_business_output_is_never_reinterpreted_as_tool_calls(mode, value) -> None:
     provider = MockProvider(scripted=[ScriptedTurn(content=json.dumps({
         "text": "result", "unexecuted_tool_calls": value,
     }))])
     config = {"execution_mode": mode}
-    if mode == "team":
-        config["mas_team"] = TeamSpec(
-            id="one", members=(AgentSpec(id="member", role="writer"),),
-            protocol={"topology": "pipeline"},
-        ).model_dump(mode="json")
     service = SessionService(InMemorySessionStore())
     agent = OrchestratorAgent(provider, _no_gate_control(service), WorkflowBlueprint(
         name="business-output", nodes=(WorkflowNodeSpec(
@@ -223,8 +217,7 @@ async def test_child_business_output_is_never_reinterpreted_as_tool_calls(mode, 
     await agent.run_session(session.id)
     stored = await service.get_session(session.id)
     assert stored.status is SessionStatus.COMPLETED
-    child = (next(iter(stored.durable_interactions.values())).turns[0].admitted_outcome
-             if mode == "team" else stored.nodes["work"].latest_attempt().admitted_outcome)
+    child = stored.nodes["work"].latest_attempt().admitted_outcome
     assert child.report.output["unexecuted_tool_calls"] == value
     assert len(provider.invocations) == 1 and stored.effect_requests == {}
 

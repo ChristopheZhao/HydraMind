@@ -1,56 +1,5 @@
 {
-  "708bfe5cf8596dc3a6f0b72a5112944defe687b8887a4ec24dc534325b468b5d": {
-    "content": "Insights: (1) topology is interpreted policy, (2) the team produces the artifact, (3) determinism via record/replay.",
-    "model_id": "mock-balanced",
-    "provider_id": "mock",
-    "raw": {},
-    "reasoning_content": null,
-    "stop_reason": "end_turn",
-    "subagent_id": null,
-    "subagent_summary": null,
-    "tool_calls": [],
-    "usage": {
-      "cache_creation_input_tokens": 0,
-      "cache_read_input_tokens": 0,
-      "input_tokens": 0,
-      "output_tokens": 0
-    }
-  },
-  "94444902c5d46d0f6994081ce90d66386757b3211bcfc1fd99da9f73dbc66062": {
-    "content": "mock-echo: go",
-    "model_id": "mock-balanced",
-    "provider_id": "mock",
-    "raw": {},
-    "reasoning_content": null,
-    "stop_reason": "end_turn",
-    "subagent_id": null,
-    "subagent_summary": null,
-    "tool_calls": [],
-    "usage": {
-      "cache_creation_input_tokens": 0,
-      "cache_read_input_tokens": 0,
-      "input_tokens": 2,
-      "output_tokens": 2
-    }
-  },
-  "dc6d9f6d441dd09eb8e25c0350cb3b726b28eced9b8a4f332c7669f6e1e7d979": {
-    "content": "Findings: native teams run as scheduled agent turns; PIPELINE threads each member's output to the next; artifacts are produced by member tool calls.",
-    "model_id": "mock-balanced",
-    "provider_id": "mock",
-    "raw": {},
-    "reasoning_content": null,
-    "stop_reason": "end_turn",
-    "subagent_id": null,
-    "subagent_summary": null,
-    "tool_calls": [],
-    "usage": {
-      "cache_creation_input_tokens": 0,
-      "cache_read_input_tokens": 0,
-      "input_tokens": 0,
-      "output_tokens": 0
-    }
-  },
-  "de8b845bfae91ca4aa03624797e15a58038891d181f9ed3ef5c861e41fbdcd23": {
+  "62fe22cd39151d16aa18b86de2670c2d4b0d69d900f7541806b6c0fcd929aede": {
     "content": "Writing the brief to brief.md.",
     "model_id": "mock-balanced",
     "provider_id": "mock",
@@ -69,6 +18,57 @@
         "name": "artifact.write_text"
       }
     ],
+    "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "6e7f86192886061458b3451dd147c704cacb60749e6ebf257ef91173bab07cda": {
+    "content": "Findings: native teams run as scheduled agent turns; PIPELINE threads each member's output to the next; artifacts are produced by member tool calls.",
+    "model_id": "mock-balanced",
+    "provider_id": "mock",
+    "raw": {},
+    "reasoning_content": null,
+    "stop_reason": "end_turn",
+    "subagent_id": null,
+    "subagent_summary": null,
+    "tool_calls": [],
+    "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "8d1523246cb72edf83e6301a01d1e6e6fd3d8dd6ad11fa78758defabd4e6f1f5": {
+    "content": "mock-echo: Task input: {}\nCommitted dependency outputs: {\"nodes\": {\"analyst\": {\"output\": {\"text\": \"Insights: (1) topology is interpreted policy, (2) the team produces the artifact, (3) determinism via record/replay.\"}, \"status\": \"completed\"}, \"researcher\": {\"output\": {\"text\": \"Findings: native teams run as scheduled agent turns; PIPELINE threads each member's output to the next; artifacts are produced by member tool calls.\"}, \"status\": \"completed\"}}}",
+    "model_id": "mock-balanced",
+    "provider_id": "mock",
+    "raw": {},
+    "reasoning_content": null,
+    "stop_reason": "end_turn",
+    "subagent_id": null,
+    "subagent_summary": null,
+    "tool_calls": [],
+    "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 443,
+      "output_tokens": 443
+    }
+  },
+  "e58d7375cf9c8ae174f03377a84737c70255a639632e7550919471b7c9422fc2": {
+    "content": "Insights: (1) topology is interpreted policy, (2) the team produces the artifact, (3) determinism via record/replay.",
+    "model_id": "mock-balanced",
+    "provider_id": "mock",
+    "raw": {},
+    "reasoning_content": null,
+    "stop_reason": "end_turn",
+    "subagent_id": null,
+    "subagent_summary": null,
+    "tool_calls": [],
     "usage": {
       "cache_creation_input_tokens": 0,
       "cache_read_input_tokens": 0,

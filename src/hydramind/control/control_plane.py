@@ -25,15 +25,7 @@ from hydramind.control.episode_contracts import (
     SessionTransitionProposal,
 )
 from hydramind.control.execution_authority import require_node_execution_authority
-from hydramind.control.gate_contracts import NodeGatePolicy
 from hydramind.control.gate_routes import gate_route
-from hydramind.control.interaction_state import (
-    CoordinationDecision,
-    DurableInteraction,
-    DurableInteractionKind,
-    DurableTurn,
-)
-from hydramind.control.interaction_turn_lease import RecoveredDurableTurn
 from hydramind.control.models import (
     EffectiveExecutionProfile,
     EffectRequest,
@@ -55,7 +47,6 @@ from hydramind.control.states import (
     SessionStatus,
 )
 from hydramind.control.store import SessionStoreConflictError
-from hydramind.mas.protocol_outcomes import CoordinatorOutcome
 
 __all__ = [
     "ControlPlane",
@@ -63,24 +54,6 @@ __all__ = [
     "RuntimeDecision",
     "RuntimeDecisionKind",
 ]
-
-
-def _session_with_child_gate_policy(
-    session: RuntimeSession,
-    *,
-    node_key: str,
-    policy: NodeGatePolicy,
-) -> RuntimeSession:
-    """Build an evaluation-only view with the persisted child-turn policy."""
-
-    node_specs = tuple(
-        spec.model_copy(update={"gate_policy": policy})
-        if spec.key == node_key
-        else spec
-        for spec in session.workflow_blueprint.nodes
-    )
-    blueprint = session.workflow_blueprint.model_copy(update={"nodes": node_specs})
-    return session.model_copy(update={"workflow_blueprint": blueprint})
 
 
 class ControlPlane:
@@ -364,199 +337,6 @@ class ControlPlane:
             record,
         )
 
-    # ---- durable interaction state (authoritative, control-owned, S5a) -----
-
-    async def start_interaction(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        node_key: str,
-        execution_id: str,
-        interaction_kind: DurableInteractionKind = "team",
-        team_id: str | None,
-        protocol_mode: str | None,
-        topology: str | None,
-        member_ids: tuple[str, ...] = (),
-        workspace_id: str | None = None,
-    ) -> DurableInteraction:
-        """Create the authoritative durable interaction aggregate (S5a)."""
-
-        return await self._service.start_interaction(
-            session_id,
-            interaction_id=interaction_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            interaction_kind=interaction_kind,
-            team_id=team_id,
-            protocol_mode=protocol_mode,
-            topology=topology,
-            member_ids=member_ids,
-            workspace_id=workspace_id,
-        )
-
-    async def admit_child_execution(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        node_key: str,
-        execution_id: str,
-        interaction_kind: DurableInteractionKind,
-        turn_index: int,
-        actor_id: str,
-        request_payload: dict[str, Any],
-        harness_id: str,
-        trace_id: str,
-        lease_owner: str,
-        lease_ttl_seconds: int = 120,
-        lease_token: str | None = None,
-        team_id: str | None = None,
-        protocol_mode: str | None = None,
-        topology: str | None = None,
-        member_ids: tuple[str, ...] = (),
-        workspace_id: str | None = None,
-    ) -> DurableInteraction:
-        """Persist one child occurrence and claim before spawn/model/tool effects."""
-
-        return await self._service.admit_child_execution(
-            session_id,
-            interaction_id=interaction_id,
-            node_key=node_key,
-            execution_id=execution_id,
-            interaction_kind=interaction_kind,
-            turn_index=turn_index,
-            actor_id=actor_id,
-            request_payload=request_payload,
-            harness_id=harness_id,
-            trace_id=trace_id,
-            lease_owner=lease_owner,
-            lease_ttl_seconds=lease_ttl_seconds,
-            lease_token=lease_token,
-            team_id=team_id,
-            protocol_mode=protocol_mode,
-            topology=topology,
-            member_ids=member_ids,
-            workspace_id=workspace_id,
-        )
-
-    async def commit_interaction_result(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        execution_id: str,
-        coordinator: CoordinatorOutcome | None = None,
-    ) -> DurableInteraction:
-        """Atomically complete a team from fully gated child facts."""
-
-        return await self._service.commit_interaction_result(
-            session_id,
-            interaction_id=interaction_id,
-            execution_id=execution_id,
-            coordinator=coordinator,
-        )
-
-    async def fail_interaction(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        error: str,
-    ) -> DurableInteraction:
-        """Mark the durable interaction FAILED with an error (S5a)."""
-
-        return await self._service.fail_interaction(
-            session_id,
-            interaction_id=interaction_id,
-            error=error,
-        )
-
-    async def get_durable_interaction(
-        self, session_id: str, interaction_id: str
-    ) -> DurableInteraction | None:
-        """Read the authoritative durable interaction aggregate (S5a)."""
-
-        return await self._service.get_durable_interaction(
-            session_id, interaction_id
-        )
-
-    async def find_resumable_interaction(
-        self, session_id: str, node_key: str, *, execution_id: str
-    ) -> DurableInteraction | None:
-        """Find an in-progress durable interaction for ``(session, node)`` (S5b)."""
-
-        return await self._service.find_resumable_interaction(
-            session_id, node_key, execution_id=execution_id,
-        )
-
-    async def mark_interaction_resumed(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        recovered_from_turn_index: int,
-    ) -> DurableInteraction:
-        """Stamp the recovery marker when resuming from durable state (S5b)."""
-
-        return await self._service.mark_interaction_resumed(
-            session_id,
-            interaction_id=interaction_id,
-            recovered_from_turn_index=recovered_from_turn_index,
-        )
-
-    # ---- durable turn lease (control-owned, S5b) --------------------------
-
-    async def grant_turn_lease(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        agent_id: str,
-        owner: str,
-        ttl_seconds: int = 120,
-        lease_token: str | None = None,
-    ) -> DurableInteraction:
-        """Grant a worker ownership of one durable interaction turn (S5b)."""
-
-        return await self._service.grant_turn_lease(
-            session_id,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            agent_id=agent_id,
-            owner=owner,
-            ttl_seconds=ttl_seconds,
-            lease_token=lease_token,
-        )
-
-    async def heartbeat_turn_lease(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        lease_token: str,
-        ttl_seconds: int = 120,
-    ) -> DurableInteraction:
-        """Refresh a worker's turn lease while it runs the turn (S5b)."""
-
-        return await self._service.heartbeat_turn_lease(
-            session_id,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            lease_token=lease_token,
-            ttl_seconds=ttl_seconds,
-        )
-
-    async def recover_expired_turn_leases(
-        self,
-        session_id: str,
-    ) -> tuple[RecoveredDurableTurn, ...]:
-        """Recover expired turn leases and mark interactions resumable (S5b)."""
-
-        return await self._service.recover_expired_turn_leases(session_id)
-
     async def reserve_decision_round(self, session_id: str) -> RuntimeSession:
         """Reserve one durable orchestrator decision round before invocation.
 
@@ -662,62 +442,6 @@ class ControlPlane:
             ),
             error=committed.session.error_message,
             execution_id=committed.attempt.id,
-        )
-
-    async def consume_child_execution_outcome(
-        self,
-        session_id: str,
-        *,
-        interaction_id: str,
-        turn_index: int,
-        outcome: ExecutionEpisodeOutcome,
-        decision: CoordinationDecision | None = None,
-    ) -> DurableTurn:
-        """Gate and atomically commit one admitted child Harness outcome.
-
-        ``decision`` is the coordinator's typed coordination decision parsed by
-        Orchestration from the same outcome (PLAN-20260809-001 WP2a); Control
-        re-validates it and records it with the turn in one write.
-        """
-
-        preview = await self._service.validate_child_execution_outcome(
-            session_id,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            outcome=outcome,
-        )
-        admission = preview.admission
-        session = preview.session
-        interaction = session.durable_interactions[interaction_id]
-        turn = interaction.turn_by_index(turn_index)
-        if turn is None:
-            raise RuntimeError("validated child turn disappeared")
-        if admission.status is EpisodeAdmissionStatus.DUPLICATE:
-            if turn.committed_gate_result is None:
-                raise RuntimeError(
-                    "child outcome was admitted without an atomic GateResult commit"
-                )
-            gate_result = turn.committed_gate_result
-        else:
-            gate_session = _session_with_child_gate_policy(
-                session,
-                node_key=admission.snapshot.node_key,
-                policy=turn.gate_policy,
-            )
-            gate_result = await evaluate_gate_result(
-                self._gate_fn,
-                gate_session,
-                gate_session.nodes[admission.snapshot.node_key],
-                admission.snapshot,
-            )
-        return await self._service.commit_child_execution_outcome(
-            session_id,
-            interaction_id=interaction_id,
-            turn_index=turn_index,
-            outcome=admission.snapshot,
-            gate_result=gate_result,
-            expected_session_version=session.version,
-            decision=decision,
         )
 
     async def consume_session_transition_proposal(

@@ -7,9 +7,8 @@ from typing import Any
 
 import pytest
 
-from hydramind.control import WorkflowBlueprint
-from hydramind.control.workflow_contract import validate_workflow_blueprint
-from hydramind.orchestration import GoalSpec, ModelGoalPlanner, NodeExecutionMode, PlanTaskSpec
+from hydramind.control.workflow_contract import WorkflowAdmissionError
+from hydramind.orchestration import GoalSpec, ModelGoalPlanner, PlanTaskSpec
 from hydramind.orchestration.planning_contracts import PlannerOutputError
 from hydramind.orchestration.planning_payloads import execution_plan_from_payload, team_from_payload
 from hydramind.testing import MockProvider, ScriptedTurn
@@ -45,14 +44,10 @@ def _payload(*tasks: dict[str, Any]) -> str:
 def test_explicit_role_mode_and_protocol_project() -> None:
     raw = _team_task()
     team = team_from_payload(raw["team"], task_key=raw["key"])
-    task = PlanTaskSpec(key=raw["key"], role=raw["role"], team=team,
-                        execution_mode=NodeExecutionMode.TEAM)
-    blueprint = WorkflowBlueprint(name="declared-explicit", nodes=(task.to_workflow_node(),))
-    validate_workflow_blueprint(blueprint)
-    assert task.role == "researcher"
-    assert task.execution_mode.value == "team"
-    assert task.team is not None
-    assert task.team.protocol.model_dump(mode="json") == {**_PROTOCOL, "metadata": {}}
+    assert team.protocol.model_dump(mode="json") == {**_PROTOCOL, "metadata": {}}
+    task = PlanTaskSpec(key=raw["key"], role=raw["role"], team=team)
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
+        task.to_workflow_node()
     with pytest.raises(PlannerOutputError, match="cannot contain a nested TEAM"):
         execution_plan_from_payload(json.loads(_payload(raw)), GoalSpec(objective="explicit"))
 

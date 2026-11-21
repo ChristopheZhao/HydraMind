@@ -333,8 +333,7 @@ def _agent_message_event() -> ObservationEvent:
         execution_id="exec-1",
         actor="writer",
         detail={
-            "interaction_id": "interaction-exec-1",
-            "turn_index": 0,
+            "schema_version": 2,
             "role": "writer",
             "content_preview": "draft-text",
         },

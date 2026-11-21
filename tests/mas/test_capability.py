@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from hydramind.mas import (
@@ -195,7 +193,10 @@ def test_vote_and_majority_are_rejected_at_require_executed_team_and_admission(
     # named by the violation; the team fails closed at ``require_executed_team``
     # and at workflow admission, before any member could run.
     from hydramind.control import BUILTIN_NO_GATE_POLICY, WorkflowBlueprint, WorkflowNodeSpec
-    from hydramind.control.workflow_contract import validate_workflow_blueprint
+    from hydramind.control.workflow_contract import (
+        WorkflowAdmissionError,
+        validate_workflow_blueprint,
+    )
 
     expected = []
     if protocol.mode is CollaborationMode.VOTE:
@@ -220,7 +221,7 @@ def test_vote_and_majority_are_rejected_at_require_executed_team_and_admission(
             ),
         ),
     )
-    with pytest.raises(ValueError, match=re.escape(expected[0])):
+    with pytest.raises(WorkflowAdmissionError, match=r"invalid|retired"):
         validate_workflow_blueprint(workflow)
 
 
@@ -253,7 +254,7 @@ def test_autonomous_orchestration_and_summary_aggregation_are_executed() -> None
     node = WorkflowNodeSpec(key="old-hub", role="coordinator", config={
         "execution_mode": "team", "mas_team": _team(autonomous).model_dump(mode="json"),
     })
-    with pytest.raises(WorkflowAdmissionError, match="autonomous TEAM execution is retired"):
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
         validate_node_execution_authority(node, SessionOrchestration.DECLARED)
 
 

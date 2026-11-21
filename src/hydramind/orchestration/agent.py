@@ -58,9 +58,6 @@ from hydramind.orchestration.agent_tools import (
     AgentToolExecutor,
     ToolRunner,
 )
-from hydramind.orchestration.collaboration import (
-    CollaborationExecutor,
-)
 from hydramind.orchestration.execution_harness import (
     ExecutionEpisodeRequest,
     ExecutionHarnessDependencies,
@@ -158,18 +155,11 @@ class OrchestratorAgent:
             tool_runner=tool_runner,
             emit_trace=self._execution.emit_trace,
         )
-        self._collaboration = CollaborationExecutor(
-            execution=self._execution,
-            model_hint=self._model_hint,
-            emit_trace=self._execution.emit_trace,
-            record_interaction_event=self._control.record_interaction_event,
-        )
         self._node_invoker = AgentNodeInvoker(
             execution=self._execution,
             context_builder=self._context_builder,
             tool_provider=tool_provider,
             tool_executor=self._tool_executor,
-            collaboration=self._collaboration,
             report_builder=report_builder,
             verifier_runner=verifier_runner,
         )
@@ -259,16 +249,6 @@ class OrchestratorAgent:
                 actor=execution_owner,
             )
             if recovered:
-                session = await self._get_execution_session(session_id)
-
-            # S5b: recover expired DURABLE TURN leases on the same scheduling
-            # pass, so a crashed mid-interaction turn (a member turn whose lease
-            # outlived its worker) becomes resumable in the live loop — not only
-            # via a direct API/test call. recover_expired_turn_leases takes only
-            # the session_id (it derives the as_of cutoff itself); it has no
-            # actor/owner arg, unlike the node-execution recovery above.
-            recovered_turns = await self._control.recover_expired_turn_leases(session_id)
-            if recovered_turns:
                 session = await self._get_execution_session(session_id)
 
             recoverable = await self._control.list_recoverable_node_executions(session_id)

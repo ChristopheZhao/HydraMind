@@ -51,6 +51,7 @@ def _session(policy: NodeGatePolicy | None) -> RuntimeSession:
         nodes=(WorkflowNodeSpec(key="node", role="test", gate_policy=policy),),
     )
     return RuntimeSession(
+        runtime_format="node-execution-1",
         id="session-gate-test",
         workflow_name=blueprint.name,
         workflow_blueprint=blueprint,

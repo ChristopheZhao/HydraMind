@@ -349,7 +349,7 @@ async def test_m3_declared_result_selection_is_admitted_and_not_routing(tmp_path
     assert session.nodes["analyst"].status is NodeStatus.COMPLETED
     assert session.nodes["writer"].status is NodeStatus.COMPLETED
     assert (artifact_root / "brief.md").exists()
-    assert session.durable_interactions == {}
+    assert session.runtime_format == "node-execution-1"
 
     # A legal DECLARED workflow revision changing only result_nodes updates digest
     # and completion output without rerunning or rebinding completed nodes.
@@ -847,7 +847,7 @@ async def test_m3_pipeline_chain_exposes_all_committed_ancestors(tmp_path: Path)
     )
 
     assert session.status is SessionStatus.COMPLETED
-    assert session.durable_interactions == {}
+    assert session.runtime_format == "node-execution-1"
     assert [call.role for call in provider.calls] == ["researcher", "analyst", "writer", "writer"]
 
     # mas_agent.instructions override role template system prompts.
@@ -1086,7 +1086,7 @@ nodes:
     )
 
     assert session.status is SessionStatus.COMPLETED
-    assert session.durable_interactions == {}
+    assert session.runtime_format == "node-execution-1"
     # Default sinks are the three broadcast leaves in blueprint order.
     assert list(session.summary_output.keys()) == ["alpha", "beta", "gamma"]
     alpha_msg = provider.calls[1].messages[0].content
@@ -1324,7 +1324,7 @@ async def test_m3_declared_cli_example_and_resume_use_only_session_substrate(
     assert (cli_artifacts / "brief.md").read_text(encoding="utf-8") == brief_text
     stored_cli = await SqliteSessionStore(cli_db).get(cli_out["session_id"])
     assert stored_cli is not None
-    assert stored_cli.durable_interactions == {}
+    assert stored_cli.runtime_format == "node-execution-1"
     _assert_writer_artifact_proven(stored_cli)
 
     # 2. SQLite crash window A: crash right before writer runs (researcher & analyst committed).
@@ -1430,7 +1430,7 @@ async def test_m3_declared_cli_example_and_resume_use_only_session_substrate(
     assert mid_calls == ["researcher", "analyst", "writer", "writer", "writer"]
     assert list(resumed.summary_output.keys()) == ["researcher", "analyst", "writer"]
     assert (resume_artifacts / "brief.md").read_text(encoding="utf-8") == "Resumed brief"
-    assert resumed.durable_interactions == {}
+    assert resumed.runtime_format == "node-execution-1"
     _assert_writer_artifact_proven(resumed)
 
     # 3. SQLite crash window B: post-receipt / pre-final-commit crash on writer.
@@ -1555,5 +1555,5 @@ async def test_m3_declared_cli_example_and_resume_use_only_session_substrate(
     assert list(recovered.summary_output.keys()) == ["researcher", "analyst", "writer"]
     assert recovered.summary_output["writer"]["text"] == "W-receipt"
     assert (receipt_artifacts / "brief.md").read_text(encoding="utf-8") == "Post-receipt brief"
-    assert recovered.durable_interactions == {}
+    assert recovered.runtime_format == "node-execution-1"
     _assert_writer_artifact_proven(recovered)

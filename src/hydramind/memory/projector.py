@@ -171,7 +171,7 @@ def _agent_dimension(
     turn event, in emission order, so the member acting order is recoverable
     from the compact episode summary (no raw trajectory needed) — plus a
     per-agent turn-event count map. Keeps the summary compact: only the
-    ``(agent_id, turn_index, kind)`` triple is retained, never raw content.
+    ``(execution_id, agent_id, kind)`` entry is retained, never raw content.
     """
 
     agent_turns: list[dict[str, object]] = []

@@ -41,21 +41,17 @@ def _team() -> TeamSpec:
     )
 
 
-def test_plan_task_projects_team_without_raw_subagent_config() -> None:
+def test_plan_task_rejects_retired_team_projection() -> None:
+    assert tuple(mode.value for mode in NodeExecutionMode) == ("direct", "subagent")
     task = PlanTaskSpec(
         key="draft",
         role="coordinator",
         team=_team(),
         tools=("artifact.write_text",),
-        execution_mode=NodeExecutionMode.TEAM,
     )
 
-    node = task.to_workflow_node()
-
-    assert node.config["execution_mode"] == "team"
-    assert node.config["mas_team"]["id"] == "writing-team"
-    assert node.config["mas_team"]["protocol"]["orchestration"] == "declared"
-    assert "subagents" not in node.config
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
+        task.to_workflow_node()
 
 
 def test_plan_task_rejects_team_with_non_team_execution_mode() -> None:
@@ -67,11 +63,13 @@ def test_plan_task_rejects_team_with_non_team_execution_mode() -> None:
         execution_mode=NodeExecutionMode.DIRECT,
     )
 
-    with pytest.raises(WorkflowAdmissionError, match=r"team.*execution_mode.*team"):
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
         task.to_workflow_node()
 
 
-def test_execution_plan_blueprint_preserves_native_mas_specs() -> None:
+def test_execution_plan_blueprint_rejects_retired_team_nodes() -> None:
+    from hydramind.control import WorkflowNodeSpec
+
     goal = GoalSpec(objective="write", available_tools=("artifact.write_text",))
     plan = ExecutionPlan(
         name="native-mas-plan",
@@ -82,19 +80,38 @@ def test_execution_plan_blueprint_preserves_native_mas_specs() -> None:
                 role="coordinator",
                 team=_team(),
                 tools=("artifact.write_text",),
-                execution_mode=NodeExecutionMode.TEAM,
             ),
         ),
     )
 
-    # Data projection remains available to declared workflows and old readers.
-    blueprint = plan.to_blueprint()
-    restored = PlanTaskSpec.from_workflow_node(blueprint.nodes[0])
-    assert restored.team == _team()
-    assert restored.to_workflow_node() == blueprint.nodes[0]
-    assert blueprint.nodes[0].config["execution_mode"] == "team"
-    with pytest.raises(WorkflowAdmissionError, match="single-agent tasks or explicit recipe expansions"):
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
+        plan.to_blueprint()
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
         plan.to_goal_workflow_proposal()
+
+    legacy_mode_node = WorkflowNodeSpec(
+        key="draft",
+        role="coordinator",
+        config={
+            "execution_mode": "team",
+            "tools": ["artifact.write_text"],
+            "mas_team": _team().model_dump(mode="json"),
+        },
+    )
+    with pytest.raises(WorkflowAdmissionError, match="invalid execution_mode"):
+        PlanTaskSpec.from_workflow_node(legacy_mode_node)
+
+    legacy_team_payload_node = WorkflowNodeSpec(
+        key="draft",
+        role="coordinator",
+        config={
+            "execution_mode": "subagent",
+            "tools": ["artifact.write_text"],
+            "mas_team": _team().model_dump(mode="json"),
+        },
+    )
+    with pytest.raises(WorkflowAdmissionError, match="TEAM execution is retired"):
+        PlanTaskSpec.from_workflow_node(legacy_team_payload_node)
 
 
 @pytest.mark.asyncio

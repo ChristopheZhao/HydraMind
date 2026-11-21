@@ -28,28 +28,29 @@ import pytest
 
 from hydramind.control import (
     BUILTIN_NO_GATE_POLICY,
-    AgentReport,
     ControlPlane,
-    ExecutionEpisodeOutcome,
     ExecutionLeaseError,
     ExecutionLeaseMode,
-    FailureCategory,
     GoalWorkflowProposal,
     InMemorySessionStore,
     InteractionLogEventKind,
     InteractionLogRecord,
-    ProposedStateTransition,
-    ProposedTransitionKind,
     SessionService,
     SessionStatus,
     SessionStoreConflictError,
     WorkflowBlueprint,
     WorkflowNodeSpec,
-    durable_interaction_id,
 )
-from hydramind.control.interaction_state import TurnStatus
+from hydramind.control.episode_contracts import (
+    AgentExecutionTrace,
+    ExecutionEpisodeResult,
+    ModelInvocationEvidence,
+)
 from hydramind.control.states import SessionOrchestration
-from hydramind.control.workflow_contract import validate_workflow_blueprint
+from hydramind.control.workflow_contract import (
+    WorkflowAdmissionError,
+    validate_workflow_blueprint,
+)
 from hydramind.gating import GateRegistry
 from hydramind.governance import (
     AcceptanceClass,
@@ -61,6 +62,7 @@ from hydramind.governance import (
     TaskRef,
     require_offline_class,
 )
+from hydramind.harness.base import InvocationResult, Message, MessageRole, StopReason, Usage
 from hydramind.mas import (
     AgentSpec,
     CollaborationProtocol,
@@ -126,22 +128,15 @@ def _single_node_workflow() -> WorkflowBlueprint:
     )
 
 
-def _team_node_workflow() -> WorkflowBlueprint:
-    # WP4d (G-02): a "team" child admission needs a team node its labels restate.
+def _subagent_node_workflow() -> WorkflowBlueprint:
     return WorkflowBlueprint(
-        name="acceptance-negative-team",
+        name="acceptance-negative-subagent",
         nodes=(
             WorkflowNodeSpec(
                 key="work",
                 role="writer",
-                config={
-                    "execution_mode": "team",
-                    "mas_team": {
-                        "id": "team-1",
-                        "members": [{"id": "writer", "role": "writer"}],
-                        "protocol": {"topology": "pipeline"},
-                    },
-                },
+                gate_policy=BUILTIN_NO_GATE_POLICY,
+                config={"execution_mode": "subagent", "tools": []},
             ),
         ),
     )
@@ -151,10 +146,9 @@ def _team_node_workflow() -> WorkflowBlueprint:
 
 
 def test_negative_a_vote_declaration_fails_closed_instead_of_degrading() -> None:
-    # PLAN-20260809-001 WP4c (2026-09-27): VOTE left the executed envelope. A
-    # team that still declares it is rejected by the capability guard and by
-    # workflow admission, naming every unexecuted axis; it never runs as flat
-    # fan-out and no raw-text tally exists to fall back to.
+    # PLAN-20260809-001 WP4c + M3-RETIRE: VOTE left the executed envelope and
+    # declared TEAM execution is retired. Both capability guard and workflow
+    # admission fail closed with zero member effects.
     team = TeamSpec(
         id="vote-team",
         members=(
@@ -183,7 +177,7 @@ def test_negative_a_vote_declaration_fails_closed_instead_of_degrading() -> None
             ),
         ),
     )
-    with pytest.raises(ValueError, match="mode='vote' is not executed"):
+    with pytest.raises(WorkflowAdmissionError, match=r"invalid|retired"):
         validate_workflow_blueprint(workflow)
 
     report = _offline_report(
@@ -224,8 +218,7 @@ def _agent_message_event() -> ObservationEvent:
         node_key="collaborate",
         actor="writer",
         detail={
-            "turn_index": 0,
-            "interaction_id": "interaction-1",
+            "schema_version": 2,
             "role": "writer",
             "content_preview": "draft-text",
         },
@@ -345,101 +338,88 @@ async def test_negative_d_crash_resumes_from_durable_state() -> None:
             profile_version=BUILTIN_NO_GATE_POLICY.profile_version,
         ).to_gate_fn(),
     )
-    session = await service.create_session(_team_node_workflow(), orchestration=SessionOrchestration.DECLARED)
-    interaction_id = durable_interaction_id(session.id, "work", session.nodes["work"].assignment_id)
-    await service.mark_session_running(session.id)
-    await service.start_node(session.id, "work")
-    parent = await service.start_node_execution(
+    session = await service.create_session(
+        _subagent_node_workflow(), orchestration=SessionOrchestration.DECLARED
+    )
+    request_payload = {
+        "agent": AgentSpec(id="writer", role="writer", tools=()).model_dump(mode="json"),
+        "messages": [
+            Message(role=MessageRole.USER, content="work", name="writer").model_dump(mode="json")
+        ],
+        "model_role": "writer",
+        "model_hint": "balanced",
+        "max_tokens": None,
+        "tools": [],
+    }
+    attempt = await control.open_node_execution(
         session.id,
         "work",
         harness_id="HydraMindExecutionHarness",
-        lease_mode=ExecutionLeaseMode.NO_LEASE,
-        trace_id="trace-parent",
+        lease_mode=ExecutionLeaseMode.LEASED,
+        trace_id="trace-subagent",
+        request_payload=request_payload,
+        lease_owner="worker-a",
     )
-    interaction = await control.admit_child_execution(
+    await control.record_execution_receipt(
         session.id,
-        interaction_id=interaction_id,
-        node_key="work",
-        execution_id=parent.id,
-        interaction_kind="team",
-        turn_index=0,
-        actor_id="writer",
-        request_payload={
-            "role": "writer",
-            "instructions": "work",
-            "tools": [],
-            "parent_context": None,
-        },
-        harness_id="HydraMindExecutionHarness",
-        trace_id="trace-child",
-        lease_owner=parent.id,
-        lease_token="lease-child",
-        team_id="team-1",
-        protocol_mode="team",
-        topology="pipeline",
-        member_ids=("writer",),
-    )
-    turn = interaction.turn_by_index(0)
-    assert turn is not None and turn.attempt_id is not None
-    report = AgentReport(
-        node_key="work",
-        agent_id="writer",
-        harness_id="HydraMindExecutionHarness",
-        execution_id=turn.attempt_id,
-        trace_id="trace-child",
-        lease_token="lease-child",
-        output={"text": "full authoritative content for member-1"},
-    )
-    await control.consume_child_execution_outcome(
-        session.id,
-        interaction_id=interaction_id,
-        turn_index=0,
-        outcome=ExecutionEpisodeOutcome(
+        attempt.id,
+        request_payload=request_payload,
+        trace=AgentExecutionTrace(
+            trace_id="trace-subagent",
             session_id=session.id,
             node_key="work",
-            execution_id=turn.attempt_id,
-            trace_id="trace-child",
-            harness_id="HydraMindExecutionHarness",
-            lease_token="lease-child",
-            report=report,
-            failure=FailureCategory.NONE,
-            final_result="full authoritative content for member-1",
-            trace_event_refs=(
-                "trace-child:episode:HydraMindExecutionHarness",
+            execution_id=attempt.id,
+            assignment_id=attempt.assignment_id,
+        ),
+        result=ExecutionEpisodeResult(
+            invocation=InvocationResult(
+                provider_id="offline",
+                content="full authoritative content for member-1",
+                stop_reason=StopReason.END_TURN,
+                usage=Usage(input_tokens=10, output_tokens=8),
             ),
-            proposed_transitions=(
-                ProposedStateTransition(
-                    node_key="work",
-                    kind=ProposedTransitionKind.COMPLETE,
+            harness_id="HydraMindExecutionHarness",
+            model_invocations=(
+                ModelInvocationEvidence(
+                    model_id="offline-model",
+                    round_no=0,
+                    input_tokens=10,
+                    output_tokens=8,
+                    trace_id="trace-subagent",
                 ),
             ),
         ),
+        lease_token=attempt.lease_token,
+    )
+    await control.abort_node_execution(
+        session.id, attempt.id, lease_token=attempt.lease_token, reason="simulated crash"
     )
 
-    restarted = SessionService(store)
-    resumed = await restarted.find_resumable_interaction(session.id, "work", execution_id=parent.id)
-    assert resumed is not None
-    assert resumed.id == interaction.id
-    completed_turns = [t for t in resumed.turns if t.status is TurnStatus.COMPLETED]
-    assert len(completed_turns) == 1
-    # Authoritative message carries FULL content (not just a preview).
-    assert any(
-        m.content == "full authoritative content for member-1"
-        for m in resumed.messages
+    restarted_control = ControlPlane(SessionService(store), gate_fn=control._gate_fn)
+    recoverable = await restarted_control.list_recoverable_node_executions(session.id)
+    assert [item.id for item in recoverable] == [attempt.id]
+    resumed = await restarted_control.resume_node_execution(
+        session.id, attempt.id, request_payload=request_payload, owner="worker-b"
+    )
+    assert resumed.id == attempt.id
+    assert resumed.episode_receipt is not None
+    assert (
+        resumed.episode_receipt.result.invocation.content
+        == "full authoritative content for member-1"
     )
 
     report = _offline_report(
         task_id="neg-d-crash-resume",
-        description="crash/restart resumes from durable interaction state",
+        description="crash/restart resumes from durable node execution receipt state",
         acceptance_class=AcceptanceClass.PLUMBING,
         success=True,
         recovery=RecoveryBehavior.RECOVERED,
-        evaluator="durable interaction resume (S5b)",
+        evaluator="durable node-execution receipt resume (M3)",
         evidence_refs=(
-            "src/hydramind/control/interaction_state.py",
-            "src/hydramind/control/interaction_turn_lease.py",
+            "src/hydramind/control/session_execution.py",
+            "src/hydramind/control/session_service.py",
         ),
-        notes="restart re-read completed turn + full authoritative message",
+        notes="restart re-read durable execution receipt + full authoritative content",
     )
     assert report.recovery_behavior is RecoveryBehavior.RECOVERED
 
