@@ -105,6 +105,10 @@ class InvalidTransitionError(RuntimeError):
     """Raised when a caller requests a state transition not on the matrix."""
 
 
+class ExecutionBudgetExhaustedError(RuntimeError):
+    """Raised when a session's admitted execution-step budget is exhausted."""
+
+
 class SessionNotFoundError(LookupError):
     """Raised when an operation targets an unknown session id."""
 
@@ -158,6 +162,7 @@ def _now() -> datetime:
 __all__ = [
     "DecisionCommitResult",
     "DecisionRefusedError",
+    "ExecutionBudgetExhaustedError",
     "ExecutionLeaseError",
     "ExecutionOutcomePreview",
     "GateNotFoundError",
@@ -471,6 +476,63 @@ class SessionService:
 
     # ---- attempt -----------------------------------------------------------
 
+    async def check_execution_step_budget(
+        self,
+        session_id: str,
+        *,
+        node_key: str | None = None,
+    ) -> None:
+        """Fail the session durably if its admitted execution-step budget is exhausted."""
+
+        session = await self.get_session(session_id)
+        if node_key is not None:
+            node = self._require_node(session, node_key)
+            if node.status not in {NodeStatus.QUEUED, NodeStatus.RUNNING}:
+                return
+            latest = node.latest_attempt()
+            if latest is not None and latest.status is AttemptStatus.RUNNING:
+                return
+        await self._enforce_execution_step_budget(session)
+
+    async def _enforce_execution_step_budget(self, session: RuntimeSession) -> None:
+        profile = session.effective_execution_profile
+        if profile is None or profile.max_steps is None:
+            return
+        if session.status not in {
+            SessionStatus.QUEUED,
+            SessionStatus.RUNNING,
+            SessionStatus.RESUMING,
+        }:
+            return
+        used = session.execution_steps_used
+        if used < profile.max_steps:
+            return
+        now = _now()
+        if session.status is SessionStatus.QUEUED:
+            session_lifecycle.transition_session(
+                session,
+                SessionStatus.RUNNING,
+                now=now,
+                invalid_transition=self._raise_invalid_transition,
+            )
+        session_lifecycle.transition_session(
+            session,
+            SessionStatus.FAILED,
+            now=now,
+            invalid_transition=self._raise_invalid_transition,
+        )
+        session.error_message = (
+            f"execution step budget exhausted: {used} of {profile.max_steps} steps used"
+        )
+        session.updated_at = now
+        await self._sessions.put(session)
+        await self._events.session_transition(
+            session.id,
+            session=session,
+            status=SessionStatus.FAILED,
+        )
+        raise ExecutionBudgetExhaustedError(session.error_message)
+
     async def start_attempt(
         self, session_id: str, node_key: str, *, harness_id: str,
         lease_mode: ExecutionLeaseMode, trace_id: str | None = None,
@@ -485,6 +547,7 @@ class SessionService:
         subagent = spec.config.get("execution_mode") == "subagent"
         if not subagent and request_payload is not None:
             raise InvalidTransitionError("effective Agent request is only admitted for SUBAGENT mode")
+        latest = node.latest_attempt()
         if subagent:
             if (request_payload is None or not trace_id or not lease_owner
                     or lease_mode is not ExecutionLeaseMode.LEASED):
@@ -493,7 +556,6 @@ class SessionService:
                 raise InvalidTransitionError("session cannot admit a SUBAGENT execution")
             if node.status not in {NodeStatus.QUEUED, NodeStatus.RUNNING}:
                 raise InvalidTransitionError("node cannot admit a SUBAGENT execution")
-            latest = node.latest_attempt()
             if latest is not None and latest.status is AttemptStatus.RUNNING:
                 raise InvalidTransitionError("node already has a running execution")
             if (latest is not None and latest.assignment_id == assignment_id
@@ -519,6 +581,16 @@ class SessionService:
         if subagent:
             assert request_payload is not None and lease_owner is not None
             execution_bookkeeping.validate_execution_request(session, attempt, request_payload)
+        if node.status in {NodeStatus.QUEUED, NodeStatus.RUNNING} and (
+            latest is None or latest.status is not AttemptStatus.RUNNING
+        ):
+            # Exclude the unpersisted candidate so execution_steps_used counts only
+            # previously admitted attempts; on exhaustion, persist FAILED without it.
+            node.attempts.pop()
+            await self._enforce_execution_step_budget(session)
+            node.attempts.append(attempt)
+        if subagent:
+            assert request_payload is not None and lease_owner is not None
             if session.status is SessionStatus.QUEUED:
                 session_lifecycle.transition_session(session, SessionStatus.RUNNING, now=now,
                                                      invalid_transition=self._raise_invalid_transition)

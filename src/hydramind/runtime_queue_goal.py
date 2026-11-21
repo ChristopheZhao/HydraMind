@@ -73,6 +73,7 @@ def build_goal_session_orchestrator(
     memory_store_kind: str | None,
     memory_store_path: str | Path | None,
     max_tool_rounds: int | None,
+    max_steps: int | None = None,
     max_decision_rounds: int | None,
     decision_rounds_threshold: int | None,
 ) -> QueuedGoalSessionOrchestrator:
@@ -99,6 +100,7 @@ def build_goal_session_orchestrator(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -127,6 +129,7 @@ class QueuedGoalSessionOrchestrator:
         memory_store_kind: str | None,
         memory_store_path: str | Path | None,
         max_tool_rounds: int | None,
+        max_steps: int | None = None,
         max_decision_rounds: int | None,
         decision_rounds_threshold: int | None,
     ) -> None:
@@ -149,6 +152,7 @@ class QueuedGoalSessionOrchestrator:
         self._memory_store_kind = memory_store_kind
         self._memory_store_path = memory_store_path
         self._max_tool_rounds = max_tool_rounds
+        self._max_steps = max_steps
         self._max_decision_rounds = max_decision_rounds
         self._decision_rounds_threshold = decision_rounds_threshold
 
@@ -193,6 +197,11 @@ class QueuedGoalSessionOrchestrator:
             admitted.max_tool_rounds,
         )
         _require_worker_match(
+            "max_steps",
+            self._max_steps,
+            admitted.max_steps,
+        )
+        _require_worker_match(
             "max_decision_rounds",
             self._max_decision_rounds,
             admitted.max_decision_rounds,
@@ -226,6 +235,7 @@ class QueuedGoalSessionOrchestrator:
                 else None
             ),
             max_tool_rounds=admitted.max_tool_rounds,
+            max_steps=admitted.max_steps,
             max_decision_rounds=admitted.max_decision_rounds,
             decision_rounds_threshold=admitted.decision_rounds_threshold,
         )

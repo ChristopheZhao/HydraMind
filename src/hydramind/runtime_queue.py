@@ -94,6 +94,7 @@ async def create_queued_goal_session(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
 ) -> RuntimeSession:
@@ -117,6 +118,7 @@ async def create_queued_goal_session(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -150,6 +152,7 @@ async def run_queued_goal_session_once(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
 ) -> WorkerRunResult:
@@ -174,6 +177,7 @@ async def run_queued_goal_session_once(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -210,6 +214,7 @@ async def run_queued_goal_session_loop(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
     max_iterations: int | None = None,
@@ -237,6 +242,7 @@ async def run_queued_goal_session_loop(
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -274,6 +280,8 @@ async def create_queued_session(
     session_store_kind: str = "memory",
     store_path: str | Path | None = None,
     emitter: Any | None = None,
+    max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
 ) -> RuntimeSession:
     bundle = build_runtime_bundle(
         workflow_path,
@@ -285,6 +293,8 @@ async def create_queued_session(
         session_store_kind=session_store_kind,
         store_path=store_path,
         emitter=emitter,
+        max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
     )
     return await bundle.agent.start_session(
         orchestration=SessionOrchestration.DECLARED,
@@ -306,6 +316,8 @@ async def run_queued_session_once(
     store_path: str | Path | None = None,
     timeout: float | None = None,
     emitter: Any | None = None,
+    max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
 ) -> WorkerRunResult:
     bundle = build_runtime_bundle(
         workflow_path,
@@ -317,6 +329,8 @@ async def run_queued_session_once(
         session_store_kind=session_store_kind,
         store_path=store_path,
         emitter=emitter,
+        max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
     )
     return await run_once_with_transient_queue(
         session_id,
@@ -341,6 +355,8 @@ async def run_queued_session_loop(
     timeout: float | None = None,
     retry_on_error: bool = True,
     emitter: Any | None = None,
+    max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
     max_iterations: int | None = None,
     max_idle_cycles: int | None = None,
     stop_requested: Callable[[], bool] | None = None,
@@ -355,6 +371,8 @@ async def run_queued_session_loop(
         session_store_kind=session_store_kind,
         store_path=store_path,
         emitter=emitter,
+        max_tool_rounds=max_tool_rounds,
+        max_steps=max_steps,
     )
     if queue_adapter is not None:
         return await run_loop_with_queue_adapter(

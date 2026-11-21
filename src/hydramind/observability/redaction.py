@@ -15,6 +15,21 @@ _SECRET_KEY_PARTS = (
     "secret",
     "token",
 )
+_NON_SECRET_TOKEN_COUNT_KEYS = frozenset(
+    {
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "completion_tokens",
+        "input_tokens",
+        "max_context_tokens",
+        "max_tokens",
+        "output_tokens",
+        "prompt_tokens",
+        "tokens_after",
+        "tokens_before",
+        "total_tokens",
+    }
+)
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+")
@@ -32,6 +47,16 @@ _SECRET_ASSIGNMENT_RE = re.compile(
 _LONG_TOKEN_RE = re.compile(r"\b[A-Za-z0-9._~+/=-]{96,}\b")
 
 
+def _is_secret_key(lowered_key: str, item: Any) -> bool:
+    if (
+        lowered_key in _NON_SECRET_TOKEN_COUNT_KEYS
+        and isinstance(item, int)
+        and not isinstance(item, bool)
+    ):
+        return False
+    return any(part in lowered_key for part in _SECRET_KEY_PARTS)
+
+
 def redact_value(value: Any) -> Any:
     """Return a JSON-like value safe enough for local trace artifacts."""
 
@@ -40,7 +65,7 @@ def redact_value(value: Any) -> Any:
         for key, item in value.items():
             text_key = str(key)
             lowered = text_key.lower()
-            if any(part in lowered for part in _SECRET_KEY_PARTS):
+            if _is_secret_key(lowered, item):
                 redacted[text_key] = "<redacted>"
             else:
                 redacted[text_key] = redact_value(item)
@@ -99,7 +124,7 @@ def redact_projection_value(value: Any) -> Any:
         for key, item in value.items():
             text_key = str(key)
             lowered = text_key.lower()
-            if any(part in lowered for part in _SECRET_KEY_PARTS):
+            if _is_secret_key(lowered, item):
                 projected[text_key] = "<redacted>"
             else:
                 projected[text_key] = redact_projection_value(item)

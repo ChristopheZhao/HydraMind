@@ -372,7 +372,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--provider-max-tokens",
         type=int,
-        default=16,
+        default=2048,
         help="max tokens passed to provider live smoke in full mode",
     )
     parser.add_argument(
@@ -435,7 +435,7 @@ def _run_live_acceptance_step(
         class_no = "Class 5"
         label = "live-MAS"
         task_id = "p0-live-mas-ok"
-        task_description = "reply with OK through a native team under the default harness"
+        task_description = "reply with OK through a multi-agent subagent DAG under the default harness"
     else:
         raise ValueError(f"expected live acceptance class, got {acceptance_class.value!r}")
 

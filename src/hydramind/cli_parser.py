@@ -139,6 +139,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="override per-node tool-call drain budget (default: 4 — raise for complex single-task goals)",
     )
     goal.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="admitted maximum node execution attempts enforced by Control for this goal session",
+    )
+    goal.add_argument(
         "--max-decision-rounds",
         type=int,
         default=None,
@@ -213,6 +219,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="create a queued session and exit without running the workflow",
     )
+    run.add_argument(
+        "--max-tool-rounds",
+        type=int,
+        default=None,
+        help="admitted per-node tool-call drain budget (overrides workflow YAML max_tool_rounds)",
+    )
+    run.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="admitted maximum node execution attempts enforced by Control (overrides workflow YAML max_steps)",
+    )
+    run.add_argument(
+        "--trace-path",
+        default=None,
+        help="path to write JSONL observation trace for this workflow run",
+    )
     _add_queue_arguments(run)
     worker = sub.add_parser("worker", help="run queued sessions")
     worker_sub = worker.add_subparsers(dest="worker_command", required=True)
@@ -229,6 +252,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="session store backend",
     )
     once.add_argument("--store-path", default=None, help="SQLite database path")
+    once.add_argument(
+        "--max-tool-rounds",
+        type=int,
+        default=None,
+        help="admitted per-node tool-call drain budget matching the queued session",
+    )
+    once.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="admitted maximum node execution attempts matching the queued session",
+    )
     loop = worker_sub.add_parser(
         "loop",
         help="run a bounded loop over queued workflow sessions",
@@ -249,6 +284,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="session store backend",
     )
     loop.add_argument("--store-path", default=None, help="SQLite database path")
+    loop.add_argument(
+        "--max-tool-rounds",
+        type=int,
+        default=None,
+        help="admitted per-node tool-call drain budget matching queued sessions",
+    )
+    loop.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="admitted maximum node execution attempts matching queued sessions",
+    )
     loop.add_argument("--timeout", type=float, default=None, help="dequeue timeout seconds")
     loop.add_argument(
         "--max-iterations",
@@ -288,6 +335,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="session store backend",
     )
     daemon.add_argument("--store-path", default=None, help="SQLite database path")
+    daemon.add_argument(
+        "--max-tool-rounds",
+        type=int,
+        default=None,
+        help="admitted per-node tool-call drain budget matching queued sessions",
+    )
+    daemon.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="admitted maximum node execution attempts matching queued sessions",
+    )
     daemon.add_argument(
         "--timeout",
         type=float,
@@ -466,6 +525,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     goal_once.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted maximum node execution attempts; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_once.add_argument(
         "--max-decision-rounds",
         type=int,
         default=None,
@@ -574,6 +642,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "assert the admitted per-node tool-call drain budget; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_loop.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted maximum node execution attempts; omission "
             "uses the admitted value"
         ),
     )
@@ -705,6 +782,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "assert the admitted per-node tool-call drain budget; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_daemon.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted maximum node execution attempts; omission "
             "uses the admitted value"
         ),
     )

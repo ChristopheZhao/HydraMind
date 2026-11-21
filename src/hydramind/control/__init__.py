@@ -95,6 +95,7 @@ from hydramind.control.models import (
     WorkflowRevision,
 )
 from hydramind.control.session_service import (
+    ExecutionBudgetExhaustedError,
     ExecutionLeaseError,
     InvalidTransitionError,
     SessionService,
@@ -147,6 +148,7 @@ __all__ = [
     "EpisodeAdmissionResult",
     "EpisodeAdmissionStatus",
     "EpisodeGateSubject",
+    "ExecutionBudgetExhaustedError",
     "ExecutionEpisodeOutcome",
     "ExecutionLeaseError",
     "ExecutionLeaseMode",

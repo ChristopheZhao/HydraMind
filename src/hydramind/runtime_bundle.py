@@ -107,6 +107,7 @@ def build_goal_runtime_bundle(
     memory_store_path: str | Path | None = None,
     memory_retriever: MemoryContextRetriever | None = None,
     max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
 ) -> GoalRuntimeBundle:
@@ -132,6 +133,7 @@ def build_goal_runtime_bundle(
             str(Path(memory_store_path)) if memory_store_path is not None else None
         ),
         max_tool_rounds=resolved_max_tool_rounds,
+        max_steps=max_steps,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -181,6 +183,7 @@ def build_goal_runtime_bundle(
         emitter=memory_runtime.emitter,
         memory_retriever=memory_runtime.memory_retriever,
         max_tool_rounds=resolved_max_tool_rounds,
+        max_steps=max_steps,
         effective_execution_profile=effective_execution_profile,
     )
     agent = GoalDrivenOrchestratorAgent(**agent_kwargs)
@@ -208,6 +211,8 @@ def build_runtime_bundle(
     emitter: Emitter | None = None,
     artifact_root: str | Path | None = None,
     execution_harness_factory: ExecutionHarnessFactory | None = None,
+    max_tool_rounds: int | None = None,
+    max_steps: int | None = None,
 ) -> RuntimeBundle:
     path = Path(workflow_path)
     if env_file is not None:
@@ -215,8 +220,14 @@ def build_runtime_bundle(
     blueprint = load_workflow_blueprint(path)
     prompts_path = path.with_name("prompts.yaml")
     prompts = PromptLibrary.from_yaml(prompts_path) if prompts_path.exists() else PromptLibrary()
+    resolved_max_tool_rounds = (
+        max_tool_rounds if max_tool_rounds is not None else blueprint.max_tool_rounds
+    )
+    resolved_max_steps = max_steps if max_steps is not None else blueprint.max_steps
     effective_execution_profile = EffectiveExecutionProfile(
         external_prompt_identity=prompts.canonical_identity(),
+        max_tool_rounds=resolved_max_tool_rounds,
+        max_steps=resolved_max_steps,
     )
     control_runtime = build_workflow_control_runtime(
         workflow_path=path,
@@ -248,6 +259,8 @@ def build_runtime_bundle(
         tool_runner=tool_runtime.tools,
         verifier_runner=verifier_runner,
         emitter=emitter,
+        max_tool_rounds=resolved_max_tool_rounds,
+        max_steps=resolved_max_steps,
         execution_harness_factory=execution_harness_factory,
         effective_execution_profile=effective_execution_profile,
     )

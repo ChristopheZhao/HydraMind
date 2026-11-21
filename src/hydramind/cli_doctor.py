@@ -97,7 +97,7 @@ def register_doctor_commands(subparsers: Any) -> None:
     providers.add_argument(
         "--max-tokens",
         type=int,
-        default=32,
+        default=2048,
         help="maximum output tokens for each provider smoke request",
     )
     providers.add_argument(

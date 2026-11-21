@@ -26,6 +26,7 @@
     "EpisodeAdmissionResult",
     "EpisodeAdmissionStatus",
     "EpisodeGateSubject",
+    "ExecutionBudgetExhaustedError",
     "ExecutionEpisodeOutcome",
     "ExecutionLeaseError",
     "ExecutionLeaseMode",

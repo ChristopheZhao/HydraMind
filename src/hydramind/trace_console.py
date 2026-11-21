@@ -140,8 +140,8 @@ def summarize_session(
             model_invocations += 1
             usage = event.detail.get("usage")
             if isinstance(usage, dict):
-                input_tokens += int(usage.get("input_tokens", 0) or 0)
-                output_tokens += int(usage.get("output_tokens", 0) or 0)
+                input_tokens += _safe_token_int(usage.get("input_tokens"))
+                output_tokens += _safe_token_int(usage.get("output_tokens"))
         elif kind is _K.TOOL_CALL_COMPLETED:
             tool_calls += 1
 
@@ -167,6 +167,17 @@ def summarize_session(
         ended_at=ended_at.isoformat() if ended_at else None,
         wall_seconds=wall_seconds,
     )
+
+
+def _safe_token_int(value: object) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return 0
+    return 0
 
 
 def _detail_oneline(event: ObservationEvent) -> str:

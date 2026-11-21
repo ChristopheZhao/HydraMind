@@ -266,3 +266,71 @@ async def test_structurally_complete_episode_stays_not_proven_without_runtime_bi
     assert outcome.proof_status is LiveAcceptanceProofStatus.NOT_PROVEN
     assert outcome.report is None
     assert "provenance binding" in outcome.reason
+
+
+def _mas_task() -> LiveAcceptanceTask:
+    return LiveAcceptanceTask(
+        task_id="fixed-task-1",
+        task_description="reply with OK through a subagent DAG",
+        acceptance_class=AcceptanceClass.LIVE_MAS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_live_mas_rejects_retired_team_or_non_subagent_config() -> None:
+    retired_request = NodeEpisodeBinding(
+        session_id="acceptance-session",
+        node_key="fixed-task-1",
+        agent_role="executor",
+        node_config={"execution_mode": "team", "mas_team": {"id": "legacy"}},
+        execution_id="exec-1",
+        trace_id="trace-fixed-task-1",
+    )
+    retired = await run_live_acceptance(
+        _mas_task(),
+        provider=_provider(),
+        harness=_harness(),
+        request=retired_request,
+        outcome=_episode_outcome(),
+        env=_live_env(),
+    )
+    assert retired.proof_status is LiveAcceptanceProofStatus.NOT_PROVEN
+    assert "subagent DAG episode" in retired.reason
+
+    direct = await run_live_acceptance(
+        _mas_task(),
+        provider=_provider(),
+        harness=_harness(),
+        request=_request(),
+        outcome=_episode_outcome(),
+        env=_live_env(),
+    )
+    assert direct.proof_status is LiveAcceptanceProofStatus.NOT_PROVEN
+    assert "subagent DAG episode" in direct.reason
+
+
+@pytest.mark.asyncio
+async def test_live_mas_accepts_post_m3_subagent_structure_and_keeps_s1_provenance_gate() -> None:
+    subagent_request = NodeEpisodeBinding(
+        session_id="acceptance-session",
+        node_key="fixed-task-1",
+        agent_role="executor",
+        node_config={
+            "execution_mode": "subagent",
+            "mas_agent": {"id": "worker-1", "role": "executor", "tools": []},
+        },
+        execution_id="exec-1",
+        trace_id="trace-fixed-task-1",
+    )
+    outcome = await run_live_acceptance(
+        _mas_task(),
+        provider=_provider(),
+        harness=_harness(),
+        request=subagent_request,
+        outcome=_episode_outcome(),
+        env=_live_env(),
+    )
+    assert outcome.ran is True
+    assert outcome.proof_status is LiveAcceptanceProofStatus.NOT_PROVEN
+    assert outcome.report is None
+    assert "provenance binding" in outcome.reason

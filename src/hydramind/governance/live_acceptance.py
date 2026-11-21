@@ -180,8 +180,17 @@ def _structural_evidence_gap(
         return "not proven: episode has no trace evidence reference"
     if task.acceptance_class is AcceptanceClass.LIVE_MAS:
         mode = str(request.node_config.get("execution_mode", ""))
-        if mode != "team" or "mas_team" not in request.node_config:
-            return "not proven: live-MAS evidence did not execute a team episode"
+        mas_agent = request.node_config.get("mas_agent")
+        if (
+            mode != "subagent"
+            or "mas_team" in request.node_config
+            or not isinstance(mas_agent, Mapping)
+            or not isinstance(mas_agent.get("id"), str)
+            or not mas_agent["id"].strip()
+            or not isinstance(mas_agent.get("role"), str)
+            or mas_agent["role"] != request.agent_role
+        ):
+            return "not proven: live-MAS evidence did not execute a subagent DAG episode"
     return None
 
 

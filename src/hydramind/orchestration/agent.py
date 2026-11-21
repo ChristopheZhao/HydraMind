@@ -23,6 +23,7 @@ from hydramind.control.models import (
     RuntimeSession,
     WorkflowBlueprint,
 )
+from hydramind.control.session_service import ExecutionBudgetExhaustedError
 from hydramind.control.states import (
     ExecutionLeaseMode,
     NodeStatus,
@@ -112,21 +113,44 @@ class OrchestratorAgent:
         verifier_runner: VerifierRunner | None = None,
         emitter: Emitter | None = None,
         model_hint: ModelHint = ModelHint.BALANCED,
-        max_tool_rounds: int = 4,
-        max_steps: int = 100,
+        max_tool_rounds: int | None = None,
+        max_steps: int | None = None,
         memory_retriever: MemoryContextRetriever | None = None,
         execution_harness_factory: ExecutionHarnessFactory | None = None,
         effective_execution_profile: EffectiveExecutionProfile | None = None,
     ) -> None:
         validate_workflow_proof_producers(workflow, verifier_runner)
+        has_profile = effective_execution_profile is not None
+        resolved_max_tool_rounds = _resolve_budget_arg(
+            "max_tool_rounds",
+            explicit=max_tool_rounds,
+            admitted=(
+                effective_execution_profile.max_tool_rounds
+                if effective_execution_profile is not None
+                else None
+            ),
+            has_profile=has_profile,
+            default=4,
+        )
+        resolved_max_steps = _resolve_budget_arg(
+            "max_steps",
+            explicit=max_steps,
+            admitted=(
+                effective_execution_profile.max_steps
+                if effective_execution_profile is not None
+                else None
+            ),
+            has_profile=has_profile,
+            default=100,
+        )
         self._verifier_runner = verifier_runner
         self._provider = provider
         self._control = control
         self._workflow = workflow
         self._graph = WorkflowGraph(workflow)
         self._model_hint = model_hint
-        self._max_tool_rounds = max_tool_rounds
-        self._max_steps = max_steps
+        self._max_tool_rounds = resolved_max_tool_rounds
+        self._max_steps = resolved_max_steps
         self._effective_execution_profile = effective_execution_profile
         self._execution_harness_runtime = ProviderExecutionHarnessRuntime(self._provider)
         # ADR-0012: the harness DECLARES the sub-agent capability policy
@@ -165,7 +189,7 @@ class OrchestratorAgent:
         )
         self._execution_harness = (
             execution_harness_factory or default_execution_harness_factory
-        )(ExecutionHarnessDependencies(provider, emitter, max_tool_rounds))
+        )(ExecutionHarnessDependencies(provider, emitter, resolved_max_tool_rounds))
 
     @property
     def workflow(self) -> WorkflowBlueprint:
@@ -200,7 +224,16 @@ class OrchestratorAgent:
     ) -> RuntimeDecision:
         """Drive the session forward until terminal or gate halt."""
         last_decision: RuntimeDecision | None = None
-        for _ in range(self._max_steps):
+        has_admitted_step_budget = (
+            self._effective_execution_profile is not None
+            and self._effective_execution_profile.max_steps is not None
+        )
+        loop_bound = (
+            self._max_steps * 2 + 2
+            if has_admitted_step_budget
+            else self._max_steps
+        )
+        for _ in range(loop_bound):
             session = await self._get_execution_session(session_id)
             if last_decision is not None and last_decision.kind is RuntimeDecisionKind.CONTINUE:
                 # A CONTINUE is returned only for ADR-0014 D5(c) below; a stale
@@ -283,17 +316,26 @@ class OrchestratorAgent:
                     owner=owner, ttl_seconds=lease_ttl_seconds,
                 )
             else:
-                execution = await self._control.open_node_execution(
-                    session_id, node_key, harness_id=self._execution_harness.name,
-                    lease_mode=(ExecutionLeaseMode.LEASED
-                                if execution_owner is not None or mode is NodeExecutionMode.SUBAGENT
-                                else ExecutionLeaseMode.NO_LEASE),
-                    trace_id=trace_id,
-                    request_payload=(execution_request_payload(prepared_request)
-                                     if mode is NodeExecutionMode.SUBAGENT else None),
-                    lease_owner=owner if mode is NodeExecutionMode.SUBAGENT else None,
-                    lease_ttl_seconds=lease_ttl_seconds,
-                )
+                try:
+                    execution = await self._control.open_node_execution(
+                        session_id, node_key, harness_id=self._execution_harness.name,
+                        lease_mode=(ExecutionLeaseMode.LEASED
+                                    if execution_owner is not None or mode is NodeExecutionMode.SUBAGENT
+                                    else ExecutionLeaseMode.NO_LEASE),
+                        trace_id=trace_id,
+                        request_payload=(execution_request_payload(prepared_request)
+                                         if mode is NodeExecutionMode.SUBAGENT else None),
+                        lease_owner=owner if mode is NodeExecutionMode.SUBAGENT else None,
+                        lease_ttl_seconds=lease_ttl_seconds,
+                    )
+                except ExecutionBudgetExhaustedError as exc:
+                    return RuntimeDecision(
+                        kind=RuntimeDecisionKind.FAIL,
+                        session_id=session_id,
+                        node_key=node_key,
+                        node_status=session.nodes[node_key].status,
+                        error=str(exc),
+                    )
                 if execution_owner is not None and mode is not NodeExecutionMode.SUBAGENT:
                     execution = await self._control.grant_node_execution_lease(
                         session_id, node_key, execution.id, owner=execution_owner,
@@ -387,7 +429,7 @@ class OrchestratorAgent:
             or admitted_profile.canonical_identity != current_profile.canonical_identity
         ):
             raise StaticExecutionBindingError(
-                "static execution binding mismatch: current prompt identity differs from admission"
+                "static execution binding mismatch: current execution profile differs from admission"
             )
 
     def _dispatch_table(
@@ -496,6 +538,26 @@ class OrchestratorAgent:
             harness=self._execution_harness, lease_token=lease_token,
             prepared_request=prepared_request,
         )
+
+
+def _resolve_budget_arg(
+    name: str,
+    *,
+    explicit: int | None,
+    admitted: int | None,
+    has_profile: bool,
+    default: int,
+) -> int:
+    if explicit is not None:
+        if isinstance(explicit, bool):
+            raise ValueError(f"{name} must be an integer")
+        if explicit < 0:
+            raise ValueError(f"{name} must be >= 0")
+    if has_profile:
+        if explicit is not None and explicit != admitted:
+            raise ValueError(f"effective profile does not match {name}")
+        return default if admitted is None else admitted
+    return default if explicit is None else explicit
 
 
 def _decision_budget_near(session: RuntimeSession) -> bool:

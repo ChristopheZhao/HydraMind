@@ -96,6 +96,8 @@ class WorkflowBlueprint(BaseModel):
     version: str = "1"
     nodes: tuple[WorkflowNodeSpec, ...]
     result_nodes: tuple[str, ...] | None = None
+    max_steps: int | None = Field(default=None, ge=1)
+    max_tool_rounds: int | None = Field(default=None, ge=1)
 
     def node_spec(self, key: str) -> WorkflowNodeSpec:
         for n in self.nodes:
@@ -118,6 +120,7 @@ class EffectiveExecutionProfile(BaseModel):
     memory_store_kind: str | None = None
     memory_store_path: str | None = None
     max_tool_rounds: int | None = Field(default=None, ge=1)
+    max_steps: int | None = Field(default=None, ge=1)
     max_decision_rounds: int | None = Field(default=None, ge=1)
     decision_rounds_threshold: int | None = Field(default=None, ge=0)
 
@@ -633,6 +636,18 @@ class RuntimeSession(BaseModel):
         if profile is None or profile.max_decision_rounds is None:
             return None
         return max(0, profile.max_decision_rounds - self.decision_rounds_used)
+
+    @property
+    def execution_steps_used(self) -> int:
+        """Total Control-admitted node execution attempts across this session."""
+        return sum(len(node.attempts) for node in self.nodes.values())
+
+    @property
+    def execution_steps_remaining(self) -> int | None:
+        profile = self.effective_execution_profile
+        if profile is None or profile.max_steps is None:
+            return None
+        return max(0, profile.max_steps - self.execution_steps_used)
 
 
 class HumanDecision(BaseModel):

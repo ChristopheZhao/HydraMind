@@ -116,17 +116,18 @@ class ControlPlane:
             )
         if request_payload is not None:
             raise RuntimeError("effective Agent request requires SUBAGENT mode")
-        if session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}:
-            if session.status is SessionStatus.QUEUED:
-                await self._service.mark_session_running(session_id)
-                session = await self._service.get_session(session_id)
-            else:
-                raise RuntimeError(
-                    f"session {session_id} status {session.status} cannot open execution"
-                )
+        if session.status not in {SessionStatus.QUEUED, SessionStatus.RUNNING, SessionStatus.RESUMING}:
+            raise RuntimeError(
+                f"session {session_id} status {session.status} cannot open execution"
+            )
         node = session.nodes.get(node_key)
         if node is None:
             raise RuntimeError(f"unknown node {node_key} in session {session_id}")
+        await self._service.check_execution_step_budget(session_id, node_key=node_key)
+        if session.status is SessionStatus.QUEUED:
+            await self._service.mark_session_running(session_id)
+            session = await self._service.get_session(session_id)
+            node = session.nodes[node_key]
         if node.status is NodeStatus.QUEUED:
             await self._service.start_node(session_id, node_key)
         return await self._service.start_node_execution(

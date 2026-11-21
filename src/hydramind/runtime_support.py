@@ -189,7 +189,23 @@ def load_workflow_blueprint(path: str | Path) -> WorkflowBlueprint:
         version=version,
         nodes=tuple(_node_from_dict(item) for item in nodes),
         result_nodes=result_nodes,
+        max_steps=_optional_positive_int(
+            raw.get("max_steps"), owner=f"workflow YAML at {path} max_steps"
+        ),
+        max_tool_rounds=_optional_positive_int(
+            raw.get("max_tool_rounds"), owner=f"workflow YAML at {path} max_tool_rounds"
+        ),
     )
+
+
+def _optional_positive_int(raw: Any, *, owner: str) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"{owner} must be an integer")
+    if raw < 1:
+        raise ValueError(f"{owner} must be >= 1")
+    return raw
 
 
 def load_gate_registry(path: str | Path) -> GateRegistry | None:

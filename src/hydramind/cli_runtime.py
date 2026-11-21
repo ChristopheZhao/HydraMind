@@ -144,6 +144,7 @@ def handle_goal(args: argparse.Namespace) -> int:
         quality_contract=quality_contract,
     )
     max_tool_rounds_override = getattr(args, "max_tool_rounds", None)
+    max_steps_override = getattr(args, "max_steps", None)
     max_decision_rounds_override = getattr(args, "max_decision_rounds", None)
     decision_rounds_threshold_override = getattr(args, "decision_rounds_threshold", None)
     queue_error = enqueue_queue_error(args)
@@ -173,6 +174,7 @@ def handle_goal(args: argparse.Namespace) -> int:
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=max_tool_rounds_override,
+                max_steps=max_steps_override,
                 max_decision_rounds=max_decision_rounds_override,
                 decision_rounds_threshold=decision_rounds_threshold_override,
             )
@@ -200,6 +202,7 @@ def handle_goal(args: argparse.Namespace) -> int:
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=max_tool_rounds_override,
+                max_steps=max_steps_override,
                 max_decision_rounds=max_decision_rounds_override,
                 decision_rounds_threshold=decision_rounds_threshold_override,
             )
@@ -257,6 +260,14 @@ def handle_run(args: argparse.Namespace) -> int:
         print(json.dumps(queue_error, ensure_ascii=False, default=str))
         return 1
     queue_publish: dict[str, Any] | None = None
+    run_trace_path = getattr(args, "trace_path", None)
+    run_emitter: Emitter | None = None
+    if run_trace_path:
+        trace_target = Path(run_trace_path)
+        trace_target.parent.mkdir(parents=True, exist_ok=True)
+        run_emitter = Emitter([JsonlObserver(trace_target)])
+    run_max_tool_rounds = getattr(args, "max_tool_rounds", None)
+    run_max_steps = getattr(args, "max_steps", None)
     if args.enqueue_only:
         session = asyncio.run(
             create_queued_session(
@@ -268,6 +279,9 @@ def handle_run(args: argparse.Namespace) -> int:
                 live_tools=bool(args.live_tools),
                 session_store_kind=args.session_store,
                 store_path=args.store_path,
+                emitter=run_emitter,
+                max_tool_rounds=run_max_tool_rounds,
+                max_steps=run_max_steps,
             )
         )
         queue_publish = asyncio.run(_enqueue_session_to_cli_queue(args, session.id))
@@ -282,7 +296,10 @@ def handle_run(args: argparse.Namespace) -> int:
                 live_tools=bool(args.live_tools),
                 session_store_kind=args.session_store,
                 store_path=args.store_path,
+                emitter=run_emitter,
                 artifact_root=getattr(args, "artifact_root", None),
+                max_tool_rounds=run_max_tool_rounds,
+                max_steps=run_max_steps,
             )
         )
     payload: dict[str, Any] = {
@@ -314,6 +331,8 @@ def handle_worker(args: argparse.Namespace) -> int:
                 live_tools=bool(args.live_tools),
                 session_store_kind=args.session_store,
                 store_path=args.store_path,
+                max_tool_rounds=getattr(args, "max_tool_rounds", None),
+                max_steps=getattr(args, "max_steps", None),
             )
         )
         print(result.model_dump_json())
@@ -383,6 +402,7 @@ def handle_worker(args: argparse.Namespace) -> int:
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
                 max_tool_rounds=getattr(args, "max_tool_rounds", None),
+                max_steps=getattr(args, "max_steps", None),
                 max_decision_rounds=getattr(args, "max_decision_rounds", None),
                 decision_rounds_threshold=getattr(args, "decision_rounds_threshold", None),
             )

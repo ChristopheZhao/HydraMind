@@ -64,7 +64,7 @@ class GoalAgentFactory:
         verifier_runner: VerifierRunner | None = None,
         emitter: Emitter | None = None,
         max_tool_rounds: int = 4,
-        max_steps: int = 100,
+        max_steps: int | None = None,
         memory_retriever: MemoryContextRetriever | None = None,
         effective_execution_profile: EffectiveExecutionProfile,
     ) -> None:

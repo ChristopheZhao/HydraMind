@@ -113,3 +113,74 @@ async def test_jsonl_observer_writes_trace_artifact(tmp_path) -> None:
     assert loaded["kind"] == "tool_call_started"
     assert loaded["trace_id"] == "trace-1"
     assert list_observer.kinds() == ["tool_call_started"]
+
+
+def test_redaction_preserves_numeric_token_usage_but_masks_secret_tokens() -> None:
+    payload = {
+        "usage": {
+            "input_tokens": 120,
+            "output_tokens": 45,
+            "cache_creation_input_tokens": 10,
+            "cache_read_input_tokens": 20,
+            "total_tokens": 165,
+        },
+        "max_tokens": 2048,
+        "access_token": "secret-access",
+        "lease_token": "lease-abc",
+        "fake_string_input_tokens": "should-redact",
+        "input_tokens": "secret-string-in-usage-key",
+        "output_tokens": True,
+    }
+    redacted = redact_value(payload)
+    assert redacted["usage"] == {
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "cache_creation_input_tokens": 10,
+        "cache_read_input_tokens": 20,
+        "total_tokens": 165,
+    }
+    assert redacted["max_tokens"] == 2048
+    assert redacted["access_token"] == "<redacted>"
+    assert redacted["lease_token"] == "<redacted>"
+    assert redacted["fake_string_input_tokens"] == "<redacted>"
+    assert redacted["input_tokens"] == "<redacted>"
+    assert redacted["output_tokens"] == "<redacted>"
+
+
+@pytest.mark.asyncio
+async def test_jsonl_observer_and_trace_summary_preserve_usage_and_tolerate_redacted_legacy(
+    tmp_path,
+) -> None:
+    from hydramind.trace_console import load_trace, summarize_session
+
+    path = tmp_path / "usage-trace.jsonl"
+    emitter = Emitter([JsonlObserver(path)])
+    await emitter.emit(
+        ObservationEvent(
+            kind=ObservationEventKind.MODEL_INVOKE_COMPLETED,
+            session_id="sess-usage",
+            node_key="work",
+            detail={
+                "model_id": "glm-5.1",
+                "usage": {"input_tokens": 300, "output_tokens": 75},
+                "lease_token": "sensitive-lease",
+            },
+        )
+    )
+    # Also append a legacy line whose token counts were previously redacted.
+    legacy = ObservationEvent(
+        kind=ObservationEventKind.MODEL_INVOKE_COMPLETED,
+        session_id="sess-usage",
+        node_key="work",
+        detail={"usage": {"input_tokens": "<redacted>", "output_tokens": "<redacted>"}},
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(legacy.model_dump_json() + "\n")
+
+    loaded = load_trace(path)
+    assert loaded.parse_errors == []
+    assert loaded.events[0].detail["lease_token"] == "<redacted>"
+    summary = summarize_session("sess-usage", loaded.events)
+    assert summary.model_invocation_count == 2
+    assert summary.input_tokens == 300
+    assert summary.output_tokens == 75

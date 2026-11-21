@@ -190,7 +190,7 @@ def test_full_acceptance_runs_live_steps_and_gate(
     assert any(call[:2] == ["doctor", "env"] for call in calls)
     provider_call = next(call for call in calls if call[:2] == ["doctor", "providers"])
     assert provider_call[provider_call.index("--prompt") + 1] == "Reply with OK."
-    assert provider_call[provider_call.index("--max-tokens") + 1] == "16"
+    assert provider_call[provider_call.index("--max-tokens") + 1] == "2048"
     assert provider_call[provider_call.index("--timeout-seconds") + 1] == "30.0"
     assert any(call[:2] == ["doctor", "tools"] and "--live-tools" in call for call in calls)
     gate_call = json.loads(gate_calls.read_text(encoding="utf-8").strip())
