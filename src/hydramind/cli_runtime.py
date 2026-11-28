@@ -31,12 +31,14 @@ from hydramind.harness import ModelProvider
 from hydramind.observability import Emitter, JsonlObserver
 from hydramind.orchestration import (
     GoalSpec,
+    PromptLibrary,
     load_goal_quality_contract,
 )
 from hydramind.orchestration.planning_contracts import recover_goal_execution_plan
 from hydramind.runtime import (
     create_queued_goal_session,
     create_queued_session,
+    load_workflow_blueprint,
     run_goal,
     run_queued_goal_session_once,
     run_queued_session_once,
@@ -134,6 +136,10 @@ def handle_goal(args: argparse.Namespace) -> int:
         trace_path = Path(trace_path_value)
         trace_path.parent.mkdir(parents=True, exist_ok=True)
         emitter = Emitter([JsonlObserver(trace_path)])
+    recipe_paths = tuple(split_values(list(getattr(args, "recipe", None) or ())))
+    recipes = tuple(load_workflow_blueprint(path) for path in recipe_paths)
+    prompts_path = getattr(args, "prompts", None)
+    prompts_lib = PromptLibrary.from_yaml(prompts_path) if prompts_path else None
     goal = GoalSpec(
         objective=str(args.objective),
         constraints=tuple(split_values(args.constraint)),
@@ -142,9 +148,11 @@ def handle_goal(args: argparse.Namespace) -> int:
         required_tools=required_tools,
         expected_artifacts=expected_artifacts,
         quality_contract=quality_contract,
+        recipes=recipes,
     )
     max_tool_rounds_override = getattr(args, "max_tool_rounds", None)
     max_steps_override = getattr(args, "max_steps", None)
+    max_concurrency_override = getattr(args, "max_concurrency", None)
     max_decision_rounds_override = getattr(args, "max_decision_rounds", None)
     decision_rounds_threshold_override = getattr(args, "decision_rounds_threshold", None)
     queue_error = enqueue_queue_error(args)
@@ -173,8 +181,10 @@ def handle_goal(args: argparse.Namespace) -> int:
                 enable_agent_memory=enable_agent_memory,
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
+                prompts=prompts_lib,
                 max_tool_rounds=max_tool_rounds_override,
                 max_steps=max_steps_override,
+                max_concurrency=max_concurrency_override,
                 max_decision_rounds=max_decision_rounds_override,
                 decision_rounds_threshold=decision_rounds_threshold_override,
             )
@@ -201,8 +211,10 @@ def handle_goal(args: argparse.Namespace) -> int:
                 enable_agent_memory=enable_agent_memory,
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
+                prompts=prompts_lib,
                 max_tool_rounds=max_tool_rounds_override,
                 max_steps=max_steps_override,
+                max_concurrency=max_concurrency_override,
                 max_decision_rounds=max_decision_rounds_override,
                 decision_rounds_threshold=decision_rounds_threshold_override,
             )
@@ -268,6 +280,7 @@ def handle_run(args: argparse.Namespace) -> int:
         run_emitter = Emitter([JsonlObserver(trace_target)])
     run_max_tool_rounds = getattr(args, "max_tool_rounds", None)
     run_max_steps = getattr(args, "max_steps", None)
+    run_max_concurrency = getattr(args, "max_concurrency", None)
     if args.enqueue_only:
         session = asyncio.run(
             create_queued_session(
@@ -282,6 +295,7 @@ def handle_run(args: argparse.Namespace) -> int:
                 emitter=run_emitter,
                 max_tool_rounds=run_max_tool_rounds,
                 max_steps=run_max_steps,
+                max_concurrency=run_max_concurrency,
             )
         )
         queue_publish = asyncio.run(_enqueue_session_to_cli_queue(args, session.id))
@@ -300,6 +314,7 @@ def handle_run(args: argparse.Namespace) -> int:
                 artifact_root=getattr(args, "artifact_root", None),
                 max_tool_rounds=run_max_tool_rounds,
                 max_steps=run_max_steps,
+                max_concurrency=run_max_concurrency,
             )
         )
     payload: dict[str, Any] = {
@@ -333,6 +348,7 @@ def handle_worker(args: argparse.Namespace) -> int:
                 store_path=args.store_path,
                 max_tool_rounds=getattr(args, "max_tool_rounds", None),
                 max_steps=getattr(args, "max_steps", None),
+                max_concurrency=getattr(args, "max_concurrency", None),
             )
         )
         print(result.model_dump_json())
@@ -379,6 +395,10 @@ def handle_worker(args: argparse.Namespace) -> int:
             trace_target = Path(worker_trace_path)
             trace_target.parent.mkdir(parents=True, exist_ok=True)
             worker_emitter = Emitter([JsonlObserver(trace_target)])
+        worker_prompts_path = getattr(args, "prompts", None)
+        worker_prompts = (
+            PromptLibrary.from_yaml(worker_prompts_path) if worker_prompts_path else None
+        )
         result = asyncio.run(
             run_queued_goal_session_once(
                 session_id=args.session_id,
@@ -401,8 +421,10 @@ def handle_worker(args: argparse.Namespace) -> int:
                 enable_agent_memory=args.enable_agent_memory,
                 memory_store_kind=args.memory_store,
                 memory_store_path=args.memory_store_path,
+                prompts=worker_prompts,
                 max_tool_rounds=getattr(args, "max_tool_rounds", None),
                 max_steps=getattr(args, "max_steps", None),
+                max_concurrency=getattr(args, "max_concurrency", None),
                 max_decision_rounds=getattr(args, "max_decision_rounds", None),
                 decision_rounds_threshold=getattr(args, "decision_rounds_threshold", None),
             )
@@ -428,6 +450,12 @@ def handle_worker(args: argparse.Namespace) -> int:
             trace_target = Path(goal_loop_trace_path)
             trace_target.parent.mkdir(parents=True, exist_ok=True)
             goal_loop_emitter = Emitter([JsonlObserver(trace_target)])
+        goal_loop_prompts_path = getattr(args, "prompts", None)
+        goal_loop_prompts = (
+            PromptLibrary.from_yaml(goal_loop_prompts_path)
+            if goal_loop_prompts_path
+            else None
+        )
         goal_loop_result = asyncio.run(
             run_goal_worker_loop(
                 args,
@@ -435,6 +463,7 @@ def handle_worker(args: argparse.Namespace) -> int:
                 allowed_process_argv_prefixes=_parse_process_argv_prefixes(
                     args.allow_process_argv_prefix
                 ),
+                prompts=goal_loop_prompts,
             )
         )
         print(goal_loop_result.model_dump_json())
@@ -458,6 +487,12 @@ def handle_worker(args: argparse.Namespace) -> int:
             trace_target = Path(goal_daemon_trace_path)
             trace_target.parent.mkdir(parents=True, exist_ok=True)
             goal_daemon_emitter = Emitter([JsonlObserver(trace_target)])
+        goal_daemon_prompts_path = getattr(args, "prompts", None)
+        goal_daemon_prompts = (
+            PromptLibrary.from_yaml(goal_daemon_prompts_path)
+            if goal_daemon_prompts_path
+            else None
+        )
         goal_daemon_result = asyncio.run(
             run_goal_worker_daemon(
                 args,
@@ -465,6 +500,7 @@ def handle_worker(args: argparse.Namespace) -> int:
                 allowed_process_argv_prefixes=_parse_process_argv_prefixes(
                     args.allow_process_argv_prefix
                 ),
+                prompts=goal_daemon_prompts,
             )
         )
         print(goal_daemon_result.model_dump_json())

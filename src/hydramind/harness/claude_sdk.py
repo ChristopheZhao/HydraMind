@@ -19,7 +19,14 @@ from hydramind.harness.base import (
     ToolSpec,
     Usage,
 )
-from hydramind.harness.provider import ModelProvider, ProviderRuntimeKind
+from hydramind.harness.provider import (
+    ModelProvider,
+    ProviderFailure,
+    ProviderFailureKind,
+    ProviderInvocationError,
+    ProviderRuntimeKind,
+)
+from hydramind.observability.redaction import redact_text
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     pass
@@ -103,12 +110,34 @@ class ClaudeAgentSDKProvider(ModelProvider):
         model_hint: ModelHint = ModelHint.BALANCED,
         max_tokens: int | None = None,
     ) -> InvocationResult:
-        del tools, role, max_tokens
+        del role, max_tokens
+        if tools:
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=self.name,
+                    kind=ProviderFailureKind.UNSUPPORTED,
+                    safe_message=(
+                        "ClaudeAgentSDKProvider does not support structured tool calls"
+                    ),
+                )
+            )
         sdk = self._sdk_mod()
         prompt = _compose_prompt(messages, system=system)
         text_parts: list[str] = []
-        async for chunk in sdk.query(prompt=prompt):
-            text_parts.append(str(chunk))
+        try:
+            async for chunk in sdk.query(prompt=prompt):
+                text_parts.append(str(chunk))
+        except ProviderInvocationError:
+            raise
+        except Exception as exc:
+            raise ProviderInvocationError(
+                ProviderFailure(
+                    provider=self.name,
+                    kind=ProviderFailureKind.TRANSPORT,
+                    safe_message=redact_text(str(exc) or type(exc).__name__),
+                    retryable=True,
+                )
+            ) from exc
         content = "".join(text_parts)
         return InvocationResult(
             provider_id=self.name,

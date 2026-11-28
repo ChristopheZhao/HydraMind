@@ -65,6 +65,7 @@ class GoalAgentFactory:
         emitter: Emitter | None = None,
         max_tool_rounds: int = 4,
         max_steps: int | None = None,
+        max_concurrency: int | None = None,
         memory_retriever: MemoryContextRetriever | None = None,
         effective_execution_profile: EffectiveExecutionProfile,
     ) -> None:
@@ -79,6 +80,7 @@ class GoalAgentFactory:
         self._emitter = emitter
         self._max_tool_rounds = max_tool_rounds
         self._max_steps = max_steps
+        self._max_concurrency = max_concurrency
         self._memory_retriever = memory_retriever
         self._effective_execution_profile = effective_execution_profile
 
@@ -103,6 +105,7 @@ class GoalAgentFactory:
             emitter=self._emitter,
             max_tool_rounds=self._max_tool_rounds,
             max_steps=self._max_steps,
+            max_concurrency=self._max_concurrency,
             memory_retriever=self._memory_retriever,
             effective_execution_profile=self._effective_execution_profile,
         )

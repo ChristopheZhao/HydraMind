@@ -145,6 +145,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="admitted maximum node execution attempts enforced by Control for this goal session",
     )
     goal.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="admitted maximum ready nodes executed concurrently per session step (default: 1)",
+    )
+    goal.add_argument(
+        "--recipe",
+        action="append",
+        default=[],
+        help="path to a workflow YAML recipe available to the goal orchestrator; may be repeated",
+    )
+    goal.add_argument(
+        "--prompts",
+        default=None,
+        help="path to a prompts.yaml file providing role prompt templates for this goal session",
+    )
+    goal.add_argument(
         "--max-decision-rounds",
         type=int,
         default=None,
@@ -232,6 +249,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="admitted maximum node execution attempts enforced by Control (overrides workflow YAML max_steps)",
     )
     run.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="admitted maximum ready nodes executed concurrently (overrides workflow YAML max_concurrency)",
+    )
+    run.add_argument(
         "--trace-path",
         default=None,
         help="path to write JSONL observation trace for this workflow run",
@@ -264,6 +287,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="admitted maximum node execution attempts matching the queued session",
     )
+    once.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="admitted maximum ready-node concurrency matching the queued session",
+    )
     loop = worker_sub.add_parser(
         "loop",
         help="run a bounded loop over queued workflow sessions",
@@ -295,6 +324,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="admitted maximum node execution attempts matching queued sessions",
+    )
+    loop.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="admitted maximum ready-node concurrency matching queued sessions",
     )
     loop.add_argument("--timeout", type=float, default=None, help="dequeue timeout seconds")
     loop.add_argument(
@@ -346,6 +381,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="admitted maximum node execution attempts matching queued sessions",
+    )
+    daemon.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="admitted maximum ready-node concurrency matching queued sessions",
     )
     daemon.add_argument(
         "--timeout",
@@ -534,6 +575,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     goal_once.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted maximum ready-node concurrency; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_once.add_argument(
+        "--prompts",
+        default=None,
+        help="path to prompts.yaml matching the admitted goal session prompt identity",
+    )
+    goal_once.add_argument(
         "--max-decision-rounds",
         type=int,
         default=None,
@@ -653,6 +708,20 @@ def build_parser() -> argparse.ArgumentParser:
             "assert the admitted maximum node execution attempts; omission "
             "uses the admitted value"
         ),
+    )
+    goal_loop.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted maximum ready-node concurrency; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_loop.add_argument(
+        "--prompts",
+        default=None,
+        help="path to prompts.yaml matching the admitted goal session prompt identity",
     )
     goal_loop.add_argument(
         "--max-decision-rounds",
@@ -793,6 +862,20 @@ def build_parser() -> argparse.ArgumentParser:
             "assert the admitted maximum node execution attempts; omission "
             "uses the admitted value"
         ),
+    )
+    goal_daemon.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help=(
+            "assert the admitted maximum ready-node concurrency; omission "
+            "uses the admitted value"
+        ),
+    )
+    goal_daemon.add_argument(
+        "--prompts",
+        default=None,
+        help="path to prompts.yaml matching the admitted goal session prompt identity",
     )
     goal_daemon.add_argument(
         "--max-decision-rounds",

@@ -13,7 +13,7 @@ from hydramind.control import (
     SessionStore,
 )
 from hydramind.harness import ModelProvider
-from hydramind.orchestration import GoalSpec
+from hydramind.orchestration import GoalSpec, PromptLibrary
 from hydramind.orchestration.agent import ExecutionHarnessFactory
 from hydramind.queue import (
     InMemoryQueueAdapter,
@@ -95,6 +95,8 @@ async def create_queued_goal_session(
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
+    prompts: PromptLibrary | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
 ) -> RuntimeSession:
@@ -117,8 +119,10 @@ async def create_queued_goal_session(
         enable_agent_memory=enable_agent_memory,
         memory_store_kind=memory_store_kind,
         memory_store_path=memory_store_path,
+        prompts=prompts,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -153,6 +157,8 @@ async def run_queued_goal_session_once(
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
+    prompts: PromptLibrary | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
 ) -> WorkerRunResult:
@@ -178,6 +184,8 @@ async def run_queued_goal_session_once(
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
+        prompts=prompts,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -215,6 +223,8 @@ async def run_queued_goal_session_loop(
     memory_store_path: str | Path | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
+    prompts: PromptLibrary | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
     max_iterations: int | None = None,
@@ -243,6 +253,8 @@ async def run_queued_goal_session_loop(
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
+        prompts=prompts,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -282,6 +294,7 @@ async def create_queued_session(
     emitter: Any | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
 ) -> RuntimeSession:
     bundle = build_runtime_bundle(
         workflow_path,
@@ -295,6 +308,7 @@ async def create_queued_session(
         emitter=emitter,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
     )
     return await bundle.agent.start_session(
         orchestration=SessionOrchestration.DECLARED,
@@ -318,6 +332,7 @@ async def run_queued_session_once(
     emitter: Any | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
 ) -> WorkerRunResult:
     bundle = build_runtime_bundle(
         workflow_path,
@@ -331,6 +346,7 @@ async def run_queued_session_once(
         emitter=emitter,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
     )
     return await run_once_with_transient_queue(
         session_id,
@@ -357,6 +373,7 @@ async def run_queued_session_loop(
     emitter: Any | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
     max_iterations: int | None = None,
     max_idle_cycles: int | None = None,
     stop_requested: Callable[[], bool] | None = None,
@@ -373,6 +390,7 @@ async def run_queued_session_loop(
         emitter=emitter,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
     )
     if queue_adapter is not None:
         return await run_loop_with_queue_adapter(

@@ -28,6 +28,7 @@ from hydramind.harness.base import (
 from hydramind.harness.provider import ModelProvider
 from hydramind.mas import AgentSpec
 from hydramind.observability import Emitter, ObservationEvent, ObservationEventKind, compact_text
+from hydramind.orchestration.builtin_prompts.compactor import COMPACTOR_SYSTEM_PROMPT
 
 
 class CompactionResult(BaseModel):
@@ -39,6 +40,7 @@ class CompactionResult(BaseModel):
     summary: str
     tokens_before: int = 0
     tokens_after: int = 0
+    compacted_messages: tuple[Message, ...] = ()
 
 
 class SubagentContext(BaseModel):
@@ -151,6 +153,10 @@ class ContextCompactionRequest(BaseModel):
 
     session_id: str
     keep_last_n: int = Field(default=20, ge=0)
+    messages: tuple[Message, ...] = ()
+    system: str | None = None
+    role: str = "compactor"
+    max_tokens: int | None = Field(default=None, ge=1)
 
 
 @runtime_checkable
@@ -183,13 +189,18 @@ class ProviderExecutionHarnessRuntime:
     which consults this ``capabilities`` policy (ADR-0012 narrow harness).
     """
 
-    def __init__(self, provider: ModelProvider) -> None:
+    def __init__(
+        self,
+        provider: ModelProvider,
+        *,
+        enable_compaction: bool = True,
+    ) -> None:
         self._provider = provider
         self.capabilities = ExecutionHarnessCapabilities(
             supports_multi_turn=True,
             supports_subagents=True,
             supports_team_interaction=True,
-            supports_compaction=False,
+            supports_compaction=enable_compaction,
             supports_tool_loop_strategy=True,
             supports_observability_emission=True,
             supports_verifier_integration=True,
@@ -198,8 +209,8 @@ class ProviderExecutionHarnessRuntime:
             max_context_tokens=provider.context_limit(),
             notes=(
                 "Provider-backed execution runtime. The sub-agent capability "
-                "policy is declared here; the spawn act is orchestration-owned; "
-                "model calls use ModelProvider.complete."
+                "policy and context compaction are owned here; the spawn act is "
+                "orchestration-owned; model calls use ModelProvider.complete."
             ),
         )
 
@@ -207,25 +218,62 @@ class ProviderExecutionHarnessRuntime:
         self,
         request: ContextCompactionRequest,
     ) -> CompactionResult:
-        """Context compaction is HOMED here (harness layer) but NOT implemented.
-
-        Architectural placement is the point: compaction is in-episode context
-        management, which is a harness responsibility — so the capability and its
-        typed surface live on this ``ExecutionHarnessRuntime``, never on the
-        provider (model) layer. The implementation is deliberately deferred: no
-        runtime path requires it today (the multi-turn loop is bounded by
-        ``max_tool_rounds``), so ``supports_compaction=False`` gates it OFF and
-        ``require`` below fails loud rather than silently no-op'ing. The trailing
-        ``NotImplementedError`` is the guard for a future state where the flag is
-        flipped on before a real compaction policy exists.
-        """
+        """Compact older messages via the ``compactor`` model route while keeping the tail intact."""
 
         self.capabilities.require(
             ExecutionHarnessFeature.COMPACTION,
             harness_name=self._provider.name,
             operation="compact_context",
         )
-        raise NotImplementedError("provider-backed explicit compaction is not implemented")
+        tokens_before = _estimate_messages_tokens(request.messages)
+        if not request.messages or len(request.messages) <= request.keep_last_n:
+            return CompactionResult(
+                session_id=request.session_id,
+                summary="",
+                tokens_before=tokens_before,
+                tokens_after=tokens_before,
+                compacted_messages=request.messages,
+            )
+        split_at = len(request.messages) - request.keep_last_n
+        while (
+            0 < split_at < len(request.messages)
+            and (
+                request.messages[split_at].role is MessageRole.TOOL
+                or bool(request.messages[split_at].tool_results)
+            )
+        ):
+            split_at -= 1
+        if split_at <= 0:
+            return CompactionResult(
+                session_id=request.session_id,
+                summary="",
+                tokens_before=tokens_before,
+                tokens_after=tokens_before,
+                compacted_messages=request.messages,
+            )
+        older = request.messages[:split_at]
+        kept = request.messages[split_at:]
+        transcript = _format_messages_for_compaction(older)
+        invocation = await self._provider.complete(
+            messages=[Message(role=MessageRole.USER, content=transcript)],
+            system=request.system or COMPACTOR_SYSTEM_PROMPT,
+            role=request.role,
+            max_tokens=request.max_tokens,
+        )
+        summary = invocation.content.strip()
+        summary_message = Message(
+            role=MessageRole.USER,
+            content=f"[Compacted prior context]\n{summary}",
+            name="compactor",
+        )
+        compacted = (summary_message, *kept)
+        return CompactionResult(
+            session_id=request.session_id,
+            summary=summary,
+            tokens_before=tokens_before,
+            tokens_after=_estimate_messages_tokens(compacted),
+            compacted_messages=compacted,
+        )
 
 
 class ToolRoundResult(BaseModel):
@@ -302,10 +350,16 @@ class HydraMindExecutionHarness:
     def __init__(
         self, *, provider: ModelProvider, emitter: Emitter | None = None,
         max_tool_rounds: int = 4,
+        compaction_runtime: ExecutionHarnessRuntime | None = None,
+        compact_threshold_tokens: int | None = None,
+        compact_keep_last_n: int = 6,
     ) -> None:
         self._provider = provider
         self._emitter = emitter
         self._max_tool_rounds = max_tool_rounds
+        self._compaction_runtime = compaction_runtime
+        self._compact_threshold_tokens = compact_threshold_tokens
+        self._compact_keep_last_n = compact_keep_last_n
 
     async def run_episode(self, request: ExecutionEpisodeRequest) -> ExecutionEpisodeResult:
         messages = list(request.messages)
@@ -344,6 +398,23 @@ class HydraMindExecutionHarness:
                 tool_calls=current.tool_calls, reasoning_content=current.reasoning_content,
             ))
             messages.append(Message(role=MessageRole.TOOL, tool_results=results))
+            if (
+                self._compact_threshold_tokens is not None
+                and len(messages) > self._compact_keep_last_n
+                and _estimate_messages_tokens(messages) > self._compact_threshold_tokens
+            ):
+                compaction_runtime = (
+                    self._compaction_runtime
+                    or ProviderExecutionHarnessRuntime(self._provider)
+                )
+                compacted = await compaction_runtime.compact_context(
+                    ContextCompactionRequest(
+                        session_id=request.trace.session_id,
+                        keep_last_n=self._compact_keep_last_n,
+                        messages=tuple(messages),
+                    )
+                )
+                messages = list(compacted.compacted_messages)
             current = await self._invoke_model(request, messages, round_no=round_no)
             model_evidence.append(_model_evidence(current, round_no, request.trace.trace_id))
         return ExecutionEpisodeResult(
@@ -383,6 +454,35 @@ class HydraMindExecutionHarness:
                 kind=kind, **request.trace.model_dump(), actor=request.agent.id,
                 source="orchestration", detail=detail,
             ))
+
+
+def _estimate_messages_tokens(messages: tuple[Message, ...] | list[Message]) -> int:
+    total_chars = 0
+    for msg in messages:
+        total_chars += len(msg.content)
+        if msg.reasoning_content:
+            total_chars += len(msg.reasoning_content)
+        for call in msg.tool_calls:
+            total_chars += len(call.name) + len(str(call.arguments))
+        for res in msg.tool_results:
+            total_chars += len(res.content)
+    return max(0, (total_chars + 3) // 4)
+
+
+def _format_messages_for_compaction(messages: tuple[Message, ...]) -> str:
+    lines: list[str] = []
+    for msg in messages:
+        speaker = msg.name or msg.role.value
+        if msg.tool_results:
+            for res in msg.tool_results:
+                status = " error" if res.is_error else ""
+                lines.append(f"[tool:{res.tool_call_id}{status}] {res.content}")
+            continue
+        if msg.content:
+            lines.append(f"[{speaker}] {msg.content}")
+        for call in msg.tool_calls:
+            lines.append(f"[{speaker} -> tool:{call.name}] {call.arguments}")
+    return "\n".join(lines)
 
 
 def _model_evidence(

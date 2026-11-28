@@ -142,7 +142,7 @@ class ControlPlane:
         self, session_id: str, execution_id: str, *, request_payload: dict[str, Any],
         trace: AgentExecutionTrace, result: ExecutionEpisodeResult, lease_token: str,
     ) -> NodeAttempt:
-        for receipt_round in range(3):
+        for receipt_round in range(16):
             session = await self._service.get_session(session_id)
             try:
                 return await self._service.record_execution_receipt(
@@ -150,7 +150,7 @@ class ControlPlane:
                     result=result, lease_token=lease_token, expected_session_version=session.version,
                 )
             except SessionStoreConflictError:
-                if receipt_round == 2:
+                if receipt_round == 15:
                     raise
         raise AssertionError("bounded receipt commit exhausted without a result")
 

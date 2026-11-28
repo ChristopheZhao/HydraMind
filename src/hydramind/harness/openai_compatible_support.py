@@ -239,9 +239,147 @@ def parse_usage(raw: dict[str, Any]) -> Usage:
         raise ValueError("completion usage token counts must be valid integers") from exc
 
 
+def parse_sse_data_line(line: str) -> dict[str, Any] | None:
+    """Parse one SSE line into a JSON chunk object, or ``None`` for comments/DONE."""
+
+    stripped = line.strip()
+    if not stripped or stripped.startswith(":") or not stripped.startswith("data:"):
+        return None
+    payload = stripped[5:].strip()
+    if not payload or payload == "[DONE]":
+        return None
+    try:
+        parsed = json.loads(payload)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("stream chunk payload is not valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("stream chunk payload must be a JSON object")
+    return parsed
+
+
+def extract_stream_delta(chunk: dict[str, Any]) -> tuple[str, str]:
+    """Extract ``(delta_text, delta_reasoning)`` from one OpenAI-compatible SSE chunk."""
+
+    choices = chunk.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return "", ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return "", ""
+    delta = first.get("delta")
+    if not isinstance(delta, dict):
+        return "", ""
+    text = delta.get("content")
+    reasoning = delta.get("reasoning_content")
+    return (
+        text if isinstance(text, str) else "",
+        reasoning if isinstance(reasoning, str) else "",
+    )
+
+
+def assemble_stream_completion(
+    chunks: list[dict[str, Any]],
+    *,
+    provider: str,
+    tool_name_map: dict[str, str] | None = None,
+) -> InvocationResult:
+    """Fold SSE chunks into a canonical completion dict and validate via ``parse_completion``."""
+
+    if not chunks:
+        raise ValueError("stream completed with no chunks")
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_calls_by_index: dict[int, dict[str, Any]] = {}
+    finish_reason: str | None = None
+    model: str | None = None
+    usage: dict[str, Any] | None = None
+
+    for chunk in chunks:
+        if chunk.get("error") is not None:
+            raise ValueError("stream chunk contains an error")
+        raw_model = chunk.get("model")
+        if isinstance(raw_model, str) and raw_model:
+            model = raw_model
+        raw_usage = chunk.get("usage")
+        if isinstance(raw_usage, dict):
+            usage = raw_usage
+        choices = chunk.get("choices")
+        if not isinstance(choices, list) or not choices:
+            continue
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise ValueError("stream choice must be an object")
+        raw_finish = choice.get("finish_reason")
+        if isinstance(raw_finish, str) and raw_finish:
+            finish_reason = raw_finish
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            continue
+        delta_content = delta.get("content")
+        if isinstance(delta_content, str):
+            content_parts.append(delta_content)
+        delta_reasoning = delta.get("reasoning_content")
+        if isinstance(delta_reasoning, str):
+            reasoning_parts.append(delta_reasoning)
+        delta_calls = delta.get("tool_calls")
+        if delta_calls is not None:
+            if not isinstance(delta_calls, list):
+                raise ValueError("stream delta tool_calls must be an array")
+            for pos, raw_call in enumerate(delta_calls):
+                if not isinstance(raw_call, dict):
+                    raise ValueError("stream delta tool call must be an object")
+                index = raw_call.get("index", pos)
+                if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+                    raise ValueError("stream delta tool call index must be a non-negative integer")
+                acc = tool_calls_by_index.setdefault(
+                    index,
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if isinstance(raw_call.get("id"), str) and raw_call["id"]:
+                    acc["id"] = raw_call["id"]
+                if isinstance(raw_call.get("type"), str) and raw_call["type"]:
+                    acc["type"] = raw_call["type"]
+                fn = raw_call.get("function")
+                if isinstance(fn, dict):
+                    if isinstance(fn.get("name"), str):
+                        acc["function"]["name"] += fn["name"]
+                    if isinstance(fn.get("arguments"), str):
+                        acc["function"]["arguments"] += fn["arguments"]
+
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": "".join(content_parts),
+    }
+    if reasoning_parts:
+        message["reasoning_content"] = "".join(reasoning_parts)
+    if tool_calls_by_index:
+        message["tool_calls"] = [
+            tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index)
+        ]
+    assembled: dict[str, Any] = {
+        "model": model or "",
+        "choices": [
+            {
+                "message": message,
+                "finish_reason": finish_reason,
+            }
+        ],
+    }
+    if usage is not None:
+        assembled["usage"] = usage
+    return parse_completion(
+        assembled,
+        provider=provider,
+        tool_name_map=tool_name_map,
+    )
+
+
 __all__ = [
+    "assemble_stream_completion",
     "chat_completions_url",
+    "extract_stream_delta",
     "parse_completion",
+    "parse_sse_data_line",
     "provider_tool_name_map",
     "reasoning_content",
     "reverse_tool_name_map",

@@ -98,6 +98,7 @@ class WorkflowBlueprint(BaseModel):
     result_nodes: tuple[str, ...] | None = None
     max_steps: int | None = Field(default=None, ge=1)
     max_tool_rounds: int | None = Field(default=None, ge=1)
+    max_concurrency: int | None = Field(default=None, ge=1)
 
     def node_spec(self, key: str) -> WorkflowNodeSpec:
         for n in self.nodes:
@@ -121,6 +122,7 @@ class EffectiveExecutionProfile(BaseModel):
     memory_store_path: str | None = None
     max_tool_rounds: int | None = Field(default=None, ge=1)
     max_steps: int | None = Field(default=None, ge=1)
+    max_concurrency: int | None = Field(default=None, ge=1)
     max_decision_rounds: int | None = Field(default=None, ge=1)
     decision_rounds_threshold: int | None = Field(default=None, ge=0)
 

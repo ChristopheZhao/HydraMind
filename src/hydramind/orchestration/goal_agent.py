@@ -66,6 +66,7 @@ class GoalDrivenOrchestratorAgent:
         emitter: Emitter | None = None,
         max_tool_rounds: int = 4,
         max_steps: int | None = None,
+        max_concurrency: int | None = None,
         memory_retriever: MemoryContextRetriever | None = None,
         effective_execution_profile: EffectiveExecutionProfile | None = None,
     ) -> None:
@@ -78,6 +79,7 @@ class GoalDrivenOrchestratorAgent:
             memory_store_path=None,
             max_tool_rounds=max_tool_rounds,
             max_steps=max_steps,
+            max_concurrency=max_concurrency,
             max_decision_rounds=max_decision_rounds,
             decision_rounds_threshold=decision_rounds_threshold,
         )
@@ -87,6 +89,8 @@ class GoalDrivenOrchestratorAgent:
             raise ValueError("goal effective profile does not match max_tool_rounds")
         if max_steps is not None and effective_profile.max_steps != max_steps:
             raise ValueError("goal effective profile does not match max_steps")
+        if max_concurrency is not None and effective_profile.max_concurrency != max_concurrency:
+            raise ValueError("goal effective profile does not match max_concurrency")
         if max_decision_rounds is not None and (
             effective_profile.max_decision_rounds != max_decision_rounds
             or effective_profile.decision_rounds_threshold != decision_rounds_threshold
@@ -114,6 +118,7 @@ class GoalDrivenOrchestratorAgent:
             emitter=emitter,
             max_tool_rounds=max_tool_rounds,
             max_steps=effective_profile.max_steps,
+            max_concurrency=effective_profile.max_concurrency,
             memory_retriever=memory_retriever,
             effective_execution_profile=effective_profile,
         )

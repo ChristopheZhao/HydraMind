@@ -27,6 +27,7 @@ selection axis.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
@@ -35,6 +36,7 @@ from hydramind.harness.base import (
     InvocationResult,
     Message,
     ModelHint,
+    StreamChunk,
     ToolSpec,
 )
 
@@ -125,6 +127,37 @@ class ModelProvider(ABC):
     @abstractmethod
     def context_limit(self, role: str | None = None) -> int:
         """Return the max context tokens for the model selected for ``role``."""
+
+    async def stream_complete(
+        self,
+        messages: list[Message],
+        *,
+        tools: list[ToolSpec] | None = None,
+        system: str | None = None,
+        role: str | None = None,
+        model_hint: ModelHint = ModelHint.BALANCED,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[StreamChunk]:
+        """Yield incremental chunks followed by one terminal ``StreamChunk``.
+
+        Providers without native streaming inherit this default fallback over
+        ``complete``; streaming-capable providers override it with true SSE/wire
+        deltas while preserving the exact same terminal ``InvocationResult``.
+        """
+
+        result = await self.complete(
+            messages,
+            tools=tools,
+            system=system,
+            role=role,
+            model_hint=model_hint,
+            max_tokens=max_tokens,
+        )
+        yield StreamChunk(
+            delta_text=result.content,
+            delta_reasoning=result.reasoning_content or "",
+            final_result=result,
+        )
 
 
 # Public alias — both names denote the same model-access contract (ADR-0010).

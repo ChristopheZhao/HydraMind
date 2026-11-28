@@ -241,7 +241,13 @@ def test_provider_runtime_exposes_harness_owned_capabilities() -> None:
         ExecutionHarnessFeature.RECOVERY_STRATEGY,
         ExecutionHarnessFeature.BUDGET_POLICY,
     )
-    assert not runtime.capabilities.supports(ExecutionHarnessFeature.COMPACTION)
+    assert runtime.capabilities.supports(ExecutionHarnessFeature.COMPACTION)
+    runtime.capabilities.require(
+        ExecutionHarnessFeature.COMPACTION,
+        operation="p3-compaction",
+    )
+    disabled = ProviderExecutionHarnessRuntime(MockProvider(), enable_compaction=False)
+    assert not disabled.capabilities.supports(ExecutionHarnessFeature.COMPACTION)
     runtime.capabilities.require(
         ExecutionHarnessFeature.SUBAGENTS,
         operation="n2-contract",
@@ -279,7 +285,7 @@ async def test_harness_runtime_surface_exposes_no_spawn() -> None:
 
 @pytest.mark.asyncio
 async def test_runtime_compaction_fails_through_harness_capability_surface() -> None:
-    runtime = ProviderExecutionHarnessRuntime(MockProvider())
+    runtime = ProviderExecutionHarnessRuntime(MockProvider(), enable_compaction=False)
 
     with pytest.raises(ExecutionHarnessCapabilityError, match="compaction"):
         await runtime.compact_context(ContextCompactionRequest(session_id="sess-1"))

@@ -125,3 +125,17 @@ class InvocationResult(BaseModel):
             "(reasoning_content/subagent_id/subagent_summary are typed fields)."
         ),
     )
+
+
+class StreamChunk(BaseModel):
+    """One incremental streaming chunk or terminal completion result."""
+
+    model_config = ConfigDict(frozen=True)
+
+    delta_text: str = ""
+    delta_reasoning: str = ""
+    final_result: InvocationResult | None = None
+
+    @property
+    def is_final(self) -> bool:
+        return self.final_result is not None

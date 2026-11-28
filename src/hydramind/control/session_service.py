@@ -626,37 +626,38 @@ class SessionService:
     ) -> NodeAttempt:
         from hydramind.control.episode_admission import validate_tool_result_evidence
 
-        session = await self.get_session(session_id)
-        if session.version != expected_session_version:
-            raise SessionStoreConflictError("session changed before receipt commit")
-        attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
-        execution_bookkeeping.validate_execution_request(session, attempt, request_payload)
-        if attempt.node_spec_snapshot is None or attempt.node_spec_snapshot.config.get("execution_mode") != "subagent":
-            raise InvalidTransitionError("only SUBAGENT records a Harness receipt")
-        receipt = ExecutionReceipt(request_digest=attempt.request_digest or "", trace=trace,
-                                   capture_lease_token=lease_token, result=result)
-        if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
-            original = execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
-            if original.canonical_digest() != receipt.canonical_digest():
-                raise InvalidTransitionError("execution already has a different Harness receipt")
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            if session.version != expected_session_version:
+                raise SessionStoreConflictError("session changed before receipt commit")
+            attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+            execution_bookkeeping.validate_execution_request(session, attempt, request_payload)
+            if attempt.node_spec_snapshot is None or attempt.node_spec_snapshot.config.get("execution_mode") != "subagent":
+                raise InvalidTransitionError("only SUBAGENT records a Harness receipt")
+            receipt = ExecutionReceipt(request_digest=attempt.request_digest or "", trace=trace,
+                                       capture_lease_token=lease_token, result=result)
+            if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
+                original = execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+                if original.canonical_digest() != receipt.canonical_digest():
+                    raise InvalidTransitionError("execution already has a different Harness receipt")
+                return attempt.model_copy(deep=True)
+            if (session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}
+                    or node.status is not NodeStatus.RUNNING or attempt.admitted_outcome is not None
+                    or trace.session_id != session.id or trace.node_key != node.key
+                    or trace.execution_id != attempt.id or trace.trace_id != attempt.trace_id
+                    or trace.assignment_id != attempt.assignment_id):
+                raise InvalidTransitionError("Harness receipt source is not the current running execution")
+            execution_bookkeeping.assert_node_agent_execution_claim(
+                session, attempt, lease_token=lease_token,
+            )
+            execution_bookkeeping.validate_result_evidence(session, attempt, receipt.result)
+            validate_tool_result_evidence(session, attempt, execution_id=attempt.id, node_key=node.key,
+                                         trace_id=trace.trace_id, tool_evidence=receipt.result.tool_evidence)
+            attempt.episode_receipt = receipt
+            attempt.episode_receipt_digest = receipt.canonical_digest()
+            session.updated_at = _now()
+            await self._sessions.put(session)
             return attempt.model_copy(deep=True)
-        if (session.status not in {SessionStatus.RUNNING, SessionStatus.RESUMING}
-                or node.status is not NodeStatus.RUNNING or attempt.admitted_outcome is not None
-                or trace.session_id != session.id or trace.node_key != node.key
-                or trace.execution_id != attempt.id or trace.trace_id != attempt.trace_id
-                or trace.assignment_id != attempt.assignment_id):
-            raise InvalidTransitionError("Harness receipt source is not the current running execution")
-        execution_bookkeeping.assert_node_agent_execution_claim(
-            session, attempt, lease_token=lease_token,
-        )
-        execution_bookkeeping.validate_result_evidence(session, attempt, receipt.result)
-        validate_tool_result_evidence(session, attempt, execution_id=attempt.id, node_key=node.key,
-                                     trace_id=trace.trace_id, tool_evidence=receipt.result.tool_evidence)
-        attempt.episode_receipt = receipt
-        attempt.episode_receipt_digest = receipt.canonical_digest()
-        session.updated_at = _now()
-        await self._sessions.put(session)
-        return attempt.model_copy(deep=True)
 
     async def list_recoverable_node_executions(self, session_id: str) -> tuple[NodeAttempt, ...]:
         session = await self.get_session(session_id)
@@ -772,50 +773,55 @@ class SessionService:
         is written. An execution no longer running is a no-op.
         """
 
-        session = await self.get_session(session_id)
-        now = _now()
-        attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
-        if (attempt.admitted_outcome is not None or attempt.admitted_outcome_digest is not None
-                or attempt.committed_gate_result is not None or attempt.transition_authorizations):
-            execution_bookkeeping.committed_execution_facts(session, attempt.id, require_authorized=False)
-            return None
-        if attempt.status is not AttemptStatus.RUNNING:
-            return None
-        if attempt.lease_mode is ExecutionLeaseMode.LEASED:
-            execution_bookkeeping.assert_execution_lease(
-                attempt,
-                lease_token or "",
-                as_of=now,
-                allow_expired=True,
-            )
-        if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
-            execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
-            if attempt.admitted_outcome is not None:
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            now = _now()
+            attempt, node = execution_bookkeeping.find_attempt_by_id(session, execution_id)
+            if (attempt.admitted_outcome is not None or attempt.admitted_outcome_digest is not None
+                    or attempt.committed_gate_result is not None or attempt.transition_authorizations):
+                execution_bookkeeping.committed_execution_facts(session, attempt.id, require_authorized=False)
                 return None
-            execution_bookkeeping.clear_execution_lease(attempt)
+            if attempt.status is not AttemptStatus.RUNNING:
+                return None
+            if attempt.lease_mode is ExecutionLeaseMode.LEASED and not (
+                session.status in {SessionStatus.FAILED, SessionStatus.CANCELLED}
+                and not execution_bookkeeping.has_execution_lease_metadata(attempt)
+            ):
+                execution_bookkeeping.assert_execution_lease(
+                    attempt,
+                    lease_token or "",
+                    as_of=now,
+                    allow_expired=True,
+                )
+            if attempt.episode_receipt is not None or attempt.episode_receipt_digest is not None:
+                execution_bookkeeping.validated_execution_receipt(session, attempt, require_current=True)
+                if attempt.admitted_outcome is not None:
+                    return None
+                execution_bookkeeping.clear_execution_lease(attempt)
+                if session.status not in {SessionStatus.FAILED, SessionStatus.CANCELLED}:
+                    session.updated_at = now
+                    await self._sessions.put(session)
+                    return attempt.model_copy(deep=True)
+            if node.latest_attempt() is not attempt:
+                raise InvalidTransitionError(
+                    f"execution {execution_id!r} is not the latest attempt of {node.key!r}"
+                )
+            aborted = node_lifecycle.abort_and_requeue_node(
+                node,
+                reason=reason,
+                now=now,
+                transition_attempt=self._attempt_transition,
+                transition_node=self._node_transition,
+            )
+            if aborted is None:
+                raise InvalidTransitionError(f"execution {execution_id!r} did not abort")
+            effect_request_bookkeeping.mark_dispatched_requests_unknown(
+                session,
+                {execution_id},
+                now=now,
+            )
             session.updated_at = now
             await self._sessions.put(session)
-            return attempt.model_copy(deep=True)
-        if node.latest_attempt() is not attempt:
-            raise InvalidTransitionError(
-                f"execution {execution_id!r} is not the latest attempt of {node.key!r}"
-            )
-        aborted = node_lifecycle.abort_and_requeue_node(
-            node,
-            reason=reason,
-            now=now,
-            transition_attempt=self._attempt_transition,
-            transition_node=self._node_transition,
-        )
-        if aborted is None:
-            raise InvalidTransitionError(f"execution {execution_id!r} did not abort")
-        effect_request_bookkeeping.mark_dispatched_requests_unknown(
-            session,
-            {execution_id},
-            now=now,
-        )
-        session.updated_at = now
-        await self._sessions.put(session)
         await self._events.node_execution_aborted(
             session_id,
             node_key=node.key,
@@ -841,23 +847,24 @@ class SessionService:
     ) -> EffectRequest:
         """Allocate a new opaque request id or validate explicit redelivery."""
 
-        session = await self.get_session(session_id)
-        request = effect_request_bookkeeping.prepare_effect_request(
-            session,
-            execution_id,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            round_no=round_no,
-            arguments=arguments,
-            effect_scope=effect_scope,
-            trace_id=trace_id,
-            request_id=request_id,
-            lease_token=lease_token,
-            now=_now(),
-        )
-        if request_id is None:
-            await self._sessions.put(session)
-        return request
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            request = effect_request_bookkeeping.prepare_effect_request(
+                session,
+                execution_id,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                round_no=round_no,
+                arguments=arguments,
+                effect_scope=effect_scope,
+                trace_id=trace_id,
+                request_id=request_id,
+                lease_token=lease_token,
+                now=_now(),
+            )
+            if request_id is None:
+                await self._sessions.put(session)
+            return request
 
     async def mark_effect_request_dispatched(
         self,
@@ -872,19 +879,20 @@ class SessionService:
     ) -> EffectRequest:
         """Durably authorize dispatch and link its ToolExecution projection."""
 
-        session = await self.get_session(session_id)
-        request = effect_request_bookkeeping.mark_effect_request_dispatched(
-            session,
-            request_id,
-            execution_id=execution_id,
-            tool_call_id=tool_call_id,
-            intent_digest=intent_digest,
-            metadata=metadata,
-            lease_token=lease_token,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        return request
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            request = effect_request_bookkeeping.mark_effect_request_dispatched(
+                session,
+                request_id,
+                execution_id=execution_id,
+                tool_call_id=tool_call_id,
+                intent_digest=intent_digest,
+                metadata=metadata,
+                lease_token=lease_token,
+                now=_now(),
+            )
+            await self._sessions.put(session)
+            return request
 
     async def complete_effect_request(
         self,
@@ -902,22 +910,23 @@ class SessionService:
     ) -> EffectRequest:
         """Persist terminal effect state and ToolExecution evidence atomically."""
 
-        session = await self.get_session(session_id)
-        request = effect_request_bookkeeping.complete_effect_request(
-            session,
-            request_id,
-            execution_id=execution_id,
-            tool_call_id=tool_call_id,
-            intent_digest=intent_digest,
-            is_error=is_error,
-            result_content=result_content,
-            result_preview=result_preview,
-            content_length=content_length,
-            error=error,
-            now=_now(),
-        )
-        await self._sessions.put(session)
-        return request
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            request = effect_request_bookkeeping.complete_effect_request(
+                session,
+                request_id,
+                execution_id=execution_id,
+                tool_call_id=tool_call_id,
+                intent_digest=intent_digest,
+                is_error=is_error,
+                result_content=result_content,
+                result_preview=result_preview,
+                content_length=content_length,
+                error=error,
+                now=_now(),
+            )
+            await self._sessions.put(session)
+            return request
 
     async def get_effect_request(
         self,
@@ -943,25 +952,26 @@ class SessionService:
         second time, so a duplicate queue delivery cannot double-count turns.
         """
 
-        session = await self.get_session(session_id)
-        key = interaction_bookkeeping.interaction_idempotency_key(record)
-        if key in session.processed_idempotency_keys:
-            return record
-        recorded = interaction_bookkeeping.append_interaction_log(
-            session,
-            record,
-            now=_now(),
-        )
-        session.processed_idempotency_keys[key] = IdempotencyRecord(
-            key=key,
-            kind="interaction",
-            detail={
-                "interaction_id": record.interaction_id,
-                "event_kind": record.event_kind.value,
-            },
-        )
-        await self._sessions.put(session)
-        return recorded
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            key = interaction_bookkeeping.interaction_idempotency_key(record)
+            if key in session.processed_idempotency_keys:
+                return record
+            recorded = interaction_bookkeeping.append_interaction_log(
+                session,
+                record,
+                now=_now(),
+            )
+            session.processed_idempotency_keys[key] = IdempotencyRecord(
+                key=key,
+                kind="interaction",
+                detail={
+                    "interaction_id": record.interaction_id,
+                    "event_kind": record.event_kind.value,
+                },
+            )
+            await self._sessions.put(session)
+            return recorded
 
     # ---- execution lease ---------------------------------------------------
 
@@ -1028,16 +1038,17 @@ class SessionService:
         lease_token: str,
         ttl_seconds: int = 300,
     ) -> NodeAttempt:
-        session = await self.get_session(session_id)
-        now = _now()
-        attempt = execution_bookkeeping.heartbeat_execution_lease(
-            session,
-            execution_id,
-            lease_token=lease_token,
-            ttl_seconds=ttl_seconds,
-            now=now,
-        )
-        await self._sessions.put(session)
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            now = _now()
+            attempt = execution_bookkeeping.heartbeat_execution_lease(
+                session,
+                execution_id,
+                lease_token=lease_token,
+                ttl_seconds=ttl_seconds,
+                now=now,
+            )
+            await self._sessions.put(session)
         expires_at = attempt.lease_expires_at
         if expires_at is None:
             raise ExecutionLeaseError("execution lease expiry was not set")
@@ -1055,14 +1066,15 @@ class SessionService:
         *,
         lease_token: str,
     ) -> NodeAttempt:
-        session = await self.get_session(session_id)
-        attempt, owner = execution_bookkeeping.release_execution_lease(
-            session,
-            execution_id,
-            lease_token=lease_token,
-            now=_now(),
-        )
-        await self._sessions.put(session)
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            attempt, owner = execution_bookkeeping.release_execution_lease(
+                session,
+                execution_id,
+                lease_token=lease_token,
+                now=_now(),
+            )
+            await self._sessions.put(session)
         await self._events.execution_lease_released(
             session_id,
             attempt=attempt,
@@ -1430,17 +1442,18 @@ class SessionService:
 
         if not key:
             raise ValueError("idempotency key must not be empty")
-        session = await self.get_session(session_id)
-        if key in session.processed_idempotency_keys:
-            return False
-        session.processed_idempotency_keys[key] = IdempotencyRecord(
-            key=key,
-            kind=kind,
-            detail=dict(detail or {}),
-        )
-        session.updated_at = _now()
-        await self._sessions.put(session)
-        return True
+        async with self._sessions.session_lock(session_id):
+            session = await self.get_session(session_id)
+            if key in session.processed_idempotency_keys:
+                return False
+            session.processed_idempotency_keys[key] = IdempotencyRecord(
+                key=key,
+                kind=kind,
+                detail=dict(detail or {}),
+            )
+            session.updated_at = _now()
+            await self._sessions.put(session)
+            return True
 
     async def is_idempotency_key_processed(
         self, session_id: str, key: str

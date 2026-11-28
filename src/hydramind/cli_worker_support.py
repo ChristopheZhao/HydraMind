@@ -49,6 +49,7 @@ async def run_worker_loop(
             retry_on_error=not bool(args.no_retry_on_error),
             max_tool_rounds=getattr(args, "max_tool_rounds", None),
             max_steps=getattr(args, "max_steps", None),
+            max_concurrency=getattr(args, "max_concurrency", None),
             max_iterations=getattr(args, "max_iterations", None),
             max_idle_cycles=getattr(args, "max_idle_cycles", None),
             stop_requested=stop_requested,
@@ -72,6 +73,7 @@ async def run_goal_worker_loop(
     *,
     emitter: Emitter | None,
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...],
+    prompts: Any | None = None,
     stop_requested: Callable[[], bool] | None = None,
 ) -> WorkerLoopResult:
     queue = build_cli_queue_adapter(args)
@@ -96,8 +98,10 @@ async def run_goal_worker_loop(
             enable_agent_memory=args.enable_agent_memory,
             memory_store_kind=args.memory_store,
             memory_store_path=args.memory_store_path,
+            prompts=prompts,
             max_tool_rounds=getattr(args, "max_tool_rounds", None),
             max_steps=getattr(args, "max_steps", None),
+            max_concurrency=getattr(args, "max_concurrency", None),
             max_decision_rounds=getattr(args, "max_decision_rounds", None),
             decision_rounds_threshold=getattr(args, "decision_rounds_threshold", None),
             max_iterations=getattr(args, "max_iterations", None),
@@ -114,6 +118,7 @@ async def run_goal_worker_daemon(
     *,
     emitter: Emitter | None,
     allowed_process_argv_prefixes: tuple[tuple[str, ...], ...],
+    prompts: Any | None = None,
 ) -> WorkerLoopResult:
     stopper = _SignalStopper()
     stopper.install()
@@ -122,6 +127,7 @@ async def run_goal_worker_daemon(
             args,
             emitter=emitter,
             allowed_process_argv_prefixes=allowed_process_argv_prefixes,
+            prompts=prompts,
             stop_requested=stopper.requested,
         )
     finally:

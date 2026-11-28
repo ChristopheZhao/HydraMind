@@ -149,10 +149,12 @@ def test_providers_do_not_expose_harness_runtime_surface() -> None:
 
 def test_provider_runtime_declares_interaction_truthfully() -> None:
     runtime = ProviderExecutionHarnessRuntime(MockProvider())
+    disabled = ProviderExecutionHarnessRuntime(MockProvider(), enable_compaction=False)
 
     assert runtime.capabilities.supports(ExecutionHarnessFeature.SUBAGENTS)
     assert runtime.capabilities.supports(ExecutionHarnessFeature.TEAM_INTERACTION)
-    assert not runtime.capabilities.supports(ExecutionHarnessFeature.COMPACTION)
+    assert runtime.capabilities.supports(ExecutionHarnessFeature.COMPACTION)
+    assert not disabled.capabilities.supports(ExecutionHarnessFeature.COMPACTION)
 
 @pytest.mark.asyncio
 async def test_claude_complete_passes_system_and_full_history() -> None:

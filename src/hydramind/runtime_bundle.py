@@ -106,8 +106,10 @@ def build_goal_runtime_bundle(
     memory_store_kind: str | None = None,
     memory_store_path: str | Path | None = None,
     memory_retriever: MemoryContextRetriever | None = None,
+    prompts: PromptLibrary | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
     max_decision_rounds: int | None = None,
     decision_rounds_threshold: int | None = None,
 ) -> GoalRuntimeBundle:
@@ -123,7 +125,7 @@ def build_goal_runtime_bundle(
         and (enable_episodic_memory or enable_agent_memory)
     ):
         resolved_memory_store_kind = "memory"
-    goal_prompts = PromptLibrary()
+    goal_prompts = prompts or PromptLibrary()
     effective_execution_profile = EffectiveExecutionProfile(
         external_prompt_identity=goal_prompts.canonical_identity(),
         enable_episodic_memory=enable_episodic_memory,
@@ -134,6 +136,7 @@ def build_goal_runtime_bundle(
         ),
         max_tool_rounds=resolved_max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -184,6 +187,7 @@ def build_goal_runtime_bundle(
         memory_retriever=memory_runtime.memory_retriever,
         max_tool_rounds=resolved_max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
         effective_execution_profile=effective_execution_profile,
     )
     agent = GoalDrivenOrchestratorAgent(**agent_kwargs)
@@ -213,6 +217,7 @@ def build_runtime_bundle(
     execution_harness_factory: ExecutionHarnessFactory | None = None,
     max_tool_rounds: int | None = None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
 ) -> RuntimeBundle:
     path = Path(workflow_path)
     if env_file is not None:
@@ -224,10 +229,14 @@ def build_runtime_bundle(
         max_tool_rounds if max_tool_rounds is not None else blueprint.max_tool_rounds
     )
     resolved_max_steps = max_steps if max_steps is not None else blueprint.max_steps
+    resolved_max_concurrency = (
+        max_concurrency if max_concurrency is not None else blueprint.max_concurrency
+    )
     effective_execution_profile = EffectiveExecutionProfile(
         external_prompt_identity=prompts.canonical_identity(),
         max_tool_rounds=resolved_max_tool_rounds,
         max_steps=resolved_max_steps,
+        max_concurrency=resolved_max_concurrency,
     )
     control_runtime = build_workflow_control_runtime(
         workflow_path=path,
@@ -261,6 +270,7 @@ def build_runtime_bundle(
         emitter=emitter,
         max_tool_rounds=resolved_max_tool_rounds,
         max_steps=resolved_max_steps,
+        max_concurrency=resolved_max_concurrency,
         execution_harness_factory=execution_harness_factory,
         effective_execution_profile=effective_execution_profile,
     )

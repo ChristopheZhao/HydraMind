@@ -195,6 +195,9 @@ def load_workflow_blueprint(path: str | Path) -> WorkflowBlueprint:
         max_tool_rounds=_optional_positive_int(
             raw.get("max_tool_rounds"), owner=f"workflow YAML at {path} max_tool_rounds"
         ),
+        max_concurrency=_optional_positive_int(
+            raw.get("max_concurrency"), owner=f"workflow YAML at {path} max_concurrency"
+        ),
     )
 
 

@@ -74,6 +74,8 @@ def build_goal_session_orchestrator(
     memory_store_path: str | Path | None,
     max_tool_rounds: int | None,
     max_steps: int | None = None,
+    max_concurrency: int | None = None,
+    prompts: PromptLibrary | None = None,
     max_decision_rounds: int | None,
     decision_rounds_threshold: int | None,
 ) -> QueuedGoalSessionOrchestrator:
@@ -101,6 +103,8 @@ def build_goal_session_orchestrator(
         memory_store_path=memory_store_path,
         max_tool_rounds=max_tool_rounds,
         max_steps=max_steps,
+        max_concurrency=max_concurrency,
+        prompts=prompts,
         max_decision_rounds=max_decision_rounds,
         decision_rounds_threshold=decision_rounds_threshold,
     )
@@ -130,6 +134,8 @@ class QueuedGoalSessionOrchestrator:
         memory_store_path: str | Path | None,
         max_tool_rounds: int | None,
         max_steps: int | None = None,
+        max_concurrency: int | None = None,
+        prompts: PromptLibrary | None = None,
         max_decision_rounds: int | None,
         decision_rounds_threshold: int | None,
     ) -> None:
@@ -153,6 +159,8 @@ class QueuedGoalSessionOrchestrator:
         self._memory_store_path = memory_store_path
         self._max_tool_rounds = max_tool_rounds
         self._max_steps = max_steps
+        self._max_concurrency = max_concurrency
+        self._prompts = prompts
         self._max_decision_rounds = max_decision_rounds
         self._decision_rounds_threshold = decision_rounds_threshold
 
@@ -165,7 +173,8 @@ class QueuedGoalSessionOrchestrator:
         lease_heartbeat_interval_seconds: float | None = None,
     ) -> RuntimeDecision:
         session = await SessionService(self._session_store).get_session(session_id)
-        admitted = _admitted_goal_profile(session)
+        expected_prompts = self._prompts or PromptLibrary()
+        admitted = _admitted_goal_profile(session, expected_prompts=expected_prompts)
         _require_worker_match(
             "enable_episodic_memory",
             self._enable_episodic_memory,
@@ -202,6 +211,11 @@ class QueuedGoalSessionOrchestrator:
             admitted.max_steps,
         )
         _require_worker_match(
+            "max_concurrency",
+            self._max_concurrency,
+            admitted.max_concurrency,
+        )
+        _require_worker_match(
             "max_decision_rounds",
             self._max_decision_rounds,
             admitted.max_decision_rounds,
@@ -234,8 +248,10 @@ class QueuedGoalSessionOrchestrator:
                 if admitted.memory_store_path is not None
                 else None
             ),
+            prompts=expected_prompts,
             max_tool_rounds=admitted.max_tool_rounds,
             max_steps=admitted.max_steps,
+            max_concurrency=admitted.max_concurrency,
             max_decision_rounds=admitted.max_decision_rounds,
             decision_rounds_threshold=admitted.decision_rounds_threshold,
         )
@@ -251,7 +267,11 @@ class GoalExecutionBindingError(StaticExecutionBindingError):
     """Queued goal worker input does not match the admitted execution profile."""
 
 
-def _admitted_goal_profile(session: RuntimeSession) -> EffectiveExecutionProfile:
+def _admitted_goal_profile(
+    session: RuntimeSession,
+    *,
+    expected_prompts: PromptLibrary,
+) -> EffectiveExecutionProfile:
     if workflow_blueprint_digest(session.workflow_blueprint) != session.workflow_digest:
         raise GoalExecutionBindingError(
             "goal execution binding mismatch: persisted workflow digest is invalid"
@@ -271,7 +291,7 @@ def _admitted_goal_profile(session: RuntimeSession) -> EffectiveExecutionProfile
         raise GoalExecutionBindingError(
             "goal execution binding incomplete: required resolved values are missing"
         )
-    if profile.external_prompt_identity != PromptLibrary().canonical_identity():
+    if profile.external_prompt_identity != expected_prompts.canonical_identity():
         raise GoalExecutionBindingError(
             "goal execution binding mismatch: current prompt identity differs from admission"
         )
